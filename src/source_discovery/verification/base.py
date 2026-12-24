@@ -1,0 +1,441 @@
+"""Verification layer interfaces: probes collect evidence, criteria judge it.
+
+Probes are the only components that touch the network during verification. Each
+probe provides one *evidence kind* and may depend on other kinds through
+:meth:`ProbeContext.require`. Criteria are pure functions of evidence (and of other
+criteria results) and never perform I/O, which makes every judgement reproducible
+from stored evidence.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import hashlib
+import logging
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+from urllib.parse import urlsplit
+
+from source_discovery.config.schema import HttpConfig, VerificationConfig
+from source_discovery.core.errors import SourceDiscoveryError
+from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.models import (
+    ArtifactRef,
+    CriterionResult,
+    Evidence,
+    EvidenceDraft,
+    Source,
+    Status,
+)
+from source_discovery.core.plugin import Plugin, PluginKind
+from source_discovery.core.text import HtmlDocument
+from source_discovery.core.urls import host_of
+from source_discovery.evidence.base import EvidenceStore
+from source_discovery.http.fetcher import Fetcher, FetchResult
+from source_discovery.rules.context import build_context
+
+__all__ = [
+    "Criterion",
+    "CriterionContext",
+    "Probe",
+    "ProbeContext",
+    "ProbeCycleError",
+    "Sample",
+    "select_sample_links",
+]
+
+logger = logging.getLogger(__name__)
+
+_current_probe: contextvars.ContextVar[str | None] = contextvars.ContextVar("probe", default=None)
+
+_SKIP_EXTENSIONS = re.compile(
+    r"\.(?:jpe?g|png|gif|webp|svg|ico|bmp|tiff?|mp[34]|m4a|wav|ogg|webm|avi|mov|zip|gz|tgz|"
+    r"bz2|xz|7z|rar|exe|dmg|apk|iso|css|js|woff2?|ttf|eot|pdf|docx?|xlsx?|pptx?|odt|ods)$",
+    re.IGNORECASE,
+)
+_SKIP_PATHS = re.compile(
+    r"/(?:login|logout|signin|sign-in|signup|register|giris|uye-ol|kayit|cart|basket|sepet|"
+    r"checkout|search|arama|wp-admin|wp-login|admin|account|hesabim|feed|rss|atom|print|"
+    r"share|tag|etiket|calendar|takvim)(?:/|$|\?|\.)",
+    re.IGNORECASE,
+)
+
+
+class ProbeCycleError(SourceDiscoveryError):
+    """Raised when probes require each other in a cycle."""
+
+
+@dataclass
+class Sample:
+    """A sampled page of a source."""
+
+    url: str
+    result: FetchResult
+    document: HtmlDocument | None
+    text: str
+    artifact: ArtifactRef | None
+
+
+def select_sample_links(document: HtmlDocument, count: int) -> list[str]:
+    """Deterministically choose internal content links for sampling."""
+    if count <= 0 or not document.base_url:
+        return []
+    base = document.base_url
+    host = host_of(base)
+    scored: dict[str, tuple[int, str]] = {}
+    for anchor in document.anchors:
+        url = anchor.url
+        if not url or url.rstrip("/") == base.rstrip("/"):
+            continue
+        try:
+            if host_of(url) != host:
+                continue
+        except ValueError:
+            continue
+        path = urlsplit(url).path
+        if _SKIP_EXTENSIONS.search(path) or _SKIP_PATHS.search(path):
+            continue
+        preference = 0
+        if not anchor.in_footer:
+            preference += 2
+        if len(anchor.text.split()) >= 3:
+            preference += 1
+        if path.count("/") >= 2:
+            preference += 1
+        key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        previous = scored.get(url)
+        if previous is None or preference > previous[0]:
+            scored[url] = (preference, key)
+    ordered = sorted(scored.items(), key=lambda item: (-item[1][0], item[1][1]))
+    return [url for url, _ in ordered[:count]]
+
+
+class ProbeContext:
+    """Per-source state shared by the probes that verify it."""
+
+    def __init__(
+        self,
+        source: Source,
+        *,
+        fetcher: Fetcher,
+        store: EvidenceStore,
+        knowledge: KnowledgeBase,
+        config: VerificationConfig,
+        http: HttpConfig,
+        run_id: str,
+        probes: Mapping[str, Probe],
+        variables: Mapping[str, Any] | None = None,
+        previous: Mapping[str, Evidence] | None = None,
+    ) -> None:
+        self.source = source
+        self.fetcher = fetcher
+        self.store = store
+        self.knowledge = knowledge
+        self.config = config
+        self.http = http
+        self.run_id = run_id
+        # Keep the mapping itself: the engine's mapping creates unlisted probes on demand.
+        self.probes = probes
+        self.variables = dict(variables or {})
+        self.previous = dict(previous or {})
+        self.evidence: dict[str, Evidence] = {}
+        self.scratch: dict[str, Any] = {}
+        self._futures: dict[str, asyncio.Future[Evidence | None]] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._edges: dict[str, set[str]] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self.log = logging.getLogger(f"source_discovery.verify.{source.id[:8]}")
+
+    # -- evidence ---------------------------------------------------------------
+    def _reachable(self, start: str, target: str) -> bool:
+        stack, seen = [start], set()
+        while stack:
+            node = stack.pop()
+            if node == target:
+                return True
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(self._edges.get(node, ()))
+        return False
+
+    async def require(self, kind: str) -> Evidence | None:
+        """Return evidence of *kind* for this source, running its probe once."""
+        caller = _current_probe.get()
+        if caller is not None:
+            if caller == kind or self._reachable(kind, caller):
+                raise ProbeCycleError(f"probe cycle: {caller} -> {kind}")
+            self._edges.setdefault(caller, set()).add(kind)
+        if kind in self.evidence:
+            return self.evidence[kind]
+        future = self._futures.get(kind)
+        if future is None:
+            probe = self.probes.get(kind)
+            if probe is None:
+                return None
+            loop = asyncio.get_running_loop()
+            future = loop.create_future()
+            self._futures[kind] = future
+            task = asyncio.create_task(self._run_probe(kind, probe, future), name=f"probe-{kind}")
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        return await asyncio.shield(future)
+
+    async def _run_probe(self, kind: str, probe: Probe, future: asyncio.Future[Evidence | None]) -> None:
+        from source_discovery.evidence.base import make_evidence
+
+        token = _current_probe.set(kind)
+        try:
+            try:
+                draft = await probe.collect(self)
+            except ProbeCycleError:
+                raise
+            except Exception as exc:
+                logger.debug("probe %s failed for %s", kind, self.source.uri, exc_info=True)
+                draft = EvidenceDraft(
+                    kind=kind,
+                    subject=self.source.uri,
+                    method="error",
+                    confidence=0.0,
+                    data={"error": f"{type(exc).__name__}: {exc}"},
+                )
+            evidence: Evidence | None = None
+            if draft is not None:
+                if draft.kind != kind:
+                    draft = draft.model_copy(update={"kind": kind})
+                evidence = make_evidence(
+                    draft, source_id=self.source.id, probe=probe.id, probe_version=probe.version, run_id=self.run_id
+                )
+                self.store.add(evidence)
+                self.evidence[kind] = evidence
+            if not future.done():
+                future.set_result(evidence)
+        except asyncio.CancelledError:
+            if not future.done():
+                future.cancel()
+            raise
+        except Exception as exc:
+            if not future.done():
+                future.set_exception(exc)
+        finally:
+            _current_probe.reset(token)
+
+    def data(self, kind: str) -> dict[str, Any] | None:
+        evidence = self.evidence.get(kind)
+        if evidence is None or evidence.is_error:
+            return None
+        return evidence.data
+
+    # -- network & artifacts ----------------------------------------------------------
+    def archive(self, content: bytes, *, media_type: str | None = None, url: str | None = None) -> ArtifactRef | None:
+        if not content:
+            return None
+        if len(content) > self.config.max_artifact_bytes:
+            content = content[: self.config.max_artifact_bytes]
+        return self.store.put_artifact(content, media_type=media_type, url=url)
+
+    async def fetch(
+        self,
+        url: str,
+        *,
+        purpose: str = "verify",
+        max_bytes: int | None = None,
+        archive: bool = True,
+        headers: Mapping[str, str] | None = None,
+        method: str = "GET",
+    ) -> tuple[FetchResult, ArtifactRef | None]:
+        result = await self.fetcher.fetch(url, purpose=purpose, max_bytes=max_bytes, headers=headers, method=method)
+        ref = None
+        if archive and result.content and result.error is None:
+            ref = self.archive(result.content, media_type=result.media_type, url=result.final_url)
+        return result, ref
+
+    async def landing(self) -> FetchResult | None:
+        """The fetched landing page of the source (shared by all probes)."""
+        if "landing" not in self.scratch and "page" in self.probes and _current_probe.get() != "page":
+            await self.require("page")
+        if "landing" not in self.scratch:
+            lock = self._locks.setdefault("landing", asyncio.Lock())
+            async with lock:
+                if "landing" not in self.scratch:
+                    result, ref = await self.fetch(self.source.uri, archive=self.config.store_bodies)
+                    self.scratch["landing"] = result
+                    self.scratch["landing_artifact"] = ref
+        cached = self.scratch.get("landing")
+        return cached if isinstance(cached, FetchResult) else None
+
+    @property
+    def landing_artifact(self) -> ArtifactRef | None:
+        ref = self.scratch.get("landing_artifact")
+        return ref if isinstance(ref, ArtifactRef) else None
+
+    async def document(self) -> HtmlDocument | None:
+        """Parsed landing page, if it is HTML."""
+        if "document" not in self.scratch:
+            result = await self.landing()
+            document = None
+            if result is not None and result.ok and result.is_html:
+                document = HtmlDocument(result.text(), base_url=result.final_url)
+            self.scratch["document"] = document
+        document = self.scratch.get("document")
+        return document if isinstance(document, HtmlDocument) else None
+
+    async def samples(self, count: int | None = None) -> list[Sample]:
+        """The landing page plus up to ``sample_pages`` internal pages."""
+        wanted = self.config.sample_pages if count is None else count
+        lock = self._locks.setdefault("samples", asyncio.Lock())
+        async with lock:
+            cached: list[Sample] | None = self.scratch.get("samples")
+            if cached is not None and self.scratch.get("samples_count", -1) >= wanted:
+                return cached[: wanted + 1]
+            samples: list[Sample] = []
+            landing = await self.landing()
+            document = await self.document()
+            if landing is not None and landing.ok:
+                text = (
+                    document.main_text()
+                    if document is not None
+                    else (landing.text() if (landing.media_type or "").startswith("text/") else "")
+                )
+                samples.append(Sample(landing.final_url, landing, document, text, self.landing_artifact))
+            if document is not None and wanted > 0:
+                for url in select_sample_links(document, wanted):
+                    result, ref = await self.fetch(url, archive=self.config.store_bodies)
+                    if not result.ok or not result.is_html:
+                        continue
+                    page = HtmlDocument(result.text(), base_url=result.final_url)
+                    samples.append(Sample(result.final_url, result, page, page.main_text(), ref))
+            self.scratch["samples"] = samples
+            self.scratch["samples_count"] = wanted
+            return samples
+
+    @staticmethod
+    def excerpt(ref: ArtifactRef | None, text: str, start: int, end: int, context: int = 120) -> dict[str, Any]:
+        """A verifiable excerpt: quoted text plus the artifact it comes from."""
+        lo, hi = max(0, start - context), min(len(text), end + context)
+        snippet = re.sub(r"\s+", " ", text[lo:hi]).strip()
+        return {"artifact": ref.sha256 if ref else None, "excerpt": snippet[: 2 * context + 200]}
+
+
+class Probe(Plugin):
+    """Collects one kind of evidence about a source."""
+
+    kind: ClassVar[PluginKind] = PluginKind.PROBE
+    provides: ClassVar[str] = ""
+
+    def setup(self) -> None:
+        if not self.provides:
+            raise SourceDiscoveryError(f"probe {self.name!r} does not declare 'provides'")
+
+    async def collect(self, ctx: ProbeContext) -> EvidenceDraft | None:  # pragma: no cover
+        raise NotImplementedError
+
+    def draft(
+        self,
+        ctx: ProbeContext,
+        data: dict[str, Any],
+        *,
+        subject: str | None = None,
+        artifacts: Iterable[ArtifactRef | None] = (),
+        confidence: float = 1.0,
+        method: str = "observation",
+        derived_from: Iterable[str] = (),
+    ) -> EvidenceDraft:
+        return EvidenceDraft(
+            kind=self.provides,
+            subject=subject or ctx.source.uri,
+            data=data,
+            artifacts=[a for a in artifacts if a is not None],
+            confidence=max(0.0, min(1.0, confidence)),
+            method=method,
+            derived_from=[d for d in derived_from if d],
+        )
+
+
+@dataclass
+class CriterionContext:
+    source: Source
+    evidence: dict[str, Evidence]
+    results: dict[str, CriterionResult] = field(default_factory=dict)
+    knowledge: KnowledgeBase = field(default_factory=KnowledgeBase.builtin)
+    variables: dict[str, Any] = field(default_factory=dict)
+    http: HttpConfig = field(default_factory=HttpConfig)
+
+    def data(self, kind: str) -> dict[str, Any] | None:
+        evidence = self.evidence.get(kind)
+        if evidence is None or evidence.is_error:
+            return None
+        return evidence.data
+
+    def error(self, kind: str) -> str | None:
+        evidence = self.evidence.get(kind)
+        if evidence is not None and evidence.is_error:
+            return str(evidence.data.get("error", "probe error"))
+        return None
+
+    def ids(self, *kinds: str) -> list[str]:
+        return [self.evidence[k].id for k in kinds if k in self.evidence]
+
+    def rule_context(self) -> dict[str, Any]:
+        return build_context(
+            self.source,
+            evidence=self.evidence,
+            results=self.results,
+            variables=self.variables,
+            suffixes=self.knowledge.public_suffixes,
+        )
+
+
+class Criterion(Plugin):
+    """Judges a source from evidence. Must be deterministic and free of I/O."""
+
+    kind: ClassVar[PluginKind] = PluginKind.CRITERION
+    requires: ClassVar[tuple[str, ...]] = ()
+
+    def required_evidence(self) -> set[str]:
+        return set(self.requires)
+
+    def depends_on(self) -> set[str]:
+        """Ids of other criteria whose results this criterion reads."""
+        return set()
+
+    def evaluate(self, ctx: CriterionContext) -> CriterionResult:  # pragma: no cover
+        raise NotImplementedError
+
+    def result(
+        self,
+        status: Status | str,
+        *,
+        score: float | None = None,
+        confidence: float = 1.0,
+        message: str = "",
+        details: dict[str, Any] | None = None,
+        evidence: Iterable[str] = (),
+    ) -> CriterionResult:
+        if score is not None:
+            score = round(max(0.0, min(1.0, float(score))), 4)
+        return CriterionResult(
+            criterion=self.id,
+            plugin=self.name,
+            status=Status(status),
+            score=score,
+            confidence=max(0.0, min(1.0, confidence)),
+            message=message,
+            details=details or {},
+            evidence=list(evidence),
+        )
+
+    def missing(self, ctx: CriterionContext, *kinds: str) -> CriterionResult | None:
+        """An ``unknown``/``error`` result when required evidence is absent."""
+        for kind in kinds:
+            error = ctx.error(kind)
+            if error:
+                return self.result(
+                    Status.ERROR, confidence=0.0, message=f"{kind} evidence failed: {error}", evidence=ctx.ids(kind)
+                )
+            if kind not in ctx.evidence:
+                return self.result(Status.UNKNOWN, confidence=0.0, message=f"no {kind} evidence")
+        return None

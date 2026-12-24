@@ -1,0 +1,14 @@
+# Seed sources for The Turkish Commons (format: url | kind | title).
+# Being listed here is NOT a judgement about licence or quality: every seed is verified
+# like any other candidate and the report shows the evidence.
+https://tr.wikipedia.org/ | website | Vikipedi
+https://tr.wikisource.org/ | website | Vikikaynak
+https://tr.wiktionary.org/ | website | Vikisözlük
+https://tr.wikibooks.org/ | website | Vikikitap
+https://tr.wikiquote.org/ | website | Vikisöz
+https://data.ibb.gov.tr/ | collection | İBB Açık Veri Portalı
+https://dergipark.org.tr/ | collection | DergiPark
+https://www.mevzuat.gov.tr/ | website | Mevzuat Bilgi Sistemi
+https://www.resmigazete.gov.tr/ | website | Resmî Gazete
+https://www.tbmm.gov.tr/ | website | TBMM
+https://sozluk.gov.tr/ | website | TDK Sözlük

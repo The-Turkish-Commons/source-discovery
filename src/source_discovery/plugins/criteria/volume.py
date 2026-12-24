@@ -1,0 +1,90 @@
+"""Volume: is there enough content to be worth collecting?"""
+
+from __future__ import annotations
+
+import math
+from typing import ClassVar, Literal
+
+from pydantic import Field
+
+from source_discovery.config.schema import parse_size
+from source_discovery.core.models import CriterionResult, Status
+from source_discovery.core.plugin import Params
+from source_discovery.verification.base import Criterion, CriterionContext
+
+
+class VolumeParams(Params):
+    metric: Literal["text_bytes", "pages", "tokens"] = "text_bytes"
+    min: float | str = Field(default="100KB", description="Below this the result is a failure.")
+    target: float | str = Field(default="1GB", description="Score reaches 1.0 at this volume.")
+    on_unknown: Literal["unknown", "warn", "pass"] = "unknown"
+
+
+def _value(value: float | str) -> float:
+    return float(parse_size(value)) if isinstance(value, str) else float(value)
+
+
+class VolumeCriterion(Criterion):
+    """Scores the estimated volume on a logarithmic scale between ``min`` and ``target``."""
+
+    name: ClassVar[str] = "volume"
+    version: ClassVar[str] = "1.0.0"
+    requires: ClassVar[tuple[str, ...]] = ("volume",)
+    Params = VolumeParams
+    params: VolumeParams
+
+    def evaluate(self, ctx: CriterionContext) -> CriterionResult:
+        missing = self.missing(ctx, "volume")
+        if missing:
+            return missing
+        data = ctx.data("volume") or {}
+        cite = ctx.ids("volume")
+        if self.params.metric == "pages":
+            value = data.get("estimated_pages") or data.get("declared_records")
+            minimum, target = float(self.params.min), float(self.params.target)
+        elif self.params.metric == "tokens":
+            value = data.get("estimated_tokens")
+            minimum, target = float(self.params.min), float(self.params.target)
+        else:
+            value = data.get("declared_bytes") or data.get("estimated_text_bytes")
+            minimum, target = _value(self.params.min), _value(self.params.target)
+        details = {
+            "metric": self.params.metric,
+            "value": value,
+            "min": minimum,
+            "target": target,
+            "sitemap_urls": data.get("sitemap_estimated_urls"),
+            "declared_bytes": data.get("declared_bytes"),
+        }
+        if not value:
+            return self.result(
+                self.params.on_unknown,
+                score=0.5 if self.params.on_unknown != "unknown" else None,
+                confidence=0.2,
+                details=details,
+                evidence=cite,
+                message="volume could not be estimated",
+            )
+        value = float(value)
+        low, high = math.log10(max(minimum, 1.0)), math.log10(max(target, minimum + 1.0))
+        score = (math.log10(max(value, 1.0)) - low) / (high - low) if high > low else 1.0
+        score = max(0.0, min(1.0, score))
+        confidence = 0.8 if data.get("declared_bytes") else 0.5
+        pretty = f"{value:,.0f} {self.params.metric}"
+        if value < minimum:
+            return self.result(
+                Status.FAIL,
+                score=0.0,
+                confidence=confidence,
+                details=details,
+                evidence=cite,
+                message=f"too small: {pretty}",
+            )
+        return self.result(
+            Status.PASS,
+            score=score,
+            confidence=confidence,
+            details=details,
+            evidence=cite,
+            message=f"estimated {pretty}",
+        )

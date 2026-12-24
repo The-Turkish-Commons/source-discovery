@@ -1,0 +1,505 @@
+"""Polite asynchronous HTTP client.
+
+Every request made by Source Discovery goes through :class:`Fetcher`, which
+
+* identifies itself with a configurable user agent;
+* obeys robots.txt (RFC 9309) for verification fetches, including ``Crawl-delay``;
+* rate-limits requests per host and bounds global concurrency;
+* refuses non-HTTP(S) URLs and, by default, hosts that resolve to private networks;
+* follows redirects manually so that every hop is checked;
+* caps response sizes, retries transient failures and honours ``Retry-After``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import email.utils
+import json
+import logging
+import os
+import socket
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+import httpx
+
+from source_discovery.config.schema import HttpConfig
+from source_discovery.core.models import utcnow
+from source_discovery.core.text import charset_from_content_type, decode_bytes
+from source_discovery.core.urls import (
+    host_matches,
+    ip_is_public,
+    is_ip_address,
+    normalize_url,
+    origin_of,
+)
+from source_discovery.http.ratelimit import HostRateLimiter
+from source_discovery.http.robots import MAX_ROBOTS_BYTES, RobotsFile, parse_robots
+
+__all__ = ["FetchResult", "Fetcher", "Resolver", "RobotsFetch"]
+
+logger = logging.getLogger(__name__)
+
+Resolver = Callable[[str], Awaitable[list[str]]]
+
+_REDIRECTS = {301, 302, 303, 307, 308}
+_RETRY_STATUSES = {429, 502, 503, 504}
+_DEFAULT_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+QueryParams = Mapping[str, Any] | Sequence[tuple[str, Any]]
+
+
+@dataclass
+class FetchResult:
+    """Outcome of a request; ``error`` is set instead of raising."""
+
+    url: str
+    final_url: str
+    status: int = 0
+    headers: dict[str, str] = field(default_factory=dict)
+    raw_headers: list[tuple[str, str]] = field(default_factory=list)
+    content: bytes = b""
+    truncated: bool = False
+    elapsed: float = 0.0
+    redirects: list[str] = field(default_factory=list)
+    error: str | None = None
+    error_kind: str | None = None
+    from_cache: bool = False
+    method: str = "GET"
+    fetched_at: datetime = field(default_factory=utcnow)
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None and 200 <= self.status < 300
+
+    @property
+    def media_type(self) -> str | None:
+        value = self.headers.get("content-type")
+        return value.split(";", 1)[0].strip().lower() if value else None
+
+    @property
+    def charset(self) -> str | None:
+        return charset_from_content_type(self.headers.get("content-type"))
+
+    @property
+    def is_html(self) -> bool:
+        media = self.media_type
+        if media in ("text/html", "application/xhtml+xml"):
+            return True
+        if media is None:
+            head = self.content[:512].lstrip().lower()
+            return head.startswith((b"<!doctype html", b"<html"))
+        return False
+
+    def header(self, name: str, default: str | None = None) -> str | None:
+        return self.headers.get(name.lower(), default)
+
+    def header_values(self, name: str) -> list[str]:
+        key = name.lower()
+        return [value for header, value in self.raw_headers if header == key]
+
+    def text(self) -> str:
+        return decode_bytes(self.content, self.headers.get("content-type"))[0]
+
+    def json(self) -> Any:
+        return json.loads(self.content.decode(self.charset or "utf-8", errors="replace"))
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "final_url": self.final_url,
+            "status": self.status,
+            "media_type": self.media_type,
+            "bytes": len(self.content),
+            "truncated": self.truncated,
+            "elapsed_ms": round(self.elapsed * 1000),
+            "redirects": list(self.redirects),
+            "error": self.error,
+            "error_kind": self.error_kind,
+        }
+
+
+@dataclass
+class RobotsFetch:
+    robots: RobotsFile
+    result: FetchResult | None
+
+
+async def _system_resolver(host: str) -> list[str]:
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    return sorted({str(info[4][0]) for info in infos})
+
+
+def _proxy_configured() -> bool:
+    return any(
+        os.environ.get(name)
+        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+    )
+
+
+def _retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        parsed = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed is None:
+        return None
+    return max(0.0, parsed.timestamp() - time.time())
+
+
+class Fetcher:
+    """Shared HTTP client of a pipeline run (use as an async context manager)."""
+
+    def __init__(
+        self,
+        config: HttpConfig | None = None,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: Resolver | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.config = config or HttpConfig()
+        self._transport = transport
+        self._custom_resolver = resolver is not None
+        self._resolver = resolver or _system_resolver
+        self._sleep = sleep
+        self._client: httpx.AsyncClient | None = None
+        self.limiter = HostRateLimiter(
+            default_delay=self.config.per_host_delay,
+            per_host_concurrency=self.config.per_host_concurrency,
+            global_concurrency=self.config.max_concurrency,
+            sleep=sleep,
+        )
+        self._robots: dict[str, RobotsFetch] = {}
+        self._robots_locks: dict[str, asyncio.Lock] = {}
+        self._host_checks: dict[str, str | None] = {}
+        self._cache: dict[tuple[str, str], tuple[FetchResult, int]] = {}
+        self.stats: dict[str, int] = {"requests": 0, "errors": 0, "cache_hits": 0, "robots_blocked": 0}
+
+    # -- lifecycle ------------------------------------------------------------
+    async def __aenter__(self) -> Fetcher:
+        self._ensure_client()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            timeout = httpx.Timeout(self.config.timeout, connect=self.config.connect_timeout)
+            self._client = httpx.AsyncClient(
+                transport=self._transport,
+                timeout=timeout,
+                follow_redirects=False,
+                verify=self.config.verify_tls,
+                trust_env=self.config.trust_env,
+                headers={"User-Agent": self.config.full_user_agent},
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    # -- safety checks --------------------------------------------------------
+    async def check_host(self, host: str) -> str | None:
+        """Return an error message if requests to *host* are not allowed."""
+        if not self.config.block_private_networks:
+            return None
+        if host in self._host_checks:
+            return self._host_checks[host]
+        if any(host_matches(host.lower().strip("[]"), p) for p in self.config.allow_private_hosts):
+            self._host_checks[host] = None
+            return None
+        error: str | None = None
+        lowered = host.lower().strip("[]")
+        if lowered == "localhost" or lowered.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+            error = f"host {host} is a local name"
+        elif is_ip_address(lowered):
+            if not ip_is_public(lowered):
+                error = f"address {host} is not public"
+        elif self._custom_resolver or not (self.config.trust_env and _proxy_configured()):
+            try:
+                addresses = await self._resolver(lowered)
+            except (OSError, UnicodeError) as exc:
+                error = f"cannot resolve {host}: {exc}"
+            else:
+                private = [a for a in addresses if not ip_is_public(a)]
+                if not addresses:
+                    error = f"cannot resolve {host}"
+                elif private:
+                    error = f"host {host} resolves to non-public address {private[0]}"
+        self._host_checks[host] = error
+        return error
+
+    # -- robots.txt -----------------------------------------------------------
+    async def robots(self, url: str) -> RobotsFetch:
+        """Fetch (once per run) and parse the robots.txt governing *url*."""
+        origin = origin_of(url)
+        lock = self._robots_locks.setdefault(origin, asyncio.Lock())
+        async with lock:
+            if origin in self._robots:
+                return self._robots[origin]
+            robots_url = f"{origin}/robots.txt"
+            result = await self._fetch(
+                robots_url,
+                method="GET",
+                max_bytes=MAX_ROBOTS_BYTES,
+                check_robots=False,
+                headers={"Accept": "text/plain,*/*;q=0.5"},
+                use_cache=False,
+            )
+            if result.error is not None:
+                robots = RobotsFile.disallow_all(
+                    None, f"robots.txt unreachable ({result.error_kind}: {result.error})", robots_url
+                )
+            elif 200 <= result.status < 300:
+                robots = parse_robots(result.content, url=robots_url, status=result.status)
+                if result.truncated:
+                    robots.warnings.append("robots.txt truncated at 512 KiB")
+            elif result.status == 429 or result.status >= 500:
+                robots = RobotsFile.disallow_all(result.status, f"robots.txt returned HTTP {result.status}", robots_url)
+            elif 400 <= result.status < 500:
+                robots = RobotsFile.allow_all(result.status, f"robots.txt returned HTTP {result.status}", robots_url)
+            else:
+                robots = RobotsFile.disallow_all(
+                    result.status, f"unexpected robots.txt status {result.status}", robots_url
+                )
+            fetched = RobotsFetch(robots=robots, result=result)
+            self._robots[origin] = fetched
+            if self.config.respect_crawl_delay and robots.mode == "parsed":
+                delay = robots.crawl_delay(self.config.robots_agent)
+                if delay:
+                    self.limiter.set_delay(_host(robots_url), min(delay, self.config.max_crawl_delay))
+            return fetched
+
+    async def allowed_by_robots(self, url: str) -> tuple[bool, str]:
+        fetched = await self.robots(url)
+        decision = fetched.robots.decide(self.config.robots_agent, url)
+        return decision.allowed, decision.reason
+
+    # -- requests -------------------------------------------------------------
+    def _respect_robots(self, purpose: str) -> bool:
+        if purpose == "robots":
+            return False
+        if purpose == "api":
+            return self.config.respect_robots_for_apis
+        return self.config.respect_robots
+
+    def _headers_for(self, host: str, extra: Mapping[str, str] | None) -> dict[str, str]:
+        headers = {"Accept": _DEFAULT_ACCEPT}
+        headers.update(self.config.headers)
+        for pattern, values in self.config.headers_by_host.items():
+            if host_matches(host, pattern):
+                headers.update(values)
+        if extra:
+            headers.update(extra)
+        return headers
+
+    async def fetch(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        params: QueryParams | None = None,
+        headers: Mapping[str, str] | None = None,
+        max_bytes: int | None = None,
+        purpose: str = "verify",
+        use_cache: bool = True,
+    ) -> FetchResult:
+        """Fetch *url*. *purpose* is ``verify`` (robots.txt obeyed) or ``api``."""
+        try:
+            target = str(httpx.URL(url, params=params)) if params else url
+            target = normalize_url(target, strip_tracking=False)
+        except (ValueError, httpx.InvalidURL) as exc:
+            return FetchResult(url=url, final_url=url, error=str(exc), error_kind="invalid_url", method=method)
+        return await self._fetch(
+            target,
+            method=method.upper(),
+            max_bytes=max_bytes or self.config.max_bytes,
+            check_robots=self._respect_robots(purpose),
+            headers=headers,
+            use_cache=use_cache and self.config.cache,
+        )
+
+    async def fetch_json(
+        self,
+        url: str,
+        *,
+        params: QueryParams | None = None,
+        headers: Mapping[str, str] | None = None,
+        purpose: str = "api",
+        max_bytes: int | None = None,
+    ) -> tuple[Any, FetchResult]:
+        """Fetch and decode JSON; returns ``(None, result)`` on failure."""
+        merged = {"Accept": "application/json"}
+        merged.update(headers or {})
+        result = await self.fetch(url, params=params, headers=merged, purpose=purpose, max_bytes=max_bytes)
+        if not result.ok:
+            return None, result
+        try:
+            return result.json(), result
+        except (ValueError, UnicodeDecodeError) as exc:
+            result.error, result.error_kind = f"invalid JSON: {exc}", "decode"
+            return None, result
+
+    async def _fetch(
+        self,
+        url: str,
+        *,
+        method: str,
+        max_bytes: int,
+        check_robots: bool,
+        headers: Mapping[str, str] | None = None,
+        use_cache: bool = True,
+    ) -> FetchResult:
+        cache_key = (method, url)
+        if use_cache and cache_key in self._cache:
+            cached, cached_limit = self._cache[cache_key]
+            if not cached.truncated or cached_limit >= max_bytes:
+                self.stats["cache_hits"] += 1
+                return FetchResult(**{**cached.__dict__, "from_cache": True})
+
+        started = time.monotonic()
+        redirects: list[str] = []
+        current = url
+        current_method = method
+        result: FetchResult | None = None
+        for _ in range(self.config.max_redirects + 1):
+            host = _host(current)
+            problem = await self.check_host(host)
+            if problem:
+                result = FetchResult(
+                    url=url, final_url=current, error=problem, error_kind="blocked_network", method=method
+                )
+                break
+            if check_robots and not current.endswith("/robots.txt"):
+                allowed, reason = await self.allowed_by_robots(current)
+                if not allowed:
+                    self.stats["robots_blocked"] += 1
+                    result = FetchResult(
+                        url=url,
+                        final_url=current,
+                        error=f"robots.txt: {reason}",
+                        error_kind="blocked_robots",
+                        method=method,
+                    )
+                    break
+            result = await self._request_with_retries(current, current_method, max_bytes, headers)
+            result.url = url
+            if result.error is None and result.status in _REDIRECTS:
+                location = result.header("location")
+                if not location:
+                    break
+                try:
+                    next_url = normalize_url(str(httpx.URL(current).join(location)), strip_tracking=False)
+                except (ValueError, httpx.InvalidURL) as exc:
+                    result.error, result.error_kind = f"invalid redirect: {exc}", "invalid_url"
+                    break
+                redirects.append(next_url)
+                if result.status == 303 and current_method != "HEAD":
+                    current_method = "GET"
+                current = next_url
+                continue
+            break
+        else:
+            result = FetchResult(
+                url=url, final_url=current, error="too many redirects", error_kind="too_many_redirects", method=method
+            )
+        assert result is not None
+        result.redirects = redirects
+        result.final_url = current
+        result.elapsed = time.monotonic() - started
+        if result.error:
+            self.stats["errors"] += 1
+        if use_cache and result.error is None and result.status < 500:
+            self._cache[cache_key] = (result, max_bytes)
+        return result
+
+    async def _request_with_retries(
+        self, url: str, method: str, max_bytes: int, headers: Mapping[str, str] | None
+    ) -> FetchResult:
+        host = _host(url)
+        attempt = 0
+        while True:
+            async with self.limiter.slot(host):
+                result = await self._request_once(url, method, max_bytes, headers)
+            retryable = result.error_kind in ("timeout", "connect", "protocol") or (
+                result.error is None and result.status in _RETRY_STATUSES
+            )
+            if not retryable or attempt >= self.config.retries:
+                return result
+            delay = self.config.backoff * (2**attempt)
+            if result.error is None:
+                advertised = _retry_after(result.header("retry-after"))
+                if advertised is not None:
+                    if advertised > self.config.max_retry_after:
+                        return result
+                    delay = max(delay, advertised)
+            self.limiter.penalize(host, delay)
+            logger.debug("retrying %s in %.1fs (%s)", url, delay, result.error or result.status)
+            attempt += 1
+
+    async def _request_once(
+        self, url: str, method: str, max_bytes: int, headers: Mapping[str, str] | None
+    ) -> FetchResult:
+        client = self._ensure_client()
+        self.stats["requests"] += 1
+        request_headers = self._headers_for(_host(url), headers)
+        try:
+            async with client.stream(method, url, headers=request_headers) as response:
+                chunks: list[bytes] = []
+                total = 0
+                truncated = False
+                if method != "HEAD" and response.status_code not in _REDIRECTS:
+                    async for chunk in response.aiter_bytes():
+                        if total + len(chunk) > max_bytes:
+                            chunks.append(chunk[: max_bytes - total])
+                            total = max_bytes
+                            truncated = True
+                            break
+                        chunks.append(chunk)
+                        total += len(chunk)
+                raw = [(k.lower(), v) for k, v in response.headers.multi_items()]
+                merged: dict[str, str] = {}
+                for key, value in raw:
+                    merged[key] = f"{merged[key]}, {value}" if key in merged else value
+                return FetchResult(
+                    url=url,
+                    final_url=url,
+                    status=response.status_code,
+                    headers=merged,
+                    raw_headers=raw,
+                    content=b"".join(chunks),
+                    truncated=truncated,
+                    method=method,
+                )
+        except httpx.TimeoutException as exc:
+            return FetchResult(url=url, final_url=url, error=f"timeout: {exc!s}", error_kind="timeout", method=method)
+        except httpx.ConnectError as exc:
+            return FetchResult(
+                url=url, final_url=url, error=f"connection failed: {exc}", error_kind="connect", method=method
+            )
+        except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError) as exc:
+            return FetchResult(
+                url=url, final_url=url, error=f"protocol error: {exc}", error_kind="protocol", method=method
+            )
+        except httpx.HTTPError as exc:
+            return FetchResult(url=url, final_url=url, error=f"http error: {exc}", error_kind="http", method=method)
+
+
+def _host(url: str) -> str:
+    try:
+        return httpx.URL(url).host
+    except httpx.InvalidURL:
+        return ""

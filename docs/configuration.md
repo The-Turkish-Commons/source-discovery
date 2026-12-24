@@ -1,0 +1,292 @@
+# Configuration
+
+Everything Source Discovery does is decided by a **profile**: a YAML (or JSON) file that
+selects plugins, sets their parameters and defines weights, gates, rules and reports.
+Nothing about a use case is hard-coded in the engine.
+
+* [Finding and loading profiles](#finding-and-loading-profiles)
+* [Inheritance and merging](#inheritance-and-merging)
+* [Overrides from the command line](#overrides-from-the-command-line)
+* [Environment variables and paths](#environment-variables-and-paths)
+* [Sections](#sections) — [`profile`](#profile) · [`vars`](#vars) · [`workspace`](#workspace) ·
+  [`http`](#http) · [`data`](#data) · [`plugins`](#plugins) · [`discovery`](#discovery) ·
+  [`verification`](#verification) · [`classification`](#classification) ·
+  [`prioritization`](#prioritization) · [`reporting`](#reporting) · [`evidence`](#evidence)
+* [Plugin instances](#plugin-instances)
+* [Validation](#validation)
+
+## Finding and loading profiles
+
+`--profile` (or the `SD_PROFILE` environment variable) accepts:
+
+* a **path** to a file (`./profile.yaml`, `/etc/source-discovery/tr.yaml`);
+* a **directory** containing a `profile.yaml`
+  (`examples/profiles/turkish-commons`);
+* the **name** of a profile found on the search path: each directory in
+  `SD_PROFILE_PATH` (`:`-separated), `./profiles` and the built-in profiles
+  (`default`, `open-data`, `ai-training`). `name.yaml`, `name.yml`, `name.json` and
+  `name/profile.yaml` are tried.
+
+Without `--profile`, the built-in `default` profile is used. `sdisc profiles list` shows
+what is available; `sdisc config show` prints the fully merged result.
+
+## Inheritance and merging
+
+```yaml
+extends: ai-training          # a name, a path relative to this file, or a list
+```
+
+Parents are loaded first (left to right when a list is given), then the child is merged
+on top:
+
+| Value type | Merge rule |
+|---|---|
+| mapping | merged key by key, recursively |
+| list of plugin instances (items with `id` or `plugin`) | merged **by id**: an item with a known id is deep-merged into the parent's item; new ids are appended in order |
+| any other list | replaced |
+| `key+: [...]` | appends to the parent's list instead of replacing it |
+| scalar | replaced |
+
+An instance with `remove: true` is deleted after merging; `enabled: false` keeps it but
+switches it off. Cycles in `extends` are reported as errors.
+
+```yaml
+extends: default
+verification:
+  criteria:
+    - id: language            # merged into default's "language" instance
+      enabled: true
+      params: {languages: [tr]}
+    - id: freshness
+      remove: true            # gone
+    - id: official            # new instance appended
+      plugin: rule
+      params: {warn_when: "host_in(source.host, ['resmigazete.gov.tr'])"}
+discovery:
+  exclude_hosts+: ["*.example.com"]   # appended to the parent's list
+```
+
+## Overrides from the command line
+
+`--set dotted.path=value` (repeatable) changes the merged profile before validation.
+Values are parsed as YAML, so numbers, booleans, lists and mappings work. List items
+are addressed by their id (or index); a missing id creates a new instance.
+
+```bash
+sdisc --set http.per_host_delay=3 \
+      --set verification.criteria.language.params.languages=[tr,az] \
+      --set prioritization.prioritizer.params.gates=[availability,license] \
+      --set discovery.discoverers.extra.plugin=seeds \
+      --set 'discovery.discoverers.extra.params={urls: [https://example.org/]}' \
+      run
+```
+
+## Environment variables and paths
+
+* `${NAME}` in any string is replaced by the environment variable `NAME`; a missing
+  variable is an error. `${NAME:-default}` provides a default, `$${...}` is a literal
+  `${...}`, `${PROFILE_DIR}` is the directory of the profile file.
+* Relative paths in a profile (seed files, licence files, plugin paths) are resolved
+  against the profile's directory, then against the current directory.
+
+| Variable | Used for |
+|---|---|
+| `SD_PROFILE` | default for `--profile` |
+| `SD_WORKSPACE` | default for `--workspace` |
+| `SD_PROFILE_PATH` | extra directories to search for profile names |
+| `SD_CONTACT` | contact URL or e-mail the built-in profiles add to the User-Agent |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | honoured when `http.trust_env` is true |
+
+## Sections
+
+### `profile`
+
+Metadata: `name`, `description`, `version`, `maintainer`, `tags`. The name appears in
+reports and run records.
+
+### `vars`
+
+Free-form values available to rules as `vars.*` (for example `vars.languages`). Use them
+to keep a profile's thresholds in one place.
+
+### `workspace`
+
+Default workspace directory, relative to the current directory (the `--workspace` flag
+and `SD_WORKSPACE` take precedence; the last fallback is `./sd-workspace`). The workspace
+holds `catalog.sqlite`, `evidence/` and `reports/`.
+
+### `http`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `user_agent` | `SourceDiscoveryBot/<version> (+https://github.com/The-Turkish-Commons/source-discovery)` | User-Agent sent with every request |
+| `contact` | none | appended to the User-Agent (`; contact`); please set it |
+| `robots_agent` | `SourceDiscoveryBot` | product token matched against robots.txt groups |
+| `respect_robots` | `true` | obey robots.txt for verification fetches; disable only for your own sites |
+| `respect_robots_for_apis` | `false` | also apply robots.txt to documented discovery APIs |
+| `respect_crawl_delay`, `max_crawl_delay` | `true`, `30` | honour `Crawl-delay` up to this many seconds |
+| `per_host_delay` | `1.0` | minimum seconds between two requests to the same host |
+| `per_host_concurrency`, `max_concurrency` | `1`, `8` | parallel requests per host and in total |
+| `timeout`, `connect_timeout` | `20`, `10` | seconds |
+| `max_bytes` | `5000000` | response body limit (`5MB`, `512KiB` … accepted); longer bodies are truncated |
+| `max_redirects` | `5` | redirects are followed manually; every hop is checked |
+| `retries`, `backoff`, `max_retry_after` | `2`, `1.5`, `120` | retries for 429/5xx/network errors with exponential backoff; `Retry-After` is honoured up to the maximum |
+| `block_private_networks` | `true` | refuse loopback, private, link-local and reserved addresses (also after DNS resolution and on redirects) |
+| `allow_private_hosts` | `[]` | host patterns exempt from the block, e.g. a local SearXNG at `127.0.0.1` |
+| `verify_tls` | `true` | TLS certificate verification |
+| `trust_env` | `true` | use proxy settings from the environment |
+| `cache` | `true` | cache responses within a run |
+| `headers`, `headers_by_host` | `{}` | extra request headers, globally or per host pattern |
+
+### `data`
+
+Extends or replaces the knowledge bases used by probes and criteria.
+
+```yaml
+data:
+  licenses: [licenses.yaml]          # files or inline documents, same format as the built-in file
+  ai_agents: [{agents: [{token: ExampleBot, categories: [training]}]}]
+  stopwords: {tr: [şey, gibi]}       # merged with the built-in lists; or a list of files
+  public_suffixes: [bel.tr, k12.tr]  # extra multi-label public suffixes
+  replace: {licenses: false}         # true: ignore the built-in data of that kind
+```
+
+* **Licences** (`src/source_discovery/data/licenses.yaml`) — families with an openness
+  score, and licences with SPDX-style ids, names, aliases, URL prefixes, text patterns
+  and attributes (`attribution`, `share_alike`, `commercial_use`, `derivatives`,
+  `redistribution`, `open_definition`, `osi_approved`, `review`). An entry with an
+  existing id is merged.
+* **AI agents** (`data/ai_agents.yaml`) — robots.txt product tokens with categories
+  (`training`, `search`, `assistant`, `agent`, `data_provider`, `undocumented`) and
+  policy tokens such as `__usage_ai-training`. Refresh with
+  `python scripts/update_ai_agents.py`.
+* **Stop words** — used by the built-in language detector and quality metrics.
+
+### `plugins`
+
+```yaml
+plugins:
+  modules: [my_company.sd_plugins]   # imported; a register_plugins(registry) hook is called
+  paths: [./plugins]                 # added to sys.path first (relative to the profile)
+  allow_module_refs: true            # allow "package.module:Class" as a plugin reference
+```
+
+Installed packages that declare entry points are found automatically; see
+[plugins.md](plugins.md).
+
+### `discovery`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | |
+| `max_candidates` | `1000` | per run, across discoverers |
+| `concurrency` | `2` | discoverers running in parallel |
+| `unit` | `keep` | `site` normalises every candidate to its site root, `page` keeps URLs |
+| `include_hosts`, `exclude_hosts` | `[]` | host suffix patterns: `gov.tr`, `.gov.tr` and `*.gov.tr` match `gov.tr` and its sub-domains; `=www.example.org` matches one host |
+| `include_kinds` | `[]` | only keep candidates of these kinds |
+| `exclude_url_patterns` | `[]` | regular expressions |
+| `store_responses` | `true` | archive raw API responses as artefacts (cited in provenance) |
+| `discoverers` | seeds | [plugin instances](#plugin-instances) with extra keys `max_candidates`, `unit`, `kind`, `priority_hint` |
+
+Candidates are normalised (scheme and host case, IDNA, default ports, dot segments,
+fragments, `utm_*` and other tracking parameters) and de-duplicated; a source found by several discoverers keeps the
+provenance and the metadata claims of each.
+
+### `verification`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | |
+| `max_sources` | `200` | sources verified per run |
+| `order` | `priority` | `priority` (discovery hint), `oldest`, `newest`, `random` |
+| `reverify_after` | `30d` | sources verified more recently are skipped unless `--reverify` |
+| `concurrency` | `4` | sources verified in parallel (per-host politeness still applies) |
+| `source_timeout` | `300` | seconds per source |
+| `sample_pages` | `3` | internal pages sampled besides the landing page (language, quality, privacy) |
+| `store_bodies` | `true` | store fetched bodies as artefacts |
+| `max_artifact_bytes` | `5MB` | larger bodies are not archived |
+| `probes` | all built-ins | probe instances; configure parameters or disable probes here |
+| `criteria` | | criterion instances with extra keys `description` and `applies_when` |
+
+Only the probes required by enabled criteria run; a probe that is not listed is created
+with default parameters when needed. A criterion with `applies_when` is evaluated only
+when the condition is true (`skipped` when false or undecidable), for example:
+
+```yaml
+- id: quality
+  applies_when: "source.kind in ['website', 'document']"
+```
+
+### `classification`
+
+`classifiers`: classifier instances, run in order; later classifiers see earlier labels.
+
+### `prioritization`
+
+`prioritizer`: one plugin instance (built-in: `weighted`). See
+[criteria.md](criteria.md#prioritisation) for the scoring model.
+
+```yaml
+prioritization:
+  prioritizer:
+    plugin: weighted
+    params:
+      weights: {license: 3, language: 3, quality: 2}
+      default_weight: 1
+      gates: [availability, robots, license]   # fail → excluded
+      gate_unknown: penalize                    # keep | exclude | penalize
+      adjustments:
+        - when: "labels.domain_category == 'government'"
+          multiply: 1.1
+          reason: public sector
+      tiers: {A: 80, B: 60, C: 40, D: 0}
+```
+
+### `reporting`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `output_dir` | `reports/{run_id}` | relative to the workspace; `{run_id}`, `{profile}`, `{date}` placeholders |
+| `title` | profile description | report title |
+| `include_excluded` | `true` | list gated sources too |
+| `include_unverified` | `false` | list sources without results |
+| `top` | none | limit to the N best sources |
+| `latest_link` | `true` | keep a copy in `reports/latest` |
+| `reporters` | json, jsonl, csv, markdown, html | reporter instances |
+
+### `evidence`
+
+```yaml
+evidence:
+  store:
+    plugin: local
+    params: {path: evidence, compress: true, verify_on_read: true}
+```
+
+## Plugin instances
+
+Discoverers, probes, criteria, classifiers, the prioritiser, reporters and the evidence
+store are configured the same way:
+
+```yaml
+- id: cc_turkish            # instance id (unique within its list); defaults to the plugin name
+  plugin: commoncrawl       # registered name or "package.module:Class"; defaults to the id
+  enabled: true
+  params: {patterns: ["*.gov.tr"], language: tr}
+```
+
+Several instances of one plugin can coexist under different ids (for example two
+`commoncrawl` discoverers with different patterns, or several `rule` criteria).
+Parameters are validated against the plugin's schema: unknown keys and wrong types are
+errors. Every built-in plugin and its parameters are listed in
+[plugin-reference.md](plugin-reference.md).
+
+## Validation
+
+```bash
+sdisc --profile profile.yaml config validate   # schema + instantiates every plugin
+sdisc --profile profile.yaml config show       # merged profile as YAML (or --format json)
+sdisc config schema > profile.schema.json      # JSON Schema, e.g. for editor completion
+```
+
+Configuration errors exit with status 2 and name the file and the offending key.

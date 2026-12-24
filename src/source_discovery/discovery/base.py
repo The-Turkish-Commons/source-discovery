@@ -1,0 +1,134 @@
+"""Discovery layer interfaces."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+from source_discovery.core.errors import FetchError
+from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.models import Candidate, Provenance, SourceKind
+from source_discovery.core.plugin import Plugin, PluginKind
+from source_discovery.evidence.base import EvidenceStore
+from source_discovery.http.fetcher import Fetcher, FetchResult, QueryParams
+from source_discovery.storage.catalog import Catalog
+
+__all__ = ["Discoverer", "DiscoveryContext"]
+
+
+@dataclass
+class DiscoveryContext:
+    """What a discoverer may use: the polite fetcher, the catalog (read-only use) and
+    the evidence store, where raw API responses are archived for provenance."""
+
+    fetcher: Fetcher
+    catalog: Catalog
+    store: EvidenceStore | None
+    knowledge: KnowledgeBase
+    run_id: str
+    discoverer_id: str
+    plugin_name: str
+    limit: int
+    store_responses: bool = True
+    variables: dict[str, Any] = field(default_factory=dict)
+    log: logging.Logger = field(default_factory=lambda: logging.getLogger("source_discovery.discovery"))
+    last_artifact: str | None = None
+    last_url: str | None = None
+    requests: int = 0
+
+    def _archive(self, result: FetchResult) -> None:
+        self.last_url = result.final_url
+        self.last_artifact = None
+        if self.store is not None and self.store_responses and result.content:
+            ref = self.store.put_artifact(result.content, media_type=result.media_type, url=result.final_url)
+            self.last_artifact = ref.sha256
+
+    async def get(
+        self,
+        url: str,
+        *,
+        params: QueryParams | None = None,
+        headers: Mapping[str, str] | None = None,
+        purpose: str = "api",
+        max_bytes: int | None = None,
+    ) -> FetchResult:
+        self.requests += 1
+        result = await self.fetcher.fetch(url, params=params, headers=headers, purpose=purpose, max_bytes=max_bytes)
+        if result.ok:
+            self._archive(result)
+        return result
+
+    async def get_json(
+        self,
+        url: str,
+        *,
+        params: QueryParams | None = None,
+        headers: Mapping[str, str] | None = None,
+        purpose: str = "api",
+    ) -> Any:
+        """GET JSON or raise :class:`FetchError`."""
+        self.requests += 1
+        data, result = await self.fetcher.fetch_json(url, params=params, headers=headers, purpose=purpose)
+        if data is None:
+            raise FetchError(f"{result.final_url}: {result.error or f'HTTP {result.status}'}")
+        self._archive(result)
+        return data
+
+    async def get_text(
+        self,
+        url: str,
+        *,
+        params: QueryParams | None = None,
+        headers: Mapping[str, str] | None = None,
+        purpose: str = "api",
+    ) -> str:
+        result = await self.get(url, params=params, headers=headers, purpose=purpose)
+        if not result.ok:
+            raise FetchError(f"{result.final_url}: {result.error or f'HTTP {result.status}'}")
+        return result.text()
+
+    def provenance(
+        self, *, query: str | None = None, api_url: str | None = None, rank: int | None = None
+    ) -> Provenance:
+        return Provenance(
+            discoverer=self.discoverer_id,
+            plugin=self.plugin_name,
+            query=query,
+            api_url=api_url or self.last_url,
+            artifact=self.last_artifact,
+            rank=rank,
+            run_id=self.run_id,
+        )
+
+    def candidate(
+        self,
+        uri: str,
+        *,
+        kind: str = SourceKind.WEBSITE,
+        title: str | None = None,
+        description: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        query: str | None = None,
+        rank: int | None = None,
+        priority_hint: float = 0.0,
+    ) -> Candidate:
+        return Candidate(
+            uri=uri,
+            kind=kind,
+            title=(title or None) and str(title)[:500],
+            description=(description or None) and str(description)[:2000],
+            metadata={k: v for k, v in (metadata or {}).items() if v not in (None, "", [], {})},
+            provenance=self.provenance(query=query, rank=rank),
+            priority_hint=priority_hint,
+        )
+
+
+class Discoverer(Plugin):
+    """Finds candidate sources. Subclasses implement :meth:`discover` as an async generator."""
+
+    kind: ClassVar[PluginKind] = PluginKind.DISCOVERER
+
+    def discover(self, ctx: DiscoveryContext) -> AsyncIterator[Candidate]:  # pragma: no cover
+        raise NotImplementedError

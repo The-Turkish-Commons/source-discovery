@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e ".[dev,all]"
+      - run: ruff check src tests scripts examples
+      - run: ruff format --check src tests scripts examples
+      - run: mypy
+      - name: Plugin reference is up to date
+        run: python scripts/gen_plugin_reference.py --check
+
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python }}${{ matrix.extras == 'dev' && ', no extras' || '' }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        extras: ["dev,all"]
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
+            extras: dev
+          - os: ubuntu-24.04-arm
+            python: "3.12"
+            extras: dev
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: python -m pip install -e ".[${{ matrix.extras }}]"
+      - run: python -m pytest -q --cov=source_discovery --cov-report=term-missing:skip-covered
+      - name: Example plugin package
+        run: |
+          python -m pip install -e examples/plugins/sd-readability
+          python -m pytest -q -p no:cacheprovider examples/plugins/sd-readability/tests
+          source-discovery plugins list --kind criterion | grep -q readability
+      - name: CLI smoke test
+        run: |
+          source-discovery version
+          source-discovery --profile ai-training config validate
+          source-discovery --profile examples/profiles/turkish-commons config validate
+
+  docker:
+    name: Docker image (amd64, arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Build multi-architecture image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: source-discovery:ci
+      - name: Build and smoke test (amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: source-discovery:ci
+      - run: |
+          docker run --rm source-discovery:ci version
+          docker run --rm source-discovery:ci --profile open-data config validate
+
+  deploy-files:
+    name: Shell and systemd files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck deploy/install.sh
+      - name: Verify systemd units
+        run: |
+          sudo mkdir -p /opt/source-discovery/venv/bin
+          printf '#!/bin/sh\n' | sudo tee /opt/source-discovery/venv/bin/source-discovery >/dev/null
+          sudo chmod +x /opt/source-discovery/venv/bin/source-discovery
+          systemd-analyze verify deploy/systemd/*.service deploy/systemd/*.timer

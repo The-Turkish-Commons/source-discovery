@@ -1,0 +1,12 @@
+# Daily pipeline run at a random time in the night; missed runs are caught up after boot.
+[Unit]
+Description=Daily Source Discovery run
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=2h
+Persistent=true
+Unit=source-discovery.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,325 @@
+"""Pipeline orchestrator: wires the independent layers together for one run.
+
+discover → verify → classify → prioritize → report
+
+Each stage reads from and writes to the catalog / evidence store only, so stages
+can run separately (``source-discovery verify``, ``report`` …) or be replaced.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import os
+import secrets
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from source_discovery import __version__
+from source_discovery.classification.engine import ClassificationEngine
+from source_discovery.config.loader import LoadedProfile
+from source_discovery.core.errors import ConfigError
+from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.models import Candidate, Provenance, RunInfo, Source, utcnow
+from source_discovery.core.plugin import PluginEnv, PluginKind, PluginRegistry
+from source_discovery.discovery.engine import DiscoveryEngine, candidate_to_source
+from source_discovery.evidence.base import EvidenceStore
+from source_discovery.http.fetcher import Fetcher, Resolver
+from source_discovery.prioritization.engine import PrioritizationEngine
+from source_discovery.reporting.engine import ReportingEngine
+from source_discovery.storage.catalog import Catalog
+from source_discovery.verification.engine import VerificationEngine
+
+__all__ = ["DEFAULT_STAGES", "STAGES", "Pipeline", "RunResult", "new_run_id", "resolve_workspace"]
+
+logger = logging.getLogger(__name__)
+
+STAGES = ("discover", "verify", "rescore", "classify", "prioritize", "report")
+"""All stages in execution order. ``rescore`` re-evaluates criteria on stored evidence (offline)."""
+DEFAULT_STAGES = ("discover", "verify", "classify", "prioritize", "report")
+
+
+def new_run_id() -> str:
+    return f"{utcnow().strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
+
+
+def resolve_workspace(explicit: str | Path | None, profile_value: str | None) -> Path:
+    """CLI flag > ``SD_WORKSPACE`` > profile ``workspace`` > ``./sd-workspace``."""
+    value = explicit or os.environ.get("SD_WORKSPACE") or profile_value or "sd-workspace"
+    return Path(value).expanduser().resolve()
+
+
+@dataclass
+class RunResult:
+    run: RunInfo
+    report_files: list[Path] = field(default_factory=list)
+    stats: dict[str, Any] = field(default_factory=dict)
+    verified_ids: list[str] = field(default_factory=list)
+
+
+class Pipeline:
+    """Holds the shared resources of a profile + workspace (use as a context manager)."""
+
+    def __init__(
+        self,
+        loaded: LoadedProfile,
+        *,
+        workspace: str | Path | None = None,
+        registry: PluginRegistry | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: Resolver | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+    ) -> None:
+        self.loaded = loaded
+        self.profile = loaded.profile
+        self.workspace = resolve_workspace(workspace, self.profile.workspace)
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.registry = registry or PluginRegistry()
+        self.registry.allow_module_refs = self.profile.plugins.allow_module_refs
+        plugin_paths = [self._resolve_path(p) for p in self.profile.plugins.paths]
+        self.registry.import_modules(self.profile.plugins.modules, plugin_paths)
+        self.knowledge = KnowledgeBase.from_config(self._data_config())
+        self.env = PluginEnv(
+            knowledge=self.knowledge,
+            vars=dict(self.profile.vars),
+            profile_name=self.profile.name,
+            workspace=self.workspace,
+            profile_dir=self.loaded.base_dir,
+        )
+        self.catalog = Catalog(self.workspace / "catalog.sqlite")
+        store_cfg = self.profile.evidence.store
+        store = self.registry.create(
+            PluginKind.EVIDENCE_STORE, store_cfg.ref, store_cfg.params, instance_id=store_cfg.instance_id, env=self.env
+        )
+        assert isinstance(store, EvidenceStore)
+        self.store = store
+        self.store.open()
+        self._transport = transport
+        self._resolver = resolver
+        self._sleep = sleep
+
+    # -- setup helpers --------------------------------------------------------------
+    def _resolve_path(self, value: str) -> Path:
+        path = Path(value).expanduser()
+        if path.is_absolute():
+            return path
+        candidate = self.loaded.base_dir / path
+        return candidate if candidate.exists() else Path.cwd() / path
+
+    def _data_config(self) -> dict[str, Any]:
+        data = self.profile.data.model_dump()
+        for key in ("licenses", "ai_agents"):
+            data[key] = [str(self._resolve_path(i)) if isinstance(i, str) else i for i in data[key]]
+        if isinstance(data.get("stopwords"), list):
+            data["stopwords"] = [str(self._resolve_path(i)) if isinstance(i, str) else i for i in data["stopwords"]]
+        return data
+
+    def close(self) -> None:
+        self.store.close()
+        self.catalog.close()
+
+    def __enter__(self) -> Pipeline:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def fetcher(self) -> Fetcher:
+        kwargs: dict[str, Any] = {"transport": self._transport, "resolver": self._resolver}
+        if self._sleep is not None:
+            kwargs["sleep"] = self._sleep
+        return Fetcher(self.profile.http, **kwargs)
+
+    # -- engines ------------------------------------------------------------------------
+    def discovery_engine(self, fetcher: Fetcher) -> DiscoveryEngine:
+        return DiscoveryEngine(
+            self.profile.discovery,
+            registry=self.registry,
+            env=self.env,
+            fetcher=fetcher,
+            catalog=self.catalog,
+            store=self.store,
+        )
+
+    def verification_engine(self, fetcher: Fetcher) -> VerificationEngine:
+        return VerificationEngine(
+            self.profile.verification,
+            http=self.profile.http,
+            registry=self.registry,
+            env=self.env,
+            fetcher=fetcher,
+            store=self.store,
+            catalog=self.catalog,
+        )
+
+    def classification_engine(self) -> ClassificationEngine:
+        return ClassificationEngine(
+            self.profile.classification, registry=self.registry, env=self.env, catalog=self.catalog, store=self.store
+        )
+
+    def prioritization_engine(self) -> PrioritizationEngine:
+        return PrioritizationEngine(
+            self.profile.prioritization, registry=self.registry, env=self.env, catalog=self.catalog
+        )
+
+    def reporting_engine(self) -> ReportingEngine:
+        criteria = [c.instance_id for c in self.profile.enabled_criteria()]
+        descriptions = {c.instance_id: c.description for c in self.profile.enabled_criteria() if c.description}
+        return ReportingEngine(
+            self.profile.reporting,
+            registry=self.registry,
+            env=self.env,
+            catalog=self.catalog,
+            store=self.store,
+            workspace=self.workspace,
+            criteria=criteria,
+            criteria_descriptions=descriptions,
+        )
+
+    def validate(self) -> list[str]:
+        """Instantiate every configured plugin; returns a list of problems."""
+        problems: list[str] = []
+
+        def check(kind: PluginKind, items: Iterable[Any]) -> None:
+            for item in items:
+                if not item.enabled:
+                    continue
+                try:
+                    self.registry.create(kind, item.ref, item.params, instance_id=item.instance_id, env=self.env)
+                except Exception as exc:
+                    problems.append(f"{kind.value} {item.instance_id}: {exc}")
+
+        check(PluginKind.DISCOVERER, self.profile.discovery.discoverers)
+        check(PluginKind.PROBE, self.profile.verification.probes)
+        check(PluginKind.CLASSIFIER, self.profile.classification.classifiers)
+        check(PluginKind.REPORTER, self.profile.reporting.reporters)
+        check(PluginKind.PRIORITIZER, [self.profile.prioritization.prioritizer])
+        try:
+            self.verification_engine(Fetcher(self.profile.http))
+        except Exception as exc:
+            problems.append(f"verification: {exc}")
+        return problems
+
+    # -- sources ----------------------------------------------------------------------
+    def add_sources(
+        self, uris: Sequence[str], *, kind: str = "website", unit: str = "keep", title: str | None = None
+    ) -> list[tuple[Source, bool]]:
+        added = []
+        for uri in uris:
+            candidate = Candidate(
+                uri=uri,
+                kind=kind,
+                title=title,
+                provenance=Provenance(discoverer="manual", plugin="manual"),
+            )
+            source = candidate_to_source(candidate, unit=unit, discoverer_id="manual")
+            added.append(self.catalog.upsert_source(source, candidate.provenance))
+        return added
+
+    def resolve_sources(self, refs: Iterable[str]) -> list[Source]:
+        sources = []
+        for ref in refs:
+            source = self.catalog.get_source(ref)
+            if source is None:
+                raise ConfigError(f"unknown source {ref!r} (add it with 'sources add')")
+            sources.append(source)
+        return sources
+
+    def select_for_verification(self, *, limit: int | None = None, reverify: bool = False) -> list[Source]:
+        config = self.profile.verification
+        cutoff = None if reverify else utcnow() - dt.timedelta(seconds=config.reverify_after)
+        if reverify:
+            cutoff = utcnow() + dt.timedelta(seconds=1)
+        return self.catalog.sources(
+            verified_before=cutoff,
+            order=config.order,
+            limit=min(limit or config.max_sources, config.max_sources),
+        )
+
+    # -- runs --------------------------------------------------------------------------
+    async def run(
+        self,
+        stages: Sequence[str] = DEFAULT_STAGES,
+        *,
+        limit: int | None = None,
+        source_refs: Sequence[str] | None = None,
+        reverify: bool = False,
+        discoverers: Sequence[str] | None = None,
+        top: int | None = None,
+    ) -> RunResult:
+        unknown = [s for s in stages if s not in STAGES]
+        if unknown:
+            raise ConfigError(f"unknown stage(s): {', '.join(unknown)}")
+        ordered = [s for s in STAGES if s in stages]
+        run = RunInfo(
+            id=new_run_id(),
+            started_at=utcnow(),
+            stages=ordered,
+            profile=self.profile.name,
+            profile_digest=self.loaded.digest,
+            version=__version__,
+        )
+        self.catalog.save_run(run)
+        result = RunResult(run=run)
+        stats: dict[str, Any] = {}
+        try:
+            if "discover" in ordered or "verify" in ordered:
+                async with self.fetcher() as fetcher:
+                    if "discover" in ordered and self.profile.discovery.enabled:
+                        discovery = await self.discovery_engine(fetcher).run(
+                            run.id, only=list(discoverers) if discoverers else None, limit=limit
+                        )
+                        stats["discover"] = discovery.to_dict()
+                    if "verify" in ordered and self.profile.verification.enabled:
+                        if source_refs:
+                            targets = self.resolve_sources(source_refs)
+                        else:
+                            targets = self.select_for_verification(limit=limit, reverify=reverify)
+                        verification = await self.verification_engine(fetcher).run(targets, run.id)
+                        stats["verify"] = verification.to_dict()
+                        result.verified_ids = [s.id for s in targets]
+                    stats["http"] = dict(fetcher.stats)
+            if "rescore" in ordered and self.profile.verification.enabled:
+                fresh = set(result.verified_ids)
+                candidates = (
+                    self.resolve_sources(source_refs)
+                    if source_refs
+                    else self.catalog.sources(status=["verified"], order="uri")
+                )
+                # The engine is only used for offline evaluation; the fetcher is never opened.
+                judge = self.verification_engine(self.fetcher())
+                rescored = judge.reevaluate([s for s in candidates if s.id not in fresh], run.id)
+                stats["rescore"] = rescored.to_dict()
+            verified = self.catalog.sources(status=["verified"], order="uri")
+            if "classify" in ordered and self.profile.classification.enabled:
+                stats["classify"] = self.classification_engine().run(verified, run.id)
+            if "prioritize" in ordered and self.profile.prioritization.enabled:
+                stats["prioritize"] = self.prioritization_engine().run(verified, run.id)
+            stats["catalog"] = self.catalog.status_counts()
+            run.evidence_root = self.store.seal_run(run.id)
+            run.stats = stats
+            run.status = "completed"
+            run.finished_at = utcnow()
+            if "report" in ordered and self.profile.reporting.enabled:
+                engine = self.reporting_engine()
+                report = engine.build(
+                    run, profile=self.profile.name, profile_digest=self.loaded.digest, stats=stats, top=top
+                )
+                output_dir = engine.output_dir(run, self.profile.name)
+                result.report_files = engine.write(report, output_dir)
+                stats["report"] = {"directory": str(output_dir), "files": [str(p) for p in result.report_files]}
+            run.status = "completed"
+        except BaseException as exc:
+            run.status = "failed"
+            stats["error"] = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            run.finished_at = utcnow()
+            run.stats = stats
+            self.catalog.save_run(run)
+            result.stats = stats
+        return result
