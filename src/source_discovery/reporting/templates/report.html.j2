@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="{{ header.generator }}">
+<meta name="robots" content="noindex">
+<title>{{ header.title }}</title>
+<style>
+:root { color-scheme: light dark; --fg:#1d1f23; --bg:#ffffff; --muted:#5f6670; --line:#d9dde3; --head:#f3f5f8;
+  --pass:#1a7f37; --warn:#9a6700; --fail:#cf222e; --unknown:#6e7781; --error:#8250df; --skipped:#8c959f; }
+@media (prefers-color-scheme: dark) { :root { --fg:#e6e8eb; --bg:#14161a; --muted:#9aa1ab; --line:#2d3239; --head:#1c1f24; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg); background: var(--bg); }
+h1 { font-size: 22px; margin: 0 0 8px; }
+h2 { font-size: 17px; margin: 28px 0 8px; }
+.meta { color: var(--muted); margin: 0 0 4px; }
+.meta code { font-size: 12px; }
+.note { border-left: 3px solid var(--warn); padding: 6px 10px; color: var(--muted); margin: 12px 0; }
+.cards { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; min-width: 110px; }
+.card b { display: block; font-size: 20px; }
+input[type=search] { width: 100%; max-width: 420px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+th { background: var(--head); position: sticky; top: 0; cursor: pointer; white-space: nowrap; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.st { display: inline-block; min-width: 54px; padding: 1px 6px; border-radius: 10px; font-size: 12px; color: #fff; text-align: center; }
+.st-pass { background: var(--pass); } .st-warn { background: var(--warn); } .st-fail { background: var(--fail); }
+.st-unknown { background: var(--unknown); } .st-error { background: var(--error); } .st-skipped { background: var(--skipped); }
+tr.excluded td { opacity: .6; }
+details { margin: 0; }
+details summary { cursor: pointer; color: var(--muted); }
+.detail { padding: 6px 0 10px; }
+.detail table { margin: 6px 0; }
+.small { font-size: 12px; color: var(--muted); }
+a { color: inherit; }
+</style>
+</head>
+<body>
+<h1>{{ header.title }}</h1>
+<p class="meta">{{ header.generator }} · {{ header.generated_at }} · profile <code>{{ header.profile }}</code> (digest <code>{{ header.profile_digest[:16] }}</code>)</p>
+{% if header.run %}<p class="meta">run <code>{{ header.run.id }}</code> · status {{ header.run.status }}{% if header.run.evidence_root %} · evidence root <code>{{ header.run.evidence_root }}</code>{% endif %}</p>{% endif %}
+<p class="note">Automated, evidence-based assessment. Licence and terms findings are heuristics, not legal advice.</p>
+<div class="cards">
+  <div class="card"><b>{{ counts.total }}</b>sources</div>
+  <div class="card"><b>{{ counts.ranked }}</b>ranked</div>
+  <div class="card"><b>{{ counts.excluded }}</b>excluded</div>
+  {% for tier, count in counts.tiers.items() %}<div class="card"><b>{{ count }}</b>tier {{ tier }}</div>{% endfor %}
+</div>
+{% if criteria_descriptions %}
+<details><summary>Criteria</summary>
+<table>
+{% for criterion in criteria %}<tr><td><code>{{ criterion }}</code></td><td>{{ criteria_descriptions.get(criterion, "") }}</td></tr>{% endfor %}
+</table>
+</details>
+{% endif %}
+<h2>Ranking</h2>
+<input type="search" id="filter" placeholder="Filter (host, title, label, status…)" aria-label="Filter sources">
+<table id="ranking">
+<thead><tr>
+<th data-type="num">#</th><th data-type="num">Score</th><th>Tier</th><th>Source</th><th>Kind</th>
+{% for criterion in criteria %}<th>{{ criterion }}</th>{% endfor %}
+</tr></thead>
+<tbody>
+{% for row in rows %}
+<tr class="{{ 'excluded' if row.excluded else '' }}">
+<td class="num">{{ row.rank if row.rank is not none else "–" }}</td>
+<td class="num">{{ "%.1f"|format(row.score) if row.score is not none else "" }}</td>
+<td>{{ "excluded" if row.excluded else (row.tier or "") }}</td>
+<td>
+  <a href="{{ row.uri }}" rel="noopener noreferrer nofollow" target="_blank">{{ row.title }}</a>
+  <div class="small">{{ row.host }}{% if row.labels %} · {{ row.labels }}{% endif %}</div>
+  <details><summary>details</summary>
+  <div class="detail">
+    {% for reason in row.reasons %}<div class="small">• {{ reason }}</div>{% endfor %}
+    {% for adjustment in row.adjustments %}<div class="small">• adjustment: {{ adjustment }}</div>{% endfor %}
+    <table>
+    {% for result in row.results %}
+      <tr><td><code>{{ result.criterion }}</code></td><td><span class="st st-{{ result.status }}">{{ result.status }}</span></td>
+      <td class="num">{{ "%.2f"|format(result.score) if result.score is not none else "" }}</td>
+      <td>{{ result.message }}</td></tr>
+    {% endfor %}
+    </table>
+    <div class="small">source id <code>{{ row.source_id }}</code>{% if row.evidence %} · evidence {% for kind, ev in row.evidence.items() %}{{ kind }}:<code>{{ ev.id[:12] }}</code> {% endfor %}{% endif %}</div>
+  </div>
+  </details>
+</td>
+<td>{{ row.kind }}</td>
+{% for criterion in criteria %}{% set result = row.by_criterion.get(criterion) %}
+<td>{% if result %}<span class="st st-{{ result.status }}" title="{{ result.message }}">{{ result.status }}</span>{% endif %}</td>
+{% endfor %}
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% if truncated %}<p class="small">{{ truncated }} more sources are listed in the JSON/CSV reports.</p>{% endif %}
+<script>
+(function () {
+  var table = document.getElementById("ranking");
+  var filter = document.getElementById("filter");
+  filter.addEventListener("input", function () {
+    var q = filter.value.toLowerCase();
+    Array.prototype.forEach.call(table.tBodies[0].rows, function (tr) {
+      tr.style.display = tr.textContent.toLowerCase().indexOf(q) === -1 ? "none" : "";
+    });
+  });
+  Array.prototype.forEach.call(table.tHead.rows[0].cells, function (th, index) {
+    th.addEventListener("click", function () {
+      var numeric = th.getAttribute("data-type") === "num";
+      var asc = th.getAttribute("data-dir") !== "asc";
+      th.setAttribute("data-dir", asc ? "asc" : "desc");
+      var rows = Array.prototype.slice.call(table.tBodies[0].rows);
+      rows.sort(function (a, b) {
+        var x = a.cells[index].textContent.trim(), y = b.cells[index].textContent.trim();
+        if (numeric) { x = parseFloat(x) || -1; y = parseFloat(y) || -1; return asc ? x - y : y - x; }
+        return asc ? x.localeCompare(y) : y.localeCompare(x);
+      });
+      rows.forEach(function (tr) { table.tBodies[0].appendChild(tr); });
+    });
+  });
+})();
+</script>
+</body>
+</html>

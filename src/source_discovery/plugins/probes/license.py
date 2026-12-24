@@ -1,0 +1,241 @@
+"""Licence probe: gathers licence statements from metadata, markup, text and claims."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, ClassVar
+
+from pydantic import Field
+
+from source_discovery.core.licenses import LicenseDef
+from source_discovery.core.models import ArtifactRef, EvidenceDraft
+from source_discovery.core.plugin import Params
+from source_discovery.core.text import HtmlDocument
+from source_discovery.core.urls import host_of
+from source_discovery.verification.base import Probe, ProbeContext
+
+DEFAULT_LINK_PATTERN = (
+    r"licen[cs]|lisans|telif|copyright|creative\s*commons|açık\s+veri|open\s+data|"
+    r"nutzungsrecht|lizenz|droits?\s+d.auteur|derechos"
+)
+
+METHOD_CONFIDENCE = {
+    "rel_license": 0.95,
+    "jsonld": 0.9,
+    "declared": 0.85,
+    "meta": 0.8,
+    "license_page": 0.75,
+    "footer": 0.7,
+    "main_text": 0.55,
+}
+
+ALL_RIGHTS_RESERVED = "LicenseRef-All-Rights-Reserved"
+
+
+class LicenseParams(Params):
+    scan_footer: bool = True
+    scan_main_text: bool = True
+    follow_license_links: bool = True
+    max_license_pages: int = 2
+    link_pattern: str = DEFAULT_LINK_PATTERN
+    method_confidence: dict[str, float] = Field(default_factory=lambda: dict(METHOD_CONFIDENCE))
+
+
+class LicenseProbe(Probe):
+    """Finds licences declared for the source and selects the most reliable one."""
+
+    name: ClassVar[str] = "license"
+    provides: ClassVar[str] = "license"
+    version: ClassVar[str] = "1.0.0"
+    Params = LicenseParams
+    params: LicenseParams
+
+    def _candidate(
+        self,
+        definition: LicenseDef,
+        method: str,
+        location: str,
+        *,
+        url: str | None = None,
+        excerpt: dict[str, Any] | None = None,
+        raw: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "id": definition.id,
+            "name": definition.name,
+            "family": definition.family,
+            "attributes": dict(definition.attributes),
+            "review": definition.review,
+            "spdx": definition.spdx,
+            "method": method,
+            "location": location,
+            "url": url,
+            "raw": raw,
+            "excerpt": excerpt,
+            "confidence": self.params.method_confidence.get(method, 0.5),
+        }
+
+    def _scan_text(
+        self, ctx: ProbeContext, text: str, method: str, location: str, artifact: ArtifactRef | None, url: str | None
+    ) -> list[dict[str, Any]]:
+        found = []
+        for match in ctx.knowledge.licenses.match_text(text):
+            excerpt = ctx.excerpt(artifact, text, match.start, match.end)
+            found.append(self._candidate(match.license, method, location, url=url, excerpt=excerpt, raw=match.matched))
+        return found
+
+    async def collect(self, ctx: ProbeContext) -> EvidenceDraft:
+        kb = ctx.knowledge.licenses
+        declared = await ctx.require("declared")
+        meta = await ctx.require("html_meta")
+        document = await ctx.document()
+        landing = await ctx.landing()
+        candidates: list[dict[str, Any]] = []
+        derived = [e.id for e in (declared, meta) if e is not None]
+        artifacts: list[ArtifactRef | None] = [ctx.landing_artifact]
+
+        if declared is not None and not declared.is_error:
+            for item in declared.data.get("licenses", []):
+                definition = kb.get(item.get("id")) if item.get("id") else None
+                if definition is not None:
+                    candidates.append(
+                        self._candidate(
+                            definition,
+                            "declared",
+                            f"claim:{item.get('discoverer')}",
+                            raw=str(item.get("raw")),
+                        )
+                    )
+        if meta is not None and not meta.is_error and meta.data.get("html"):
+            for url in meta.data.get("license_links", []):
+                definition = kb.match_url(url)
+                if definition is not None:
+                    candidates.append(self._candidate(definition, "rel_license", "link[rel=license]", url=url))
+            for value in meta.data.get("jsonld_licenses", []):
+                definition = kb.resolve(value)
+                if definition is not None:
+                    candidates.append(self._candidate(definition, "jsonld", "json-ld license", raw=value))
+            for value in meta.data.get("rights", []):
+                definition = kb.resolve(value)
+                if definition is not None:
+                    candidates.append(self._candidate(definition, "meta", "meta rights", raw=value))
+                else:
+                    candidates.extend(self._scan_text(ctx, value, "meta", "meta rights", None, None))
+
+        license_pages: list[dict[str, Any]] = []
+        if document is not None and landing is not None:
+            if self.params.scan_footer:
+                candidates.extend(
+                    self._scan_text(
+                        ctx, document.footer_text(), "footer", "footer", ctx.landing_artifact, landing.final_url
+                    )
+                )
+            if self.params.scan_main_text:
+                candidates.extend(
+                    self._scan_text(
+                        ctx, document.main_text(), "main_text", "main text", ctx.landing_artifact, landing.final_url
+                    )
+                )
+            if self.params.follow_license_links and self.params.max_license_pages > 0:
+                for url in self._license_links(document):
+                    result, ref = await ctx.fetch(url)
+                    license_pages.append(
+                        {
+                            "url": url,
+                            "status": result.status,
+                            "error": result.error,
+                            "artifact": ref.sha256 if ref else None,
+                        }
+                    )
+                    if not result.ok:
+                        continue
+                    artifacts.append(ref)
+                    definition = kb.match_url(result.final_url)
+                    if definition is not None:
+                        candidates.append(
+                            self._candidate(definition, "rel_license", "linked licence URL", url=result.final_url)
+                        )
+                        continue
+                    text = (
+                        HtmlDocument(result.text(), base_url=result.final_url).main_text()
+                        if result.is_html
+                        else result.text()
+                    )
+                    candidates.extend(
+                        self._scan_text(ctx, text[:200_000], "license_page", "licence page", ref, result.final_url)
+                    )
+        return self._summarise(ctx, candidates, license_pages, artifacts, derived)
+
+    def _license_links(self, document: HtmlDocument) -> list[str]:
+        pattern = re.compile(self.params.link_pattern, re.IGNORECASE)
+        base_host = host_of(document.base_url) if document.base_url else None
+        links: list[str] = []
+        for anchor in document.anchors:
+            url = anchor.url
+            if not url or url in links:
+                continue
+            if "creativecommons.org" in url or "opendatacommons.org" in url:
+                continue  # recognised directly from the URL
+            if base_host and host_of(url) != base_host:
+                continue
+            if pattern.search(anchor.text or "") or pattern.search(url):
+                links.append(url)
+            if len(links) >= self.params.max_license_pages:
+                break
+        return links
+
+    def _summarise(
+        self,
+        ctx: ProbeContext,
+        candidates: list[dict[str, Any]],
+        license_pages: list[dict[str, Any]],
+        artifacts: list[ArtifactRef | None],
+        derived: list[str],
+    ) -> EvidenceDraft:
+        # Deduplicate identical (id, method, location) findings.
+        unique: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for candidate in candidates:
+            unique.setdefault((candidate["id"], candidate["method"], candidate["location"]), candidate)
+        items = list(unique.values())
+        open_items = [c for c in items if c["id"] != ALL_RIGHTS_RESERVED]
+        arr_items = [c for c in items if c["id"] == ALL_RIGHTS_RESERVED]
+
+        def rank(candidate: dict[str, Any]) -> tuple[float, int, int]:
+            support = sum(1 for c in items if c["id"] == candidate["id"])
+            specific = 1 if candidate["spdx"] else 0
+            return (candidate["confidence"], specific, support)
+
+        primary = max(open_items, key=rank) if open_items else (max(arr_items, key=rank) if arr_items else None)
+        families = sorted({c["family"] for c in open_items})
+        conflict = len(families) > 1
+        confidence = 0.0
+        notes: list[str] = []
+        if primary is not None:
+            confidence = float(primary["confidence"])
+            if conflict:
+                confidence *= 0.7
+                notes.append("licence statements of different families were found")
+            if arr_items and primary["id"] != ALL_RIGHTS_RESERVED:
+                confidence *= 0.85
+                notes.append("an 'all rights reserved' notice is also present (often site chrome)")
+            if primary.get("review"):
+                notes.append("licence requires manual review")
+        data: dict[str, Any] = {
+            "primary": primary,
+            "candidates": items[:50],
+            "ids": sorted({c["id"] for c in items}),
+            "families": families,
+            "conflict": conflict,
+            "all_rights_reserved": bool(arr_items),
+            "found": bool(items),
+            "license_pages": license_pages,
+            "notes": notes,
+        }
+        return self.draft(
+            ctx,
+            data,
+            artifacts=artifacts,
+            derived_from=derived,
+            confidence=confidence if items else 0.5,
+            method="observation",
+        )

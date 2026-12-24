@@ -1,0 +1,48 @@
+# Runs the Source Discovery pipeline once; started by source-discovery.timer.
+# Installed by deploy/install.sh; see docs/deployment.md.
+[Unit]
+Description=Source Discovery pipeline run
+Documentation=https://github.com/The-Turkish-Commons/source-discovery/blob/main/docs/deployment.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=sdisc
+Group=sdisc
+EnvironmentFile=/etc/source-discovery/env
+WorkingDirectory=/var/lib/source-discovery
+ExecStart=/opt/source-discovery/venv/bin/source-discovery run $SD_RUN_ARGS
+TimeoutStartSec=12h
+
+# Be a good neighbour on a small VM.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=80%
+MemoryHigh=700M
+MemoryMax=850M
+
+# Sandboxing: the service can only write its workspace.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/source-discovery
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

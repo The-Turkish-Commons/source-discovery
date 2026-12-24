@@ -1,0 +1,123 @@
+# Source Discovery — built-in "default" profile.
+#
+# A neutral, general-purpose evaluation: it collects evidence about every source
+# and scores it, but makes no use-case decision (AI opt-outs and licences are
+# reported, not enforced). Derive your own profile with `extends: default`, or
+# start from `open-data` or `ai-training`.
+#
+# Every section, plugin and parameter can be overridden in a child profile or on
+# the command line, e.g. `--set verification.sample_pages=5`.
+
+profile:
+  name: default
+  description: General-purpose source evaluation without use-case specific gates.
+  version: "1"
+  tags: [general]
+
+http:
+  # robots_agent is the product token matched against robots.txt groups.
+  robots_agent: SourceDiscoveryBot
+  contact: ${SD_CONTACT:-}
+  per_host_delay: 1.0
+  timeout: 20
+  max_bytes: 5MB
+  respect_robots: true
+
+discovery:
+  max_candidates: 500
+  unit: keep
+  discoverers:
+    - id: seeds
+      plugin: seeds
+      params:
+        urls: []
+        files: []
+
+verification:
+  max_sources: 200
+  concurrency: 4
+  sample_pages: 3
+  reverify_after: 30d
+  probes:
+    - {id: page}
+    - {id: robots}
+    - {id: html_meta}
+    - {id: declared}
+    - {id: license}
+    - {id: language}
+    - {id: quality}
+    - {id: volume}
+    - {id: access}
+    - {id: privacy}
+    - {id: terms}
+    - {id: tdmrep}
+    - {id: ai_txt}
+    - {id: rsl}
+    - id: archive
+      enabled: false   # optional: queries the Internet Archive Wayback Machine API
+  criteria:
+    - id: availability
+      description: The source answers with HTTP 2xx.
+    - id: robots
+      description: robots.txt allows our crawler to fetch the source.
+    - id: ai_optout
+      description: No machine-readable AI opt-out (robots.txt, TDMRep, aipref, RSL, ai.txt, noai).
+      params:
+        on_optout: warn
+    - id: license
+      description: An open licence is declared.
+    - id: language
+      enabled: false   # set params.languages and enable in your profile
+      description: Content is in one of the wanted languages.
+      params:
+        languages: [en]
+    - id: quality
+      description: Sampled text looks like natural prose.
+    - id: volume
+      description: Enough content to be worth collecting.
+    - id: privacy
+      description: Low density of personal data.
+    - id: access
+      description: Content is reachable through APIs, dumps, sitemaps or pages.
+    - id: freshness
+      description: Content was updated recently.
+
+classification:
+  classifiers:
+    - {id: license_family}
+    - {id: domain_category}
+    - {id: site_type}
+
+prioritization:
+  prioritizer:
+    plugin: weighted
+    params:
+      weights:
+        availability: 1
+        robots: 1
+        ai_optout: 1
+        license: 2
+        language: 2
+        quality: 2
+        volume: 1.5
+        privacy: 1
+        access: 1
+        freshness: 0.5
+      gates: [availability]
+      tiers: {A: 80, B: 60, C: 40, D: 0}
+
+reporting:
+  output_dir: reports/{run_id}
+  reporters:
+    - {id: json}
+    - {id: jsonl}
+    - {id: csv}
+    - {id: markdown}
+    - {id: html}
+
+evidence:
+  store:
+    plugin: local
+    params:
+      path: evidence
+      compress: true

@@ -1,0 +1,324 @@
+# Built-in licence knowledge base.
+#
+# Identifiers follow the SPDX License List (https://spdx.org/licenses/); statements
+# that are not licences use "LicenseRef-" identifiers. The attributes describe what a
+# licence objectively permits; whether that is acceptable for a use case is decided
+# by criteria and rules in a profile, never here.
+#
+# Profiles extend this file through `data.licenses` (same structure). An entry with
+# an existing id is merged (lists are appended, attributes updated).
+#
+# attribute values: true / false / null (unknown)
+
+families:
+  public_domain:
+    openness: 1.0
+    description: Public domain dedication or mark; no conditions.
+  permissive:
+    openness: 1.0
+    description: Re-use allowed for any purpose, possibly with attribution.
+  copyleft:
+    openness: 0.9
+    description: Re-use allowed; adaptations must be shared under the same terms.
+  non_commercial:
+    openness: 0.3
+    description: Commercial use is not allowed.
+  no_derivatives:
+    openness: 0.2
+    description: Adaptations are not allowed.
+  non_commercial_no_derivatives:
+    openness: 0.1
+    description: Neither commercial use nor adaptations are allowed.
+  restricted:
+    openness: 0.1
+    description: Use-restricted licences or notices that impose bespoke conditions.
+  proprietary:
+    openness: 0.0
+    description: All rights reserved or explicitly closed.
+  unknown:
+    openness: 0.0
+    description: No usable licence information.
+
+creative_commons:
+  versions: ["1.0", "2.0", "2.5", "3.0", "4.0"]
+  variants:
+    by:
+      name: Creative Commons Attribution
+      family: permissive
+      attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    by-sa:
+      name: Creative Commons Attribution-ShareAlike
+      family: copyleft
+      attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    by-nc:
+      name: Creative Commons Attribution-NonCommercial
+      family: non_commercial
+      attributes: {attribution: true, share_alike: false, commercial_use: false, derivatives: true, redistribution: true, open_definition: false, osi_approved: false}
+    by-nd:
+      name: Creative Commons Attribution-NoDerivatives
+      family: no_derivatives
+      attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: false, redistribution: true, open_definition: false, osi_approved: false}
+    by-nc-sa:
+      name: Creative Commons Attribution-NonCommercial-ShareAlike
+      family: non_commercial
+      attributes: {attribution: true, share_alike: true, commercial_use: false, derivatives: true, redistribution: true, open_definition: false, osi_approved: false}
+    by-nc-nd:
+      name: Creative Commons Attribution-NonCommercial-NoDerivatives
+      family: non_commercial_no_derivatives
+      attributes: {attribution: true, share_alike: false, commercial_use: false, derivatives: false, redistribution: true, open_definition: false, osi_approved: false}
+  # Element names used to recognise licence names written out in text.
+  names:
+    en:
+      cc: ["Creative Commons"]
+      by: ["Attribution"]
+      nc: ["NonCommercial", "Non-Commercial", "Non Commercial"]
+      nd: ["NoDerivatives", "NoDerivs", "No Derivatives", "No Derivative Works"]
+      sa: ["ShareAlike", "Share-Alike", "Share Alike"]
+      zero: ["Zero"]
+    tr:
+      by: ["Atıf"]
+      nc: ["GayriTicari", "Gayri Ticari", "Gayri-Ticari", "Ticari Olmayan"]
+      nd: ["Türetilemez", "Türetme Yasak"]
+      sa: ["AynıLisanslaPaylaş", "Aynı Lisansla Paylaş", "Aynı Lisansla Paylaşım"]
+    de:
+      by: ["Namensnennung"]
+      nc: ["Nicht kommerziell", "Nicht-kommerziell"]
+      nd: ["Keine Bearbeitungen", "Keine Bearbeitung"]
+      sa: ["Weitergabe unter gleichen Bedingungen"]
+    fr:
+      by: ["Paternité"]
+      nc: ["Pas d'Utilisation Commerciale", "Pas d’Utilisation Commerciale"]
+      nd: ["Pas de Modification"]
+      sa: ["Partage dans les Mêmes Conditions"]
+    es:
+      by: ["Reconocimiento", "Atribución"]
+      nc: ["NoComercial", "No Comercial"]
+      nd: ["SinObraDerivada", "Sin Obra Derivada", "SinDerivadas", "Sin Derivadas"]
+      sa: ["CompartirIgual", "Compartir Igual"]
+    it:
+      by: ["Attribuzione"]
+      nc: ["Non commerciale"]
+      nd: ["Non opere derivate"]
+      sa: ["Condividi allo stesso modo"]
+    pt:
+      by: ["Atribuição"]
+      nc: ["NãoComercial", "Não Comercial"]
+      nd: ["SemDerivações", "Sem Derivações"]
+      sa: ["CompartilhaIgual", "Compartilha Igual"]
+    nl:
+      by: ["Naamsvermelding"]
+      nc: ["NietCommercieel", "Niet Commercieel"]
+      nd: ["GeenAfgeleideWerken", "Geen Afgeleide Werken"]
+      sa: ["GelijkDelen", "Gelijk Delen"]
+
+licenses:
+  # --- Public domain -------------------------------------------------------
+  - id: CC0-1.0
+    name: Creative Commons Zero v1.0 Universal
+    family: public_domain
+    attributes: {attribution: false, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["creativecommons.org/publicdomain/zero/1.0"]
+    aliases: ["CC0", "CC0 1.0", "CC Zero", "cc-zero", "cc0-1.0", "creative commons zero"]
+    patterns: ['\bCC0[\s\-]?1\.0\s+Universal\b']
+  - id: CC-PDM-1.0
+    name: Creative Commons Public Domain Mark 1.0 Universal
+    family: public_domain
+    attributes: {attribution: false, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["creativecommons.org/publicdomain/mark/1.0"]
+    aliases: ["Public Domain Mark", "PDM", "pdm-1.0"]
+    patterns: ['\bPublic\s+Domain\s+Mark\b']
+  - id: PDDL-1.0
+    name: Open Data Commons Public Domain Dedication & License 1.0
+    family: public_domain
+    attributes: {attribution: false, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["opendatacommons.org/licenses/pddl", "www.opendatacommons.org/licenses/pddl"]
+    aliases: ["pddl", "odc-pddl", "ODC PDDL"]
+    patterns: ['\bOpen\s+Data\s+Commons\s+Public\s+Domain\s+Dedication\b']
+  - id: LicenseRef-Public-Domain
+    name: Public domain (claimed)
+    family: public_domain
+    attributes: {attribution: false, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true}
+    aliases: ["public domain", "other-pd", "public-domain", "publicdomain"]
+    review: true
+    notes: Public-domain status asserted without a standard dedication; verify the claim.
+
+  # --- Open data licences ----------------------------------------------------
+  - id: ODbL-1.0
+    name: Open Data Commons Open Database License v1.0
+    family: copyleft
+    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["opendatacommons.org/licenses/odbl", "www.opendatacommons.org/licenses/odbl"]
+    aliases: ["odbl", "odc-odbl", "ODbL", "Open Database License"]
+    patterns: ['\bOpen\s+Database\s+Licen[cs]e\b', '\bODbL\b']
+  - id: ODC-By-1.0
+    name: Open Data Commons Attribution License v1.0
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["opendatacommons.org/licenses/by", "www.opendatacommons.org/licenses/by"]
+    aliases: ["odc-by", "ODC-BY", "odc-by-1.0"]
+    patterns: ['\bOpen\s+Data\s+Commons\s+Attribution\s+Licen[cs]e\b']
+  - id: OGL-UK-3.0
+    name: Open Government Licence v3.0
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["www.nationalarchives.gov.uk/doc/open-government-licence/version/3", "nationalarchives.gov.uk/doc/open-government-licence/version/3"]
+    aliases: ["uk-ogl", "OGL", "OGL-UK", "Open Government Licence"]
+    patterns: ['\bOpen\s+Government\s+Licen[cs]e\b']
+  - id: etalab-2.0
+    name: Etalab Open License 2.0
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["www.etalab.gouv.fr/licence-ouverte-open-licence", "etalab.gouv.fr/licence-ouverte-open-licence"]
+    aliases: ["Licence Ouverte", "Licence Ouverte 2.0", "lo-2.0", "fr-lo"]
+    patterns: ['\bLicence\s+Ouverte\b']
+  - id: DL-DE-BY-2.0
+    name: Data licence Germany – attribution – version 2.0
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["www.govdata.de/dl-de/by-2-0", "govdata.de/dl-de/by-2-0"]
+    aliases: ["dl-de-by-2.0", "dl-by-de/2.0"]
+  - id: DL-DE-ZERO-2.0
+    name: Data licence Germany – zero – version 2.0
+    family: public_domain
+    attributes: {attribution: false, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["www.govdata.de/dl-de/zero-2-0", "govdata.de/dl-de/zero-2-0"]
+    aliases: ["dl-de-zero-2.0"]
+  - id: NLOD-2.0
+    name: Norwegian Licence for Open Government Data (NLOD) 2.0
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["data.norge.no/nlod/en/2.0", "data.norge.no/nlod/no/2.0"]
+    aliases: ["nlod-2.0"]
+  - id: CDLA-Permissive-2.0
+    name: Community Data License Agreement Permissive 2.0
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["cdla.dev/permissive-2-0", "cdla.dev/permissive-2.0"]
+    aliases: ["cdla-permissive-2.0"]
+  - id: CDLA-Permissive-1.0
+    name: Community Data License Agreement Permissive 1.0
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["cdla.io/permissive-1-0", "cdla.dev/permissive-1-0"]
+    aliases: ["cdla-permissive-1.0"]
+  - id: CDLA-Sharing-1.0
+    name: Community Data License Agreement Sharing 1.0
+    family: copyleft
+    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["cdla.io/sharing-1-0", "cdla.dev/sharing-1-0"]
+    aliases: ["cdla-sharing-1.0"]
+  - id: GFDL-1.3-or-later
+    name: GNU Free Documentation License v1.3 or later
+    family: copyleft
+    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    urls: ["www.gnu.org/licenses/fdl-1.3", "gnu.org/licenses/fdl-1.3", "www.gnu.org/copyleft/fdl"]
+    aliases: ["gfdl", "GFDL", "gfdl-1.3", "GNU FDL"]
+    patterns: ['\bGNU\s+Free\s+Documentation\s+Licen[cs]e\b']
+
+  # --- Common software licences (code and some datasets) ----------------------
+  - id: MIT
+    name: MIT License
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["opensource.org/licenses/mit", "opensource.org/license/mit"]
+    aliases: ["mit", "MIT license", "Expat"]
+  - id: Apache-2.0
+    name: Apache License 2.0
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["www.apache.org/licenses/license-2.0", "apache.org/licenses/license-2.0", "opensource.org/licenses/apache-2.0"]
+    aliases: ["apache-2.0", "apache 2.0", "Apache License, Version 2.0", "ASL 2.0"]
+    patterns: ['\bApache\s+License,?\s+Version\s+2\.0\b']
+  - id: BSD-3-Clause
+    name: BSD 3-Clause "New" or "Revised" License
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["opensource.org/licenses/bsd-3-clause", "opensource.org/license/bsd-3-clause"]
+    aliases: ["bsd-3-clause", "bsd-3", "new bsd"]
+  - id: BSD-2-Clause
+    name: BSD 2-Clause "Simplified" License
+    family: permissive
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["opensource.org/licenses/bsd-2-clause", "opensource.org/license/bsd-2-clause"]
+    aliases: ["bsd-2-clause", "bsd-2", "simplified bsd"]
+  - id: GPL-3.0-or-later
+    name: GNU General Public License v3.0 or later
+    family: copyleft
+    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["www.gnu.org/licenses/gpl-3.0", "gnu.org/licenses/gpl-3.0", "opensource.org/licenses/gpl-3.0"]
+    aliases: ["gpl-3.0", "gpl3", "gplv3", "GNU GPL v3"]
+    patterns: ['\bGNU\s+General\s+Public\s+License\s+(?:v(?:ersion)?\s*)?3\b']
+  - id: GPL-2.0-or-later
+    name: GNU General Public License v2.0 or later
+    family: copyleft
+    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["www.gnu.org/licenses/old-licenses/gpl-2.0", "gnu.org/licenses/old-licenses/gpl-2.0"]
+    aliases: ["gpl-2.0", "gpl2", "gplv2"]
+  - id: LGPL-3.0-or-later
+    name: GNU Lesser General Public License v3.0 or later
+    family: copyleft
+    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["www.gnu.org/licenses/lgpl-3.0", "gnu.org/licenses/lgpl-3.0"]
+    aliases: ["lgpl-3.0", "lgplv3"]
+  - id: MPL-2.0
+    name: Mozilla Public License 2.0
+    family: copyleft
+    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["www.mozilla.org/en-us/mpl/2.0", "mozilla.org/mpl/2.0"]
+    aliases: ["mpl-2.0"]
+  - id: Unlicense
+    name: The Unlicense
+    family: public_domain
+    attributes: {attribution: false, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: true}
+    urls: ["unlicense.org"]
+    aliases: ["unlicense", "the unlicense"]
+
+  # --- Use-restricted and closed statements ------------------------------------
+  - id: LicenseRef-OpenRAIL
+    name: Open RAIL licence family (use-based restrictions)
+    family: restricted
+    attributes: {attribution: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: false}
+    aliases: ["openrail", "openrail++", "bigscience-openrail-m", "creativeml-openrail-m", "bigcode-openrail-m"]
+    review: true
+  - id: LicenseRef-Other-Open
+    name: Other open licence (unspecified)
+    family: permissive
+    attributes: {open_definition: true}
+    aliases: ["other-open"]
+    review: true
+  - id: LicenseRef-Other-Attribution
+    name: Other attribution licence (unspecified)
+    family: permissive
+    attributes: {attribution: true, open_definition: true}
+    aliases: ["other-at"]
+    review: true
+  - id: LicenseRef-Other-NonCommercial
+    name: Other non-commercial licence (unspecified)
+    family: non_commercial
+    attributes: {commercial_use: false, open_definition: false}
+    aliases: ["other-nc"]
+    review: true
+  - id: LicenseRef-Other-Closed
+    name: Closed / not open (catalogue statement)
+    family: proprietary
+    attributes: {commercial_use: false, derivatives: false, redistribution: false, open_definition: false}
+    aliases: ["other-closed", "closed"]
+  - id: LicenseRef-Publisher-Own
+    name: Publisher's own licence
+    family: unknown
+    aliases: ["Publisher's own license", "publisher's own licence", "publisher own license"]
+    review: true
+  - id: LicenseRef-All-Rights-Reserved
+    name: All rights reserved
+    family: proprietary
+    attributes: {attribution: null, share_alike: false, commercial_use: false, derivatives: false, redistribution: false, open_definition: false, osi_approved: false}
+    aliases: ["all rights reserved", "copyright", "arr"]
+    patterns:
+      en: ['\ball\s+rights\s+reserved\b']
+      tr: ['\b(?:tüm|bütün|her)\s+hakk?(?:ı|ları)\s+saklıdır\b']
+      de: ['\balle\s+rechte\s+vorbehalten\b']
+      fr: ['\btous\s+droits\s+réservés\b']
+      es: ['\btodos\s+los\s+derechos\s+reservados\b']
+      it: ['\btutti\s+i\s+diritti\s+riservati\b']
+      pt: ['\btodos\s+os\s+direitos\s+reservados\b']
+      nl: ['\balle\s+rechten\s+voorbehouden\b']

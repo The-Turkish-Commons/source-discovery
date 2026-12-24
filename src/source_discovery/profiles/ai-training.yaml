@@ -1,0 +1,82 @@
+# Source Discovery — built-in "ai-training" profile.
+#
+# Ranks sources for building openly licensed AI training corpora. A source is
+# excluded (gated) when it opts out of AI use through any machine-readable
+# signal, when its licence is not open, or when robots.txt forbids crawling.
+# Findings are evidence for human review, not legal advice.
+
+extends: default
+
+profile:
+  name: ai-training
+  description: Openly licensed text for AI training that respects every opt-out signal.
+  tags: [ai, training-data]
+
+verification:
+  sample_pages: 4
+  criteria:
+    - id: ai_optout
+      description: No AI opt-out in robots.txt (AI agents, aipref Content-Usage, Content-Signal), headers, TDMRep, RSL, ai.txt or noai meta.
+      params:
+        on_optout: fail
+        categories: [training]
+        signals:
+          robots_agents: true
+          wildcard_disallow: true
+          policy_token: true
+          content_usage: true
+          content_signal: true
+          http_header: true
+          tdmrep: true
+          noai_meta: true
+          ai_txt: true
+          rsl: true
+          terms: true
+        no_signal: pass
+    - id: license
+      params:
+        allowed_families: [public_domain, permissive, copyleft]
+        on_unknown: unknown
+        on_review: warn
+    - id: usage_rights
+      plugin: usage_rights
+      description: The licence and terms permit use for AI training.
+      params:
+        purposes: [ai_training]
+        optout_criterion: ai_optout
+        on_terms_restriction: fail
+    - id: language
+      enabled: true
+      params:
+        languages: [en]
+        min_share: 0.5
+    - id: quality
+      params:
+        pass_score: 0.75
+    - id: volume
+      params:
+        min: 500KB
+        target: 1GB
+    - id: privacy
+      params:
+        max_density: 3.0
+        warn_density: 0.5
+
+prioritization:
+  prioritizer:
+    params:
+      weights:
+        availability: 1
+        robots: 1
+        ai_optout: 3
+        license: 3
+        usage_rights: 2
+        language: 3
+        quality: 2
+        volume: 2
+        privacy: 2
+        access: 1
+        freshness: 0.5
+      gates: [availability, robots, ai_optout, license, usage_rights]
+      gate_unknown: penalize
+      gate_unknown_penalty: 0.7
