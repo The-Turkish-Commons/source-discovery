@@ -38,9 +38,13 @@ All notable changes to this project are documented here. The format follows
   from multilingual ones, skips speech and image datasets, only takes Internet Archive
   items with a stated licence, and counts only the Turkish part of a record's volume.
 * `volume` probe: when a site's sitemaps are missing or incomplete, the platform's own
-  statistics are used (`platform_statistics`): the MediaWiki API's article count and
-  the WordPress REST API's post and page counts, found through the landing page's
-  `EditURI` and `api.w.org` links.
+  statistics are used (`platform_statistics`): the MediaWiki API's article count, with
+  the average size of random articles (`platform_sample`), and the WordPress REST API's
+  post and page counts, found through the landing page's `EditURI` and `api.w.org`
+  links. The landing page no longer counts towards the average page size when other
+  pages were sampled.
+* Page samples of one site lose the lines that several pages repeat (menus, sidebars,
+  cookie notices, footers) before language, quality, privacy and volume look at them.
 * `license` criterion: `exceptions` (shared with `usage_rights`), with `applies_to` to
   replace only some outcomes. The Turkish Commons profile uses it to send official works
   (FSEK art. 31: laws, regulations, court decisions) behind an "all rights reserved"
@@ -64,9 +68,13 @@ All notable changes to this project are documented here. The format follows
   site "too small": the volume is reported as unknown ("at least …").
 * Language detection ignores lists of names in many languages and scripts (a wiki's
   main page, a dictionary's list of languages), which made Turkish Wiktionary read as
-  Crimean Tatar; the text that reads as running prose decides.
+  Crimean Tatar; on pages that mix languages (a dictionary entry with a translation
+  table), a language found on less than a fifth of the lines no longer wins over one
+  found on two fifths.
+* `quality`: the link-text ratio is measured on the main content, not on navigation and
+  language lists, which failed every encyclopaedia article.
 * Page samples no longer include language switches, search and special pages, wiki
-  namespaces (`Özel:`, `Special:`, `Kategori:` …) or edit links, nor the same page
+  namespaces and their subpages (`Özel:`, `Special:`, `Kategori:` …) or edit links, nor the same page
   twice after redirects; cookies last for one request and its redirects only, so a
   language cookie no longer turns the following pages into another language.
 * A Creative Commons name followed by an element the engine does not know

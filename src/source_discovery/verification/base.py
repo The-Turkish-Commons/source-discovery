@@ -32,7 +32,7 @@ from source_discovery.core.models import (
     Status,
 )
 from source_discovery.core.plugin import Plugin, PluginKind
-from source_discovery.core.text import HtmlDocument
+from source_discovery.core.text import HtmlDocument, strip_shared_lines
 from source_discovery.core.urls import host_of
 from source_discovery.evidence.base import EvidenceStore
 from source_discovery.http.fetcher import Fetcher, FetchResult
@@ -88,8 +88,10 @@ def _skip_link(url: str) -> bool:
         return True
     if parts.query and _SKIP_QUERY.search(parts.query):
         return True
-    if _WIKI_PATH.search(path) or "title=" in parts.query:
-        title = unquote(path.rsplit("/", 1)[-1]) if _WIKI_PATH.search(path) else ""
+    wiki = _WIKI_PATH.search(path)
+    if wiki or "title=" in parts.query:
+        # The page title follows /wiki/ and may contain slashes (subpages: Özel:ÖnekDizini/B).
+        title = unquote(path[wiki.end() :]) if wiki else ""
         if "title=" in parts.query:
             title = unquote(parts.query.split("title=", 1)[1].split("&", 1)[0])
         if _WIKI_NAMESPACE.match(title):
@@ -419,6 +421,10 @@ class ProbeContext:
                     seen.add(result.final_url.rstrip("/"))
                     page = HtmlDocument(result.text(), base_url=result.final_url)
                     samples.append(Sample(result.final_url, result, page, page.main_text(), ref))
+            if len(samples) >= 2:
+                # What every page repeats (menus, sidebars, footers) is not content.
+                for sample, stripped in zip(samples, strip_shared_lines([s.text for s in samples]), strict=True):
+                    sample.text = stripped
             self.scratch["samples"] = samples
             self.scratch["samples_count"] = wanted
             return samples

@@ -74,6 +74,15 @@ class VolumeParams(Params):
         default=100,
         description="Sitemaps listing fewer URLs (or news sitemaps) are treated as possibly incomplete.",
     )
+    platform_sample: int = Field(
+        default=20,
+        ge=0,
+        le=50,
+        description=(
+            "Random MediaWiki articles whose size (wikitext bytes) gives the average page size; "
+            "0 uses the sampled pages instead."
+        ),
+    )
 
 
 class VolumeProbe(Probe):
@@ -147,7 +156,10 @@ class VolumeProbe(Probe):
         estimated_urls = url_count
         if is_index and child_seen:
             estimated_urls = round(url_count / child_seen * child_total)
-        text_lengths = [len(s.text.encode("utf-8")) for s in samples if s.text]
+        # The landing page is a portal more often than a typical page: leave it out when
+        # other pages were sampled.
+        typical = samples[1:] if len(samples) > 1 else samples
+        text_lengths = [len(s.text.encode("utf-8")) for s in typical if s.text]
         avg_text = round(sum(text_lengths) / len(text_lengths)) if text_lengths else None
         declared_data = declared.data if declared is not None and not declared.is_error else {}
         truncated = any(entry.get("truncated") for entry in checked)
@@ -163,6 +175,8 @@ class VolumeProbe(Probe):
                 total = platform.get("total")
                 if isinstance(total, int) and total > estimated_urls:
                     estimated_urls, incomplete, from_platform = total, False, True
+                    if platform.get("avg_bytes"):
+                        avg_text = int(platform["avg_bytes"])  # random pages, not linked ones
         estimated_pages = estimated_urls or None
         estimated_text = None
         if estimated_pages and avg_text:
@@ -222,6 +236,23 @@ class VolumeProbe(Probe):
             stats = payload.get("query", {}).get("statistics", {}) if isinstance(payload, dict) else {}
             counts = {k: v for k, v in stats.items() if k in ("articles", "pages") and isinstance(v, int)}
             found.update(counts=counts, total=counts.get("articles"), artifacts=[ref] if ref else [])
+            if counts.get("articles") and self.params.platform_sample:
+                # The size of random articles: pages linked from a main page are longer
+                # than most (featured articles, portals).
+                sample_url = (
+                    api.split("?", 1)[0] + "?action=query&generator=random&grnnamespace=0"
+                    f"&grnlimit={self.params.platform_sample}&prop=info&format=json"
+                )
+                result, _ = await ctx.fetch(sample_url, purpose="api", archive=False)
+                try:
+                    pages = (result.json() or {}).get("query", {}).get("pages", {}) if result.ok else {}
+                except ValueError:
+                    pages = {}
+                lengths = [p.get("length") for p in pages.values() if isinstance(p, dict)]
+                sizes = [n for n in lengths if isinstance(n, int) and n > 0]
+                if sizes:
+                    found["avg_bytes"] = round(sum(sizes) / len(sizes))
+                    found["sampled"] = len(sizes)
             return found
         for link in document.links_with_rel("https://api.w.org/"):
             api = document.absolute(link.get("href"))

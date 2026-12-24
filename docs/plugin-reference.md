@@ -387,6 +387,7 @@ Counts sitemap URLs, reads declared sizes and extrapolates text volume.
 | `tokens_per_byte` | float | `0.25` |  |
 | `platform_statistics` | bool | `true` | Ask the site's platform how much it holds when its sitemaps do not say: the MediaWiki API (number of articles) and the WordPress REST API (number of posts and pages), found through the landing page's EditURI and api.w.org links. |
 | `min_sitemap_urls` | int | `100` | Sitemaps listing fewer URLs (or news sitemaps) are treated as possibly incomplete. |
+| `platform_sample` | int | `20` | Random MediaWiki articles whose size (wikitext bytes) gives the average page size; 0 uses the sampled pages instead. |
 
 ## Criteria
 

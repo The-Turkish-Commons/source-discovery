@@ -12,9 +12,9 @@ import pytest
 from source_discovery.config.loader import load_profile
 from source_discovery.config.schema import HttpConfig
 from source_discovery.core.knowledge import KnowledgeBase
-from source_discovery.core.langdetect import detect_language, prose_text
+from source_discovery.core.langdetect import Detection, detect_language, prose_text
 from source_discovery.core.models import CriterionResult, Source
-from source_discovery.core.text import HtmlDocument
+from source_discovery.core.text import HtmlDocument, strip_shared_lines
 from source_discovery.http.fetcher import Fetcher
 from source_discovery.pipeline import Pipeline
 from source_discovery.plugins.probes.access import _PAYWALL
@@ -72,7 +72,12 @@ def test_mediawiki_statistics_give_the_volume(make_pipeline: Callable[..., Pipel
     web.add(host, "/", text(html_page("Anasayfa", body, lang="tr", head=head)))
     web.add(host, "/wiki/Madde_bir", text(html_page("Madde", paragraphs(TEXT_TR, 8), lang="tr")))
     stats = {"query": {"statistics": {"pages": 2_000_000, "articles": 600_000, "edits": 1}}}
-    web.add(host, "/w/api.php", lambda request: httpx.Response(200, json=stats))
+    random_pages = {"query": {"pages": {str(i): {"title": f"M{i}", "length": 1000 + 500 * i} for i in range(5)}}}
+
+    def api(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=random_pages if request.url.params.get("generator") else stats)
+
+    web.add(host, "/w/api.php", api)
 
     pipeline = site_pipeline(make_pipeline, f"https://{host}/")
     volume = results_for(pipeline, f"https://{host}/")["volume"]
@@ -82,6 +87,8 @@ def test_mediawiki_statistics_give_the_volume(make_pipeline: Callable[..., Pipel
     assert volume.details["basis"] == "platform"
     data = pipeline.store.latest(source_of(pipeline, f"https://{host}/").id)["volume"].data
     assert data["estimated_pages"] == 600_000
+    assert data["platform"]["avg_bytes"] == 2000  # random articles, not the pages linked from the main page
+    assert data["estimated_text_bytes"] == 600_000 * 2000
     api = [r for r in web.requests if r.url.path == "/w/api.php"]
     assert api
     assert api[0].url.params["meta"] == "siteinfo"
@@ -147,13 +154,60 @@ def test_language_lists_do_not_decide_the_language() -> None:
     prose = prose_text(portal)
     assert prose.strip() == TEXT_TR.strip()
     assert detect_language(prose, KB.stopwords, backend="builtin").language == "tr"
-    assert prose_text("kısa") == "kısa"  # too little running text: keep everything
+    assert prose_text("kısa") == "kısa"  # too little text left: keep everything
+    menu = "\n".join(["Ders Kataloğu", "Matematik", "Fizik", "Kimya", "Biyoloji", "Hakkımızda", "İletişim"] * 3)
+    assert prose_text(menu) == menu  # short lines are kept: only lists and alphabets go
     assert prose_text("Кирил: Аа Бб Вв Гг Дд Ее Жж Зз Ии\n" + TEXT_TR).strip() == TEXT_TR.strip()
+
+
+def test_a_third_language_does_not_win_on_mixed_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    from source_discovery.core import langdetect
+
+    entry = "\n".join(
+        ["sözlük: Bir dilin sözcüklerini alfabetik sırayla veren ve açıklayan kitap."] * 6
+        + ["Almanca: Wörterbuch (de)", "Macarca: szótár (hu)", "Rusça: словарь (ru)"]
+    )
+
+    def fake(text: str, stopwords: Any, *, backend: str = "auto", candidates: Any = None) -> Detection:
+        if "\n" in text:  # the whole page: identified as a language that hardly occurs in it
+            return Detection("crh", 0.96, {"crh": 0.96}, "fake")
+        lang = "tr" if text.startswith("sözlük") else text.split("(")[-1].rstrip(")")
+        return Detection(lang, 0.9, {lang: 0.9}, "fake")
+
+    monkeypatch.setattr(langdetect, "detect_language", fake)
+    detection = langdetect.detect_page_language(entry, KB.stopwords)
+    assert detection.language == "tr"
+    assert detection.method == "fake+lines"
+    homogeneous = "\n".join(["Vasco da Gama Portekizli bir kâşiftir."] * 5)
+    monkeypatch.setattr(langdetect, "detect_language", lambda text, *a, **k: Detection("tr", 1.0, {"tr": 1.0}, "fake"))
+    assert langdetect.detect_page_language(homogeneous, KB.stopwords).method == "fake"
+
+
+def test_lines_every_page_repeats_are_not_content() -> None:
+    menu = "Ana Sayfa\nHakkımızda\nİletişim"
+    cookie = "Bu sitede çerezler kullanılmaktadır. " * 4  # long, but on every page
+    lead = "Kütüphane yeni okuma salonunu açtı ve gönüllüler her hafta masal saatleri düzenledi. " * 2
+    home = f"{menu}\n{lead}\n{cookie}"
+    article = f"{menu}\n{lead}\nYazının devamı burada.\n{cookie}"
+    other = f"{menu}\nBaşka bir yazı.\n{cookie}"
+    stripped = strip_shared_lines([home, article, other])
+    assert stripped == [lead, f"{lead}\nYazının devamı burada.", "Başka bir yazı."]
+    assert strip_shared_lines([home]) == [home]  # nothing to compare with
+
+
+def test_link_density_of_the_main_content() -> None:
+    languages = "".join(f'<li><a href="https://{c}.example.org/">{c} dili</a></li>' for c in range(200))
+    article = "<p>" + TEXT_TR * 3 + ' <a href="/wiki/Ankara">Ankara</a></p>'
+    page = f"<html><body><nav><ul>{languages}</ul></nav><main>{article}</main></body></html>"
+    document = HtmlDocument(page, base_url="https://viki.example.tr/wiki/Madde")
+    assert document.link_text_ratio() > 0.5
+    assert document.main_link_text_ratio() < 0.05
 
 
 def test_sampling_skips_switches_and_wiki_namespaces() -> None:
     hrefs = [
         "/wiki/%C3%96zel:Ara",
+        "/wiki/%C3%96zel:%C3%96nekDizini/B",
         "/wiki/Kategori:Tarih",
         "/wiki/Vikipedi_tart%C4%B1%C5%9Fma:Deneme",
         "/w/index.php?title=Ankara&action=edit",
@@ -173,7 +227,7 @@ def test_language_cookie_does_not_change_later_pages(make_pipeline: Callable[...
 
     def page(request: httpx.Request) -> httpx.Response:
         lang = "en" if "LN=EN" in request.headers.get("cookie", "") else "tr"
-        body = paragraphs(english if lang == "en" else TEXT_TR, 4)
+        body = paragraphs(english if lang == "en" else TEXT_TR, 4, request.url.path)
         links = (
             '<p><a href="/Language/Index/EN?url=%2F">EN</a></p>'
             '<p><a href="/sergi/osmanli-donemi">Osmanlı dönemi eserleri sergisi hakkında</a></p>'

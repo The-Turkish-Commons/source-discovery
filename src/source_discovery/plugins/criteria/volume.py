@@ -96,6 +96,7 @@ class VolumeCriterion(Criterion):
         score = max(0.0, min(1.0, score))
         confidence = 0.8 if (data.get("declared_bytes") or data.get("scope") == "record") else 0.5
         pretty = f"{value:,.0f} {self.params.metric}{suffix}"
+        listed = data.get("sitemap_estimated_urls")
         if value < minimum and data.get("incomplete"):
             # News sitemaps and very short sitemaps usually list only part of a site.
             details["incomplete"] = True
@@ -105,7 +106,7 @@ class VolumeCriterion(Criterion):
                 confidence=0.3,
                 details=details,
                 evidence=cite,
-                message=f"at least {pretty}: the sitemaps list only {data.get('sitemap_estimated_urls')} pages",
+                message=f"at least {pretty}: the sitemaps list only {listed} page{'' if listed == 1 else 's'}",
             )
         if value < minimum:
             return self.result(

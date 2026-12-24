@@ -143,6 +143,8 @@ class Anchor:
     rel: list[str] = field(default_factory=list)
     in_footer: bool = False
     url: str | None = None
+    in_main: bool = False
+    in_boilerplate: bool = False
 
 
 _VOID = frozenset(
@@ -290,11 +292,14 @@ class _Collector(HTMLParser):
         if tag in _BLOCK:
             self._flush()
         if tag == "a":
+            boiler, main, footer = self._flags()
             self._anchor = {
                 "href": attributes.get("href", ""),
                 "rel": attributes.get("rel", "").lower().split(),
                 "text": [],
-                "footer": self._flags()[2],
+                "footer": footer,
+                "main": main,
+                "boiler": boiler,
             }
         if tag in _VOID:
             return
@@ -326,6 +331,8 @@ class _Collector(HTMLParser):
                     text=text,
                     rel=self._anchor["rel"],
                     in_footer=self._anchor["footer"],
+                    in_main=self._anchor["main"],
+                    in_boilerplate=self._anchor["boiler"],
                 )
             )
             self._anchor = None
@@ -467,14 +474,21 @@ class HtmlDocument:
     def footer_text(self) -> str:
         return "\n".join(line for line, _boiler, _main, footer in self._lines if footer)
 
+    def _main_scope(self) -> str:
+        """Which lines :meth:`main_text` uses: ``main``, ``body`` (non-boilerplate) or ``all``."""
+        if sum(len(line) + 1 for line, _b, is_main, _f in self._lines if is_main) >= 201:
+            return "main"
+        if sum(len(line) + 1 for line, boiler, _m, _f in self._lines if not boiler) >= 101:
+            return "body"
+        return "all"
+
     def main_text(self) -> str:
         """Best-effort main content: ``<main>``/``<article>`` or non-boilerplate text."""
-        main = "\n".join(line for line, _b, is_main, _f in self._lines if is_main)
-        if len(main) >= 200:
-            return main
-        body = "\n".join(line for line, boiler, _m, _f in self._lines if not boiler)
-        if len(body) >= 100:
-            return body
+        scope = self._main_scope()
+        if scope == "main":
+            return "\n".join(line for line, _b, is_main, _f in self._lines if is_main)
+        if scope == "body":
+            return "\n".join(line for line, boiler, _m, _f in self._lines if not boiler)
         return self.visible_text()
 
     def link_text_ratio(self) -> float:
@@ -484,6 +498,52 @@ class HtmlDocument:
             return 0.0
         linked = sum(len(anchor.text) for anchor in self.anchors)
         return min(1.0, linked / total)
+
+    def main_link_text_ratio(self) -> float:
+        """Share of the main content's characters (see :meth:`main_text`) in link texts.
+
+        Navigation, language lists and footers do not count: on an encyclopaedia article
+        they hold most of the page's links.
+        """
+        scope = self._main_scope()
+        if scope == "all":
+            return self.link_text_ratio()
+        text = self.main_text()
+        if not text:
+            return 0.0
+        if scope == "main":
+            linked = sum(len(anchor.text) for anchor in self.anchors if anchor.in_main)
+        else:
+            linked = sum(len(anchor.text) for anchor in self.anchors if not anchor.in_boilerplate)
+        return min(1.0, linked / len(text))
+
+
+def strip_shared_lines(texts: Sequence[str], *, min_share: float = 0.4, long_line: int = 100) -> list[str]:
+    """Remove the lines that several of *texts* (pages of one site) have in common.
+
+    Menus, sidebars, cookie notices and footers repeat on every page of a site; they say
+    nothing about its content and would be removed by any corpus pipeline. A line counts
+    as shared when it appears on at least two pages and on ``min_share`` of them; a line
+    longer than *long_line* characters only when it appears on at least three pages (a
+    home page often repeats the first paragraphs of the article that a sample links to).
+    """
+    if len(texts) < 2:
+        return list(texts)
+    needed = max(2, -(-int(min_share * 100) * len(texts) // 100))
+    pages: dict[str, int] = {}
+    for text in texts:
+        for line in {re.sub(r"\s+", " ", line).strip() for line in text.splitlines()}:
+            if line:
+                pages[line] = pages.get(line, 0) + 1
+    shared = {
+        line for line, count in pages.items() if count >= needed and (len(line) <= long_line or count >= max(3, needed))
+    }
+    if not shared:
+        return list(texts)
+    return [
+        "\n".join(line for line in text.splitlines() if re.sub(r"\s+", " ", line).strip() not in shared)
+        for text in texts
+    ]
 
 
 def extract_main_text(markup: str, url: str | None = None, backend: str = "auto") -> str:

@@ -6,7 +6,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field
 
-from source_discovery.core.langdetect import detect_language, prose_text
+from source_discovery.core.langdetect import detect_page_language, prose_text
 from source_discovery.core.languages import normalize_language, normalize_languages
 from source_discovery.core.models import EvidenceDraft
 from source_discovery.core.plugin import Params
@@ -44,7 +44,7 @@ class LanguageProbe(Probe):
             if len(text.strip()) < self.params.min_chars:
                 per_page.append({"url": sample.url, "language": None, "chars": len(text), "note": "too little text"})
                 continue
-            detection = detect_language(
+            detection = detect_page_language(
                 text, ctx.knowledge.stopwords, backend=self.params.backend, candidates=candidates
             )
             chars = len(text)

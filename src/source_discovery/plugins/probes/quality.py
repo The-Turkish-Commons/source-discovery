@@ -132,7 +132,7 @@ class QualityProbe(Probe):
         stopwords = ctx.knowledge.stopwords.get(primary) if primary else None
         texts = [s.text for s in samples if s.text]
         metrics = text_metrics(texts, stopwords)
-        ratios = [s.document.link_text_ratio() for s in samples if s.document is not None]
+        ratios = [s.document.main_link_text_ratio() for s in samples if s.document is not None]
         metrics["link_text_ratio"] = round(sum(ratios) / len(ratios), 4) if ratios else 0.0
         score, failed = evaluate_thresholds(metrics, self.params.thresholds)
         data = {
