@@ -43,7 +43,8 @@ Either free shape works:
 
 Recommendations:
 
-* Image: Ubuntu 24.04 (Python 3.12) or Ubuntu 22.04 (Python 3.10). On Oracle Linux 9
+* Image: Ubuntu 24.04 (Python 3.12, recommended) or Ubuntu 22.04 (Python 3.10, which is
+  past its upstream end of life but still patched by Ubuntu). On Oracle Linux 9
   install `python3.12` (`dnf install python3.12`), the default `python3` is too old.
 * Keep the boot volume within the free block storage allowance; the workspace fits
   comfortably for tens of thousands of sources.
