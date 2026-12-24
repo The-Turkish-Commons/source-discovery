@@ -78,8 +78,8 @@ creative_commons:
     tr:
       by: ["Atıf"]
       nc: ["GayriTicari", "Gayri Ticari", "Gayri-Ticari", "Ticari Olmayan"]
-      nd: ["Türetilemez", "Türetme Yasak"]
-      sa: ["AynıLisanslaPaylaş", "Aynı Lisansla Paylaş", "Aynı Lisansla Paylaşım"]
+      nd: ["Türetilemez", "Türetme Yasak", "Türev Yasak"]
+      sa: ["AynıLisanslaPaylaş", "Aynı Lisansla Paylaş", "Aynı Lisansla Paylaşım", "BenzerPaylaşım", "Benzer Paylaşım"]
     de:
       by: ["Namensnennung"]
       nc: ["Nicht kommerziell", "Nicht-kommerziell"]

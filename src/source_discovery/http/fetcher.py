@@ -22,6 +22,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
 import httpx
@@ -208,6 +209,9 @@ class Fetcher:
                 verify=self.config.verify_tls,
                 trust_env=self.config.trust_env,
                 headers={"User-Agent": self.config.full_user_agent},
+                # Cookies live for one fetch (its redirect chain) only: a language or session
+                # cookie set by one page must not change what later pages return.
+                cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
             )
         return self._client
 
@@ -382,6 +386,7 @@ class Fetcher:
         current = url
         current_method = method
         result: FetchResult | None = None
+        cookies = httpx.Cookies()
         for _ in range(self.config.max_redirects + 1):
             host = _host(current)
             problem = await self.check_host(host)
@@ -415,7 +420,7 @@ class Fetcher:
                             method=method,
                         )
                     break
-            result = await self._request_with_retries(current, current_method, max_bytes, headers)
+            result = await self._request_with_retries(current, current_method, max_bytes, headers, cookies)
             result.url = url
             if result.error is None and result.status in _REDIRECTS:
                 location = result.header("location")
@@ -447,13 +452,18 @@ class Fetcher:
         return result
 
     async def _request_with_retries(
-        self, url: str, method: str, max_bytes: int, headers: Mapping[str, str] | None
+        self,
+        url: str,
+        method: str,
+        max_bytes: int,
+        headers: Mapping[str, str] | None,
+        cookies: httpx.Cookies | None = None,
     ) -> FetchResult:
         host = _host(url)
         attempt = 0
         while True:
             async with self.limiter.slot(host):
-                result = await self._request_once(url, method, max_bytes, headers)
+                result = await self._request_once(url, method, max_bytes, headers, cookies)
             retryable = result.error_kind in ("timeout", "connect", "protocol") or (
                 result.error is None and result.status in _RETRY_STATUSES
             )
@@ -471,13 +481,25 @@ class Fetcher:
             attempt += 1
 
     async def _request_once(
-        self, url: str, method: str, max_bytes: int, headers: Mapping[str, str] | None
+        self,
+        url: str,
+        method: str,
+        max_bytes: int,
+        headers: Mapping[str, str] | None,
+        cookies: httpx.Cookies | None = None,
     ) -> FetchResult:
         client = self._ensure_client()
         self.stats["requests"] += 1
         request_headers = self._headers_for(_host(url), headers)
+        if cookies is not None and "cookie" not in {key.lower() for key in request_headers}:
+            probe = httpx.Request(method, url)
+            cookies.set_cookie_header(probe)
+            if probe.headers.get("cookie"):
+                request_headers["Cookie"] = probe.headers["cookie"]
         try:
             async with client.stream(method, url, headers=request_headers) as response:
+                if cookies is not None:
+                    cookies.extract_cookies(response)
                 chunks: list[bytes] = []
                 total = 0
                 truncated = False

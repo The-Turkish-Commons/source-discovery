@@ -37,6 +37,16 @@ All notable changes to this project are documented here. The format follows
 * The Turkish Commons profile lists mostly-Turkish Hugging Face datasets separately
   from multilingual ones, skips speech and image datasets, only takes Internet Archive
   items with a stated licence, and counts only the Turkish part of a record's volume.
+* `volume` probe: when a site's sitemaps are missing or incomplete, the platform's own
+  statistics are used (`platform_statistics`): the MediaWiki API's article count and
+  the WordPress REST API's post and page counts, found through the landing page's
+  `EditURI` and `api.w.org` links.
+* `license` criterion: `exceptions` (shared with `usage_rights`), with `applies_to` to
+  replace only some outcomes. The Turkish Commons profile uses it to send official works
+  (FSEK art. 31: laws, regulations, court decisions) behind an "all rights reserved"
+  footer to legal review instead of excluding them.
+* Turkish licence names "Atıf-BenzerPaylaşım" (CC BY-SA, as on Wikimedia sites) and
+  "Türev Yasak" (ND) are recognised.
 
 ### Fixed
 
@@ -50,6 +60,24 @@ All notable changes to this project are documented here. The format follows
   larger pages were refused with HTTP 400.
 * Hugging Face discoverer: repository sizes are requested (`expand[]=mainSize`), so
   datasets whose viewer and card give no size still have a volume.
+* News sitemaps and sitemaps listing fewer than `min_sitemap_urls` pages no longer make a
+  site "too small": the volume is reported as unknown ("at least …").
+* Language detection ignores lists of names in many languages and scripts (a wiki's
+  main page, a dictionary's list of languages), which made Turkish Wiktionary read as
+  Crimean Tatar; the text that reads as running prose decides.
+* Page samples no longer include language switches, search and special pages, wiki
+  namespaces (`Özel:`, `Special:`, `Kategori:` …) or edit links, nor the same page
+  twice after redirects; cookies last for one request and its redirects only, so a
+  language cookie no longer turns the following pages into another language.
+* A Creative Commons name followed by an element the engine does not know
+  ("Atıf-Bilinmeyen") is no longer read as the elements before it.
+* Licence statements of another family only conflict with the primary licence when
+  they are about as strong or more restrictive: a copyright policy page that also names
+  CC0 or CC BY no longer turns a CC BY-SA site into a warning.
+* `access` probe: newsletter and channel invitations ("bültene abone olun") and "read
+  more" links are no longer taken for a paywall.
+* Records: a single home or language path segment (`/tr`, `/en-us`, `/index.php`,
+  `/anasayfa`) is the site itself, not a record below it.
 
 * `language` criterion: catalogue records (datasets, archive items, collections,
   documents, repositories) are judged by the languages declared in their catalogue

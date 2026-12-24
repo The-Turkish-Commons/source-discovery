@@ -1,0 +1,329 @@
+"""Behaviour found by running the engine against real Turkish websites."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from source_discovery.config.loader import load_profile
+from source_discovery.config.schema import HttpConfig
+from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.langdetect import detect_language, prose_text
+from source_discovery.core.models import CriterionResult, Source
+from source_discovery.core.text import HtmlDocument
+from source_discovery.http.fetcher import Fetcher
+from source_discovery.pipeline import Pipeline
+from source_discovery.plugins.probes.access import _PAYWALL
+from source_discovery.verification.base import select_sample_links
+from tests.conftest import EXAMPLE_PROFILE
+from tests.mockweb import TEXT_TR, MockWeb, html_page, no_sleep, paragraphs, public_resolver, text
+from tests.test_pipeline import EXTERNAL_DISCOVERERS
+
+KB = KnowledgeBase.builtin()
+
+
+def site_pipeline(make_pipeline: Callable[..., Pipeline], *urls: str, extra: list[str] | None = None) -> Pipeline:
+    overrides = [f"discovery.discoverers.{name}.enabled=false" for name in EXTERNAL_DISCOVERERS]
+    overrides += [
+        "discovery.discoverers.seeds.params.files=[]",
+        f"discovery.discoverers.seeds.params.urls=[{', '.join(urls)}]",
+        *(extra or []),
+    ]
+    return make_pipeline(str(EXAMPLE_PROFILE), overrides, seeds=False)
+
+
+def results_for(pipeline: Pipeline, uri: str) -> dict[str, CriterionResult]:
+    asyncio.run(pipeline.run(stages=["discover", "verify", "classify", "prioritize"]))
+    source = pipeline.catalog.get_source(uri)
+    assert source is not None
+    return pipeline.catalog.results(source.id)
+
+
+def source_of(pipeline: Pipeline, uri: str) -> Source:
+    source = pipeline.catalog.get_source(uri)
+    assert source is not None
+    return source
+
+
+def robots(web: MockWeb, host: str, sitemap: str | None = None) -> None:
+    lines = "User-agent: *\nAllow: /\n" + (f"Sitemap: https://{host}{sitemap}\n" if sitemap else "")
+    web.add(host, "/robots.txt", text(lines, "text/plain"))
+
+
+def urlset(paths: list[str], host: str, *, news: bool = False) -> str:
+    ns = ' xmlns:news="http://www.google.com/schemas/sitemap-news/0.9"' if news else ""
+    item = "<news:news><news:title>Haber</news:title></news:news>" if news else ""
+    entries = "".join(f"<url><loc>https://{host}{p}</loc>{item}</url>" for p in paths)
+    return f'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"{ns}>{entries}</urlset>'
+
+
+# -- volume ------------------------------------------------------------------------------
+
+
+def test_mediawiki_statistics_give_the_volume(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "viki.example.tr"
+    robots(web, host)
+    head = f'<link rel="EditURI" type="application/rsd+xml" href="//{host}/w/api.php?action=rsd">'
+    body = paragraphs(TEXT_TR, 6) + '<p><a href="/wiki/Madde_bir">Birinci madde hakkında uzun bir yazı</a></p>'
+    web.add(host, "/", text(html_page("Anasayfa", body, lang="tr", head=head)))
+    web.add(host, "/wiki/Madde_bir", text(html_page("Madde", paragraphs(TEXT_TR, 8), lang="tr")))
+    stats = {"query": {"statistics": {"pages": 2_000_000, "articles": 600_000, "edits": 1}}}
+    web.add(host, "/w/api.php", lambda request: httpx.Response(200, json=stats))
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    volume = results_for(pipeline, f"https://{host}/")["volume"]
+
+    assert volume.status.value == "pass", volume.message
+    assert volume.details["platform"] == "mediawiki"
+    assert volume.details["basis"] == "platform"
+    data = pipeline.store.latest(source_of(pipeline, f"https://{host}/").id)["volume"].data
+    assert data["estimated_pages"] == 600_000
+    api = [r for r in web.requests if r.url.path == "/w/api.php"]
+    assert api
+    assert api[0].url.params["meta"] == "siteinfo"
+    assert "Bot" not in api[0].headers["user-agent"]  # an API request, not a crawl
+
+
+def test_wordpress_counts_posts_and_pages(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "dernek.example.tr"
+    robots(web, host)
+    head = f'<link rel="https://api.w.org/" href="https://{host}/wp-json/">'
+    web.add(host, "/", text(html_page("Dernek", paragraphs(TEXT_TR, 6), lang="tr", head=head)))
+    web.add(host, "/wp-sitemap.xml", text(urlset(["/a", "/b"], host), "application/xml"))
+    for kind, total in (("posts", "1200"), ("pages", "34")):
+        web.add(host, f"/wp-json/wp/v2/{kind}", text("[]", "application/json", x_wp_total=total))
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    results = results_for(pipeline, f"https://{host}/")
+    data = pipeline.store.latest(source_of(pipeline, f"https://{host}/").id)["volume"].data
+
+    assert data["platform"]["platform"] == "wordpress"
+    assert data["platform"]["counts"] == {"posts": 1200, "pages": 34}
+    assert data["estimated_pages"] == 1234  # more than the two URLs of its sitemap
+    assert results["volume"].details["basis"] == "platform"
+
+
+def test_news_sitemap_is_not_the_whole_site(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "haber.example.tr"
+    robots(web, host, "/sitemap/haberler")
+    web.add(host, "/", text(html_page("Haberler", paragraphs(TEXT_TR, 4), lang="tr")))
+    web.add(host, "/sitemap/haberler", text(urlset([f"/haber/{i}" for i in range(60)], host, news=True), "text/xml"))
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    volume = results_for(pipeline, f"https://{host}/")["volume"]
+
+    assert volume.status.value == "unknown", volume.message  # not "too small"
+    assert volume.details["incomplete"] is True
+    assert "sitemaps list only 60 pages" in volume.message
+
+
+# -- language and sampling ------------------------------------------------------------------
+
+LANGUAGE_LIST = " • ".join(
+    f"{native} ({turkish})"
+    for native, turkish in [
+        ("Deutsch", "Almanca"),
+        ("中文", "Çince"),
+        ("Nederlands", "Felemenkçe"),
+        ("Русский", "Rusça"),
+        ("ไทย", "Tayca"),
+        ("Ελληνικά", "Yunanca"),
+        ("Español", "İspanyolca"),
+        ("Svenska", "İsveççe"),
+        ("Italiano", "İtalyanca"),
+        ("日本語", "Japonca"),
+        ("Català", "Katalanca"),
+        ("Polski", "Lehçe"),
+    ]
+)
+
+
+def test_language_lists_do_not_decide_the_language() -> None:
+    portal = "\n".join([f"{n * 1000}+: {LANGUAGE_LIST}" for n in range(1, 9)] + [TEXT_TR])
+    prose = prose_text(portal)
+    assert prose.strip() == TEXT_TR.strip()
+    assert detect_language(prose, KB.stopwords, backend="builtin").language == "tr"
+    assert prose_text("kısa") == "kısa"  # too little running text: keep everything
+    assert prose_text("Кирил: Аа Бб Вв Гг Дд Ее Жж Зз Ии\n" + TEXT_TR).strip() == TEXT_TR.strip()
+
+
+def test_sampling_skips_switches_and_wiki_namespaces() -> None:
+    hrefs = [
+        "/wiki/%C3%96zel:Ara",
+        "/wiki/Kategori:Tarih",
+        "/wiki/Vikipedi_tart%C4%B1%C5%9Fma:Deneme",
+        "/w/index.php?title=Ankara&action=edit",
+        "/Language/Index/EN?url=%2F",
+        "/?lang=en",
+        "/wiki/Ankara_Antla%C5%9Fmas%C4%B1",
+    ]
+    anchors = "".join(f'<p><a href="{h}">uzun ve açıklayıcı bir bağlantı metni</a></p>' for h in hrefs)
+    document = HtmlDocument(f"<html><body><main>{anchors}</main></body></html>", base_url="https://viki.example.tr/")
+    assert select_sample_links(document, 10) == ["https://viki.example.tr/wiki/Ankara_Antla%C5%9Fmas%C4%B1"]
+
+
+def test_language_cookie_does_not_change_later_pages(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "muze.example.tr"
+    robots(web, host)
+    english = "The museum is open every day. Tickets can be bought online. " * 20
+
+    def page(request: httpx.Request) -> httpx.Response:
+        lang = "en" if "LN=EN" in request.headers.get("cookie", "") else "tr"
+        body = paragraphs(english if lang == "en" else TEXT_TR, 4)
+        links = (
+            '<p><a href="/Language/Index/EN?url=%2F">EN</a></p>'
+            '<p><a href="/sergi/osmanli-donemi">Osmanlı dönemi eserleri sergisi hakkında</a></p>'
+        )
+        return httpx.Response(200, html=html_page("Müze", body + links, lang=lang))
+
+    def switch(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"location": "/", "set-cookie": "LN=EN; path=/"})
+
+    web.add(host, "/", page)
+    web.add(host, "/sergi/osmanli-donemi", page)
+    web.add(host, "/Language/Index/EN", switch)
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    language = results_for(pipeline, f"https://{host}/")["language"]
+
+    assert language.status.value == "pass", language.message
+    assert "/Language/Index/EN" not in web.paths_requested(host)
+
+
+def test_cookies_last_for_one_redirect_chain() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("cookie", ""))
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"location": "/end", "set-cookie": "session=1; path=/"})
+        return httpx.Response(200, text="ok")
+
+    async def fetch_twice() -> None:
+        config = HttpConfig(per_host_delay=0, retries=0, respect_robots=False, respect_robots_for_apis=False)
+        async with Fetcher(
+            config, transport=httpx.MockTransport(handler), resolver=public_resolver, sleep=no_sleep
+        ) as fetcher:
+            first = await fetcher.fetch("https://site.example.org/start", purpose="api")
+            await fetcher.fetch("https://site.example.org/other", purpose="api")
+            assert first.ok
+            assert first.final_url.endswith("/end")
+
+    asyncio.run(fetch_twice())
+    assert seen == ["", "session=1", ""]
+
+
+# -- licences, terms and access --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("Metin Creative Commons Atıf-BenzerPaylaşım Lisansı altındadır", ["LicenseRef-CC-BY-SA"]),
+        ("Creative Commons Atıf-BenzerPaylaşım 4.0 Uluslararası Lisansı", ["CC-BY-SA-4.0"]),
+        ("Creative Commons Atıf-Türev Yasak 4.0", ["CC-BY-ND-4.0"]),
+        ("Creative Commons Atıf-Bilinmeyen Lisansı", []),  # an element we do not know: no guess
+    ],
+)
+def test_turkish_licence_names(statement: str, expected: list[str]) -> None:
+    assert [m.license.id for m in KB.licenses.match_text(statement)] == expected
+
+
+def test_policy_pages_naming_other_licences_are_not_conflicts(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    host = "kaynak.example.tr"
+    robots(web, host)
+    head = '<link rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/">'
+    footer = 'Metin Creative Commons Atıf-BenzerPaylaşım Lisansı altındadır. <a href="/telif">Telif hakları</a>'
+    web.add(host, "/", text(html_page("Vikikaynak", paragraphs(TEXT_TR, 6), lang="tr", head=head, footer=footer)))
+    policy = (
+        "<p>Kamu malı eserler ve CC0 1.0 ile sunulan veriler serbestçe kullanılabilir. Bazı görseller "
+        "Creative Commons Attribution 4.0 lisanslıdır. Metinler CC BY-SA 4.0 altındadır.</p>"
+    )
+    web.add(host, "/telif", text(html_page("Telif hakları", policy + paragraphs(TEXT_TR, 2), lang="tr")))
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    license_ = results_for(pipeline, f"https://{host}/")["license"]
+
+    assert license_.status.value == "pass", license_.message
+    assert license_.details["license"] == "CC-BY-SA-4.0"
+    assert license_.details["conflict"] is False
+
+
+def test_more_restrictive_statements_still_conflict(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "karisik.example.tr"
+    robots(web, host)
+    head = '<link rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/">'
+    footer = "İçerik CC BY-NC 4.0 lisansı ile sunulmaktadır."
+    web.add(host, "/", text(html_page("Karışık", paragraphs(TEXT_TR, 6), lang="tr", head=head, footer=footer)))
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    license_ = results_for(pipeline, f"https://{host}/")["license"]
+
+    assert license_.status.value == "warn"
+    assert "conflicting" in license_.message
+
+
+def test_official_works_go_to_review_not_exclusion(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "www.mevzuat.gov.tr"
+    robots(web, host)
+    footer = "Copyright © 2026 T.C. Cumhurbaşkanlığı İdari İşler Başkanlığı. Tüm hakları saklıdır."
+    web.add(host, "/", text(html_page("Mevzuat Bilgi Sistemi", paragraphs(TEXT_TR, 8), lang="tr", footer=footer)))
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    results = results_for(pipeline, f"https://{host}/")
+    license_ = results["license"]
+
+    assert license_.status.value == "warn", license_.message
+    assert license_.details["exception"] == "fsek_31_official_works"
+    assert license_.details["replaced"]["status"] == "fail"
+    assert results["usage_rights"].status.value == "warn"
+    source = source_of(pipeline, f"https://{host}/")
+    priority = pipeline.catalog.priority(source.id)
+    assert priority is not None
+    assert priority.tier != "excluded"
+    labels = pipeline.catalog.labels(source.id)
+    assert labels["needs_legal_review"].value is True
+
+
+def test_licence_exception_keeps_open_licences(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "www.resmigazete.gov.tr"
+    robots(web, host)
+    footer = "İçerik CC BY 4.0 lisansı ile sunulmaktadır."
+    web.add(host, "/", text(html_page("Resmî Gazete", paragraphs(TEXT_TR, 8), lang="tr", footer=footer)))
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    license_ = results_for(pipeline, f"https://{host}/")["license"]
+
+    assert license_.status.value == "pass"  # the exception only replaces fail/unknown
+    assert "exception" not in license_.details
+
+
+@pytest.mark.parametrize(
+    ("page_text", "paywalled"),
+    [
+        ("bianet bültene abone olun", False),
+        ("Haberin devamını okumak için tıklayın", False),
+        ("YouTube kanalımıza abone olun!", False),
+        ("Üye girişi yap", False),
+        ("Bu haberin devamını okumak için abone olun", True),
+        ("Bu içerik abonelere özel", True),
+        ("Subscribe to continue reading", True),
+        ("This article is for subscribers only.", True),
+    ],
+)
+def test_paywall_phrases(page_text: str, paywalled: bool) -> None:
+    assert bool(_PAYWALL.search(page_text)) is paywalled
+
+
+def test_profile_shares_the_official_works_condition() -> None:
+    profile = load_profile(str(EXAMPLE_PROFILE))
+    criteria: dict[str, Any] = {c.id: c.params for c in profile.profile.verification.criteria}
+    license_rule = criteria["license"]["exceptions"][0]["when"]
+    usage_rule = criteria["usage_rights"]["exceptions"][0]["when"]
+    assert license_rule == usage_rule

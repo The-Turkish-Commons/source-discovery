@@ -205,7 +205,7 @@ provenance and the metadata claims of each.
 | `concurrency` | `4` | sources verified in parallel (per-host politeness still applies) |
 | `source_timeout` | `300` | seconds per source |
 | `sample_pages` | `3` | internal pages sampled besides the landing page (language, quality, privacy) |
-| `scope` | `auto` | `site`: a source stands for its whole host; `record`: for one page or catalogue record (a dataset, an archived item); `auto`: a URL with a path is a record, a site root is a site |
+| `scope` | `auto` | `site`: a source stands for its whole host; `record`: for one page or catalogue record (a dataset, an archived item); `auto`: a URL with a path is a record; a site root, or a single home or language segment (`/tr`, `/en-us`, `/index.php`, `/anasayfa`), is a site |
 | `record_sample_pages` | `2` | pages of a record sampled when its content cannot be sampled directly |
 | `store_bodies` | `true` | store fetched bodies as artefacts |
 | `max_artifact_bytes` | `5MB` | larger bodies are not archived |

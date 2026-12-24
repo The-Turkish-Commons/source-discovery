@@ -17,11 +17,12 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from source_discovery.config.schema import HttpConfig, VerificationConfig
 from source_discovery.core.errors import SourceDiscoveryError
 from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.languages import known_language
 from source_discovery.core.models import (
     ArtifactRef,
     CriterionResult,
@@ -63,6 +64,37 @@ _SKIP_PATHS = re.compile(
     r"share|tag|etiket|calendar|takvim)(?:/|$|\?|\.)",
     re.IGNORECASE,
 )
+# Links that switch the interface language (often through a cookie) or act on a page.
+_SKIP_SWITCH = re.compile(
+    r"/(?:lang|language|languages|culture|locale|setlang|set-?language|change-?language|"
+    r"switch-?language|dil-?degistir)(?:/|$|\?|\.)",
+    re.IGNORECASE,
+)
+_SKIP_QUERY = re.compile(
+    r"(?:^|&)(?:lang|language|culture|locale|hl|setlang|ln|dil|action|veaction|oldid|diff|"
+    r"printable|redlink|returnto|search|uselang|useskin|mobileaction|replytocom)=",
+    re.IGNORECASE,
+)
+# MediaWiki pages outside the main namespace (Special:, Özel:, Talk:, Category: …).
+_WIKI_PATH = re.compile(r"/(?:wiki|index\.php)/", re.IGNORECASE)
+_WIKI_NAMESPACE = re.compile(r"^[^\W\d_]+(?:_[^\W\d_]+)?:.", re.UNICODE)
+
+
+def _skip_link(url: str) -> bool:
+    """Whether a link leads to something other than content (assets, accounts, switches)."""
+    parts = urlsplit(url)
+    path = parts.path
+    if _SKIP_EXTENSIONS.search(path) or _SKIP_PATHS.search(path) or _SKIP_SWITCH.search(path):
+        return True
+    if parts.query and _SKIP_QUERY.search(parts.query):
+        return True
+    if _WIKI_PATH.search(path) or "title=" in parts.query:
+        title = unquote(path.rsplit("/", 1)[-1]) if _WIKI_PATH.search(path) else ""
+        if "title=" in parts.query:
+            title = unquote(parts.query.split("title=", 1)[1].split("&", 1)[0])
+        if _WIKI_NAMESPACE.match(title):
+            return True
+    return False
 
 
 class ProbeCycleError(SourceDiscoveryError):
@@ -85,15 +117,32 @@ def _segments(path: str) -> list[str]:
     return [part.lower() for part in path.split("/") if part]
 
 
-def record_segments(uri: str) -> list[str] | None:
-    """Path segments that identify a record below a site, or ``None`` for a site root.
+_HOME_SEGMENT = re.compile(
+    r"(?:index|default|home|main|anasayfa|start|portal)(?:\.[a-z0-9]{2,5})?|[a-z]{2,3}(?:[-_][a-z]{2,4})?",
+    re.IGNORECASE,
+)
 
-    The first segment of a longer path is usually a section (``/datasets/``,
-    ``/details/``, ``/tr/``), so it is dropped: ``/datasets/org/name`` → ``[org, name]``,
-    which also matches the record's other views such as ``/download/name/…``.
+
+def _is_home_segment(segment: str) -> bool:
+    """``/tr``, ``/en-us``, ``/index.php``, ``/anasayfa``: the site's home page, not a record."""
+    if not _HOME_SEGMENT.fullmatch(segment):
+        return False
+    if "." in segment or not segment[:3].isalpha() or len(segment) > 3:
+        return True  # index.php, tr-tr, en_US …
+    return known_language(segment) is not None
+
+
+def record_segments(uri: str) -> list[str] | None:
+    """Path segments that identify a record below a site, or ``None`` for a site.
+
+    A site is a URL without a path or whose only segment is a home page or a
+    language (``/tr``, ``/en/``, ``/index.html``). The first segment of a longer path is
+    usually a section (``/datasets/``, ``/details/``, ``/tr/``), so it is dropped:
+    ``/datasets/org/name`` → ``[org, name]``, which also matches the record's other views
+    such as ``/download/name/…``.
     """
     segments = _segments(urlsplit(uri).path)
-    if not segments:
+    if not segments or (len(segments) == 1 and _is_home_segment(segments[0])):
         return None
     return segments[1:] if len(segments) > 1 else segments
 
@@ -125,7 +174,7 @@ def select_sample_links(document: HtmlDocument, count: int, within: list[str] | 
         except ValueError:
             continue
         path = urlsplit(url).path
-        if _SKIP_EXTENSIONS.search(path) or _SKIP_PATHS.search(path):
+        if _skip_link(url):
             continue
         if within is not None and not _within(path, within):
             continue
@@ -362,10 +411,12 @@ class ProbeContext:
                 samples.append(Sample(landing.final_url, landing, document, text, self.landing_artifact))
             if document is not None and wanted > 0:
                 within = record_segments(self.source.uri) if record else None
+                seen = {sample.url.rstrip("/") for sample in samples}
                 for url in select_sample_links(document, wanted, within=within):
                     result, ref = await self.fetch(url, archive=self.config.store_bodies)
-                    if not result.ok or not result.is_html:
-                        continue
+                    if not result.ok or not result.is_html or result.final_url.rstrip("/") in seen:
+                        continue  # redirected back to a page we already have, e.g. the landing page
+                    seen.add(result.final_url.rstrip("/"))
                     page = HtmlDocument(result.text(), base_url=result.final_url)
                     samples.append(Sample(result.final_url, result, page, page.main_text(), ref))
             self.scratch["samples"] = samples

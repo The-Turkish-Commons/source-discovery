@@ -9,13 +9,16 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-from source_discovery.core.errors import ConfigError, ExpressionError
 from source_discovery.core.models import CriterionResult, Status
 from source_discovery.core.plugin import Params
-from source_discovery.rules.conditions import compile_condition
-from source_discovery.rules.context import VERIFICATION_NAMES
+from source_discovery.plugins.criteria.overrides import (
+    CriterionException,
+    compile_exceptions,
+    matching,
+    referenced,
+)
 from source_discovery.verification.base import Criterion, CriterionContext
 
 DEFAULT_PURPOSE_ATTRIBUTES: dict[str, dict[str, Any]] = {
@@ -34,14 +37,7 @@ DEFAULT_TERMS_FLAGS: dict[str, list[str]] = {
 }
 
 
-class Exception_(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: str
-    when: Any
-    status: Literal["pass", "warn", "fail", "unknown"] = "warn"
-    message: str = ""
-    review: bool = True
+Exception_ = CriterionException  # kept for plugins that import the old name
 
 
 class UsageRightsParams(Params):
@@ -65,7 +61,7 @@ class UsageRightsParams(Params):
             "open platform) only gives a warning."
         ),
     )
-    exceptions: list[Exception_] = Field(default_factory=list)
+    exceptions: list[CriterionException] = Field(default_factory=list)
 
 
 class UsageRightsCriterion(Criterion):
@@ -79,26 +75,17 @@ class UsageRightsCriterion(Criterion):
 
     def setup(self) -> None:
         super().setup()
-        try:
-            self._exceptions = [
-                (e, compile_condition(e.when, allowed_names=VERIFICATION_NAMES)) for e in self.params.exceptions
-            ]
-        except ExpressionError as exc:
-            raise ConfigError(f"criterion {self.id!r}: {exc}") from exc
+        self._exceptions = compile_exceptions(self.id, self.params.exceptions)
 
     def required_evidence(self) -> set[str]:
         kinds = {"license"}
         if self.params.use_terms:
             kinds.add("terms")
-        for _, condition in getattr(self, "_exceptions", []):
-            kinds.update(condition.references("evidence"))
-        return kinds
+        return kinds | referenced(getattr(self, "_exceptions", []), "evidence")
 
     def depends_on(self) -> set[str]:
         deps = {self.params.optout_criterion} if self.params.optout_criterion else set()
-        for _, condition in getattr(self, "_exceptions", []):
-            deps.update(condition.references("criteria"))
-        return deps
+        return deps | referenced(getattr(self, "_exceptions", []), "criteria")
 
     def evaluate(self, ctx: CriterionContext) -> CriterionResult:
         missing = self.missing(ctx, "license")
@@ -112,20 +99,23 @@ class UsageRightsCriterion(Criterion):
         for purpose in self.params.purposes:
             decisions[purpose] = self._decide(ctx, purpose, primary, terms)
 
-        context = ctx.rule_context()
-        for exception, condition in self._exceptions:
-            if condition.holds(context):
-                details = {"purposes": decisions, "exception": exception.name, "review": exception.review}
-                return self.result(
-                    exception.status,
-                    score=0.5,
-                    confidence=0.6,
-                    details=details,
-                    evidence=cite,
-                    message=exception.message or f"exception applies: {exception.name}",
-                )
-
         statuses = [Status(d["status"]) for d in decisions.values()]
+        overall = next(
+            (s for s in (Status.FAIL, Status.UNKNOWN, Status.WARN) if s in statuses),
+            Status.PASS,
+        )
+        exception = matching(self._exceptions, ctx, overall)
+        if exception is not None:
+            details = {"purposes": decisions, "exception": exception.name, "review": exception.review}
+            return self.result(
+                exception.status,
+                score=0.5,
+                confidence=0.6,
+                details=details,
+                evidence=cite,
+                message=exception.message or f"exception applies: {exception.name}",
+            )
+
         details = {"purposes": decisions}
         summary = "; ".join(f"{p}: {d['reason']}" for p, d in decisions.items())
         if Status.FAIL in statuses:

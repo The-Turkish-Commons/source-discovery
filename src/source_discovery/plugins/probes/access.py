@@ -54,9 +54,13 @@ _API_TEXT = re.compile(
 _API_PATH = re.compile(r"/(?:api|apis|openapi|swagger|graphql|sparql|developers?|rest)(?:/|$|\.|\?)", re.IGNORECASE)
 _OAI = re.compile(r"oai(?:-pmh|_pmh)?(?:/request)?(?:$|\?|/)|verb=identify", re.IGNORECASE)
 _GIT_HOSTS = ("github.com", "gitlab.com", "codeberg.org", "bitbucket.org", "sr.ht", "gitea.com")
+# Paywall prompts only: "abone olun" alone is usually a newsletter or a video channel, and
+# "devamını okumak için tıklayın" a plain "read more" link.
 _PAYWALL = re.compile(
-    r"subscribe to (?:continue|read)|abone ol(?:un)?|üye girişi yap|"
-    r"devamını okumak için|paywall|premium içerik|for subscribers only",
+    r"subscribe to (?:continue|keep) reading|subscribe (?:now )?to read|(?:for|available to) subscribers only|"
+    r"this (?:article|story|content) is (?:only )?(?:for|available to) (?:paying |premium )?subscribers|"
+    r"(?:devamını okumak|okumaya devam etmek|haberin devamı) için (?:abone|üye|giriş|oturum)|"
+    r"(?:sadece|yalnızca)? ?abonelere özel|premium (?:içerik|üyelere özel)",
     re.IGNORECASE,
 )
 _CHALLENGE = re.compile(

@@ -175,6 +175,30 @@ class LicenseProbe(Probe):
                     )
         return self._summarise(ctx, candidates, license_pages, artifacts, derived)
 
+    @staticmethod
+    def _conflicting(ctx: ProbeContext, primary: dict[str, Any] | None, items: list[dict[str, Any]]) -> bool:
+        """Whether other statements contradict the primary licence.
+
+        A statement of another family contradicts it when it is about as strong, or when it is
+        more restrictive (a "non-commercial" notice beside a CC BY-SA link). Weaker mentions of
+        more open licences do not: a copyright policy page usually names several licences
+        (public-domain texts, CC0 data …) besides the one the site's pages carry.
+        """
+        if primary is None:
+            return False
+        kb = ctx.knowledge.licenses
+
+        def openness(candidate: dict[str, Any]) -> float:
+            return kb.openness(kb.get(candidate["id"]))
+
+        mine = openness(primary)
+        for candidate in items:
+            if candidate["family"] == primary["family"]:
+                continue
+            if candidate["confidence"] >= primary["confidence"] - 0.1 or openness(candidate) < mine:
+                return True
+        return False
+
     def _license_links(self, document: HtmlDocument) -> list[str]:
         pattern = re.compile(self.params.link_pattern, re.IGNORECASE)
         base_host = host_of(document.base_url) if document.base_url else None
@@ -227,7 +251,7 @@ class LicenseProbe(Probe):
                 candidate["uploader_declared"] = True
         primary = max(open_items, key=rank) if open_items else (max(arr_items, key=rank) if arr_items else None)
         families = sorted({c["family"] for c in open_items})
-        conflict = len(families) > 1
+        conflict = self._conflicting(ctx, primary, open_items)
         confidence = 0.0
         notes: list[str] = []
         if primary is not None:

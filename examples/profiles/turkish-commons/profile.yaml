@@ -179,14 +179,27 @@ verification:
     - id: privacy
       params:
         zero_tolerance: [payment_card, iban, tr_iban, tckn]
+    - id: license
+      params:
+        exceptions:
+          # Laws, regulations, circulars and court decisions may be reproduced freely (FSEK
+          # art. 31) even where the publishing site says "Tüm hakları saklıdır": review them
+          # instead of excluding them.
+          - name: fsek_31_official_works
+            when: &official_works >-
+              source.tld == 'tr' and (host_in(source.host, ['mevzuat.gov.tr', 'resmigazete.gov.tr',
+              'yargitay.gov.tr', 'danistay.gov.tr', 'anayasa.gov.tr', 'kararlaryeni.yargitay.gov.tr'])
+              or matches(source.path, '/(mevzuat|kanun|yonetmelik|genelge|teblig|karar)'))
+            status: warn
+            applies_to: [fail, unknown]
+            message: >-
+              Official works (FSEK art. 31) behind a site-wide rights notice: the texts themselves
+              may be free to reproduce; legal review required.
     - id: usage_rights
       params:
         exceptions:
           - name: fsek_31_official_works
-            when: >-
-              source.tld == 'tr' and (host_in(source.host, ['mevzuat.gov.tr', 'resmigazete.gov.tr',
-              'yargitay.gov.tr', 'danistay.gov.tr', 'anayasa.gov.tr', 'kararlaryeni.yargitay.gov.tr'])
-              or matches(source.path, '/(mevzuat|kanun|yonetmelik|genelge|teblig|karar)'))
+            when: *official_works
             status: warn
             review: true
             message: >-

@@ -36,6 +36,11 @@ from tests.test_pipeline import EXTERNAL_DISCOVERERS
         ("https://example.org/page", ["page"]),
         ("https://example.org/", None),
         ("https://example.org", None),
+        ("https://www.aa.com.tr/tr", None),  # a language version of the site
+        ("https://example.org/en-us/", None),
+        ("https://example.org/index.php", None),
+        ("https://example.org/anasayfa", None),
+        ("https://example.org/blog", ["blog"]),
     ],
 )
 def test_record_segments(uri: str, expected: list[str] | None) -> None:

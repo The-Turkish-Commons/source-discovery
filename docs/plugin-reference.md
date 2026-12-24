@@ -385,6 +385,8 @@ Counts sitemap URLs, reads declared sizes and extrapolates text volume.
 | `max_sitemap_bytes` | int | `20000000` |  |
 | `default_sitemaps` | list[str] | `["/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml"]` |  |
 | `tokens_per_byte` | float | `0.25` |  |
+| `platform_statistics` | bool | `true` | Ask the site's platform how much it holds when its sitemaps do not say: the MediaWiki API (number of articles) and the WordPress REST API (number of posts and pages), found through the landing page's EditURI and api.w.org links. |
+| `min_sitemap_urls` | int | `100` | Sitemaps listing fewer URLs (or news sitemaps) are treated as possibly incomplete. |
 
 ## Criteria
 
@@ -500,6 +502,7 @@ Checks the primary licence against allowed/denied families and ids.
 | `on_other` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | Licence found but neither allowed nor denied. |
 | `use_declared` | bool | `true` |  |
 | `score` | "openness" \| "binary" | `"openness"` |  |
+| `exceptions` | list[CriterionException] | `[]` | Outcomes that replace the criterion's own when a condition holds, e.g. official works (FSEK art. 31) behind an 'all rights reserved' footer: {name, when, status: warn, applies_to: [fail, unknown], message}. |
 
 ### `privacy`
 
@@ -575,7 +578,7 @@ Decides whether each configured purpose is permitted for the source.
 | `on_terms_restriction` | "fail" \| "warn" | `"warn"` |  |
 | `on_unknown_license` | "unknown" \| "warn" \| "fail" | `"unknown"` |  |
 | `min_license_confidence` | float | `0.5` | A licence found with less confidence (e.g. stated by the uploader of a record on an open platform) only gives a warning. |
-| `exceptions` | list[Exception_] | `[]` |  |
+| `exceptions` | list[CriterionException] | `[]` |  |
 
 ### `volume`
 

@@ -25,10 +25,17 @@ def _gunzip(content: bytes, limit: int) -> bytes:
 
 def parse_sitemap(content: bytes) -> tuple[str, list[str], list[str]]:
     """Return ``(type, locations, lastmods)``; type is ``urlset`` or ``sitemapindex``."""
+    kind, locations, lastmods, _ = parse_sitemap_details(content)
+    return kind, locations, lastmods
+
+
+def parse_sitemap_details(content: bytes) -> tuple[str, list[str], list[str], bool]:
+    """Like :func:`parse_sitemap`, plus whether it is a news sitemap (recent articles only)."""
     root = ElementTree.fromstring(content)
     kind = _local(root.tag)
     locations: list[str] = []
     lastmods: list[str] = []
+    news = False
     for child in root:
         for element in child:
             name = _local(element.tag)
@@ -36,7 +43,16 @@ def parse_sitemap(content: bytes) -> tuple[str, list[str], list[str]]:
                 locations.append(element.text.strip())
             elif name == "lastmod" and element.text:
                 lastmods.append(element.text.strip())
-    return kind, locations, lastmods
+            elif name == "news":
+                news = True
+    return kind, locations, lastmods, news
+
+
+def _int_header(value: str | None) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except ValueError:
+        return None
 
 
 class VolumeParams(Params):
@@ -46,6 +62,18 @@ class VolumeParams(Params):
         default_factory=lambda: ["/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml"]
     )
     tokens_per_byte: float = 0.25
+    platform_statistics: bool = Field(
+        default=True,
+        description=(
+            "Ask the site's platform how much it holds when its sitemaps do not say: the MediaWiki "
+            "API (number of articles) and the WordPress REST API (number of posts and pages), found "
+            "through the landing page's EditURI and api.w.org links."
+        ),
+    )
+    min_sitemap_urls: int = Field(
+        default=100,
+        description="Sitemaps listing fewer URLs (or news sitemaps) are treated as possibly incomplete.",
+    )
 
 
 class VolumeProbe(Probe):
@@ -79,6 +107,7 @@ class VolumeProbe(Probe):
         child_seen = 0
         lastmods: list[str] = []
         is_index = False
+        news_sitemaps = 0
         visited: set[str] = set()
         while queue and len(checked) < self.params.max_sitemaps:
             url = queue.pop(0)
@@ -94,12 +123,15 @@ class VolumeProbe(Probe):
             if content[:2] == b"\x1f\x8b":
                 content = _gunzip(content, self.params.max_sitemap_bytes)
             try:
-                kind, locations, mods = parse_sitemap(content)
+                kind, locations, mods, news = parse_sitemap_details(content)
             except Exception as exc:  # malformed XML, entities rejected by defusedxml …
                 entry["error"] = f"unparseable sitemap: {type(exc).__name__}"
                 continue
             artifacts.append(ref)
             entry.update({"type": kind, "entries": len(locations), "truncated": result.truncated})
+            if news:
+                entry["news"] = True
+                news_sitemaps += 1
             lastmods.extend(mods)
             if kind == "sitemapindex":
                 is_index = True
@@ -118,6 +150,19 @@ class VolumeProbe(Probe):
         text_lengths = [len(s.text.encode("utf-8")) for s in samples if s.text]
         avg_text = round(sum(text_lengths) / len(text_lengths)) if text_lengths else None
         declared_data = declared.data if declared is not None and not declared.is_error else {}
+        truncated = any(entry.get("truncated") for entry in checked)
+        incomplete = bool(estimated_urls) and (
+            news_sitemaps > 0 or estimated_urls < self.params.min_sitemap_urls or truncated
+        )
+        platform: dict[str, Any] | None = None
+        from_platform = False
+        if self.params.platform_statistics and (not estimated_urls or incomplete):
+            platform = await self._platform_statistics(ctx)
+            if platform is not None:
+                artifacts.extend(platform.pop("artifacts", []))
+                total = platform.get("total")
+                if isinstance(total, int) and total > estimated_urls:
+                    estimated_urls, incomplete, from_platform = total, False, True
         estimated_pages = estimated_urls or None
         estimated_text = None
         if estimated_pages and avg_text:
@@ -140,10 +185,56 @@ class VolumeProbe(Probe):
         }
         data["scope"] = "site"
         data["text_bytes"] = estimated_text
-        confidence = 0.8 if (url_count or declared_bytes) else 0.3
+        data["platform"] = platform
+        data["incomplete"] = incomplete
+        data["basis"] = (
+            "declared" if declared_bytes else "platform" if from_platform else "sitemaps" if url_count else None
+        )
+        confidence = 0.8 if (url_count or declared_bytes or data["basis"] == "platform") else 0.3
         return self.draft(
             ctx, data, artifacts=artifacts, derived_from=derived, method="heuristic", confidence=confidence
         )
+
+    async def _platform_statistics(self, ctx: ProbeContext) -> dict[str, Any] | None:
+        """Content counts published by the site's platform (MediaWiki, WordPress).
+
+        Returns ``{platform, url, counts, total}`` where ``total`` is the number of content
+        pages (MediaWiki articles; WordPress posts plus pages), or ``None`` when no platform
+        API is advertised on the landing page.
+        """
+        document = await ctx.document()
+        if document is None:
+            return None
+        for link in document.links_with_rel("EditURI"):
+            api = document.absolute(link.get("href"))
+            if not api or "api.php" not in api:
+                continue
+            url = api.split("?", 1)[0] + "?action=query&meta=siteinfo&siprop=statistics&format=json"
+            result, ref = await ctx.fetch(url, purpose="api")
+            found: dict[str, Any] = {"platform": "mediawiki", "url": url, "counts": {}, "total": None}
+            if not result.ok:
+                found["error"] = result.error or f"HTTP {result.status}"
+                return found
+            try:
+                payload = result.json()
+            except ValueError:
+                payload = None
+            stats = payload.get("query", {}).get("statistics", {}) if isinstance(payload, dict) else {}
+            counts = {k: v for k, v in stats.items() if k in ("articles", "pages") and isinstance(v, int)}
+            found.update(counts=counts, total=counts.get("articles"), artifacts=[ref] if ref else [])
+            return found
+        for link in document.links_with_rel("https://api.w.org/"):
+            api = document.absolute(link.get("href"))
+            if not api:
+                continue
+            base = api if api.endswith("/") else api + "/"
+            wp_counts: dict[str, int | None] = {}
+            for kind in ("posts", "pages"):
+                result, _ = await ctx.fetch(f"{base}wp/v2/{kind}?per_page=1&_fields=id", purpose="api", archive=False)
+                wp_counts[kind] = _int_header(result.header("x-wp-total")) if result.ok else None
+            total = sum(v for v in wp_counts.values() if v)
+            return {"platform": "wordpress", "url": base, "counts": wp_counts, "total": total or None}
+        return None
 
     async def _record(self, ctx: ProbeContext) -> EvidenceDraft:
         """A record's volume: its content or declared sizes, never the host's sitemaps."""

@@ -40,9 +40,9 @@ The parameter tables of every probe and criterion are in
 | `html_meta` | `html_meta` | `<title>`, language attributes, `<meta>` (robots, `noai`, `noimageai`, generator, Dublin Core), `rel=license`, JSON-LD types and licence/date fields, feeds, alternate links, `Content-Language` |
 | `declared` | `declared` | Licence, language, size and update claims made by discovery sources (CKAN, Zenodo, Hugging Face, Wikidata …) |
 | `license` | `license` | All licence statements with method, confidence and excerpt; the selected primary licence; conflicts between families |
-| `language` | `language` | Language shares of the landing page and sampled internal pages, declared languages |
+| `language` | `language` | Language shares of the landing page and sampled internal pages (lines that read as running text; lists of names in many languages are ignored), declared languages |
 | `quality` | `quality` | Text metrics of sampled pages (word counts, symbol ratio, duplicate lines, stop-word ratio …) |
-| `volume` | `volume` | Sites: sitemap URL counts (sampling nested sitemaps), declared sizes, average text size, estimated pages / text bytes / tokens. Records: the size of the record's content (text files, dataset sizes, per language) |
+| `volume` | `volume` | Sites: sitemap URL counts (sampling nested sitemaps), MediaWiki / WordPress statistics when sitemaps are missing or incomplete, declared sizes, average text size, estimated pages / text bytes / tokens. Records: the size of the record's content (text files, dataset sizes, per language) |
 | `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows |
 | `access` | `access` | APIs, OAI-PMH, CKAN, bulk downloads, git repositories, feeds, sitemaps; login walls, paywalls, CAPTCHAs/bot challenges, JavaScript-only pages, HTTPS |
 | `privacy` | `privacy` | Counts and density of personal-data matches (validated where possible), masked examples, privacy policy link, user-generated content signals |
@@ -131,11 +131,30 @@ The criterion checks the primary licence, in this order:
    `huggingface.co` 0.75 by default — because the uploader is not necessarily the
    rights holder);
 5. a licence flagged for review in the knowledge base (e.g. official works) → `on_review`;
-6. statements of different licence families on the same source → `on_conflict`;
+6. a statement of another licence family that is about as strong as the primary one
+   (confidence within 0.1) or more restrictive (a "non-commercial" footer beside a
+   CC BY-SA link) → `on_conflict`; weaker mentions of more open licences, such as a
+   copyright policy page that also names CC0 or public-domain texts, are not conflicts;
 7. otherwise → `pass`.
 
 `score: openness` uses the family's openness (public domain 1.0, permissive 1.0,
 copyleft 0.9 …), `binary` gives 1 or 0.
+
+`exceptions` replace the outcome when their condition holds, like those of
+`usage_rights` below; `applies_to` limits them to some outcomes. The Turkish Commons
+profile sends official works behind a site-wide "Tüm hakları saklıdır" notice to legal
+review instead of excluding them, and leaves openly licensed ones alone:
+
+```yaml
+- id: license
+  params:
+    exceptions:
+      - name: fsek_31_official_works
+        when: "host_in(source.host, ['mevzuat.gov.tr', 'resmigazete.gov.tr'])"
+        status: warn
+        applies_to: [fail, unknown]
+        message: "official works (FSEK art. 31): legal review required"
+```
 
 ### usage_rights
 
@@ -149,7 +168,8 @@ uploader) only gives a warning.
 The combined status is `fail` if any purpose fails, else `unknown` if any is undecided,
 else `warn` if any needs review, else `pass`. `exceptions` are conditions that, when
 they hold, override the outcome with their status and message (the first matching one
-wins), for example a review flag for official works:
+wins; `applies_to` limits one to some outcomes), for example a review flag for official
+works:
 
 ```yaml
 - id: usage_rights
@@ -226,7 +246,11 @@ the text of its page on a platform says nothing about the quality of the content
 
 Estimates how much content a source offers. A site: declared sizes, sitemap URL counts
 (nested sitemaps are sampled and extrapolated) multiplied by the average text size of
-sampled pages. A record: the size of its own content — text files of an archived item,
+sampled pages. When a site has no sitemap, or only a news sitemap or one listing fewer
+than `min_sitemap_urls` pages, the probe asks the site's platform
+(`platform_statistics`): the MediaWiki API's article count, or the WordPress REST API's
+post and page counts. A site whose sitemaps may be incomplete is never called too small:
+the criterion reports `on_unknown` ("at least …") instead of `fail`. A record: the size of its own content — text files of an archived item,
 the data size of a dataset (from the platform), or declared sizes; never the hosting
 platform's sitemaps. With `languages`, only the part of a record in those languages
 counts when its size is known per language. `metric` selects `text_bytes`, `pages` or

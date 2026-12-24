@@ -60,8 +60,10 @@ access, freshness), plus:
   fail the privacy criterion on the first validated match;
 * **official works** (FSEK art. 31): laws, regulations, circulars and court decisions
   may be freely reproducible as official works, but the boundary needs legal judgement.
-  The `official_works` rule and a `usage_rights` exception flag such sources with
-  `warn` and `review: true` instead of deciding;
+  The `official_works` rule and exceptions in `license` and `usage_rights` flag such
+  sources with `warn` and `review: true` instead of deciding: a site-wide *Tüm hakları
+  saklıdır* footer on mevzuat.gov.tr or resmigazete.gov.tr sends the source to legal
+  review rather than excluding it;
 * **domain**: a mild preference for public, academic and civil-society domains.
 
 **Classification** adds a `sector` label (`kamu`, `akademik`, `sivil_toplum`) and a
@@ -124,7 +126,9 @@ Türkçe oranı en az %60 olmalıdır; robots.txt ve tüm makine-okunur yapay ze
 sinyallerine (AI opt-out) uyulur; açık lisans ve yapay zekâ eğitimine izin şarttır.
 Türkçe lisans ifadeleri (Türkçe karakterler olmadan yazılmış olanlar dâhil), İBB Açık Veri
 Lisansı, KVKK açısından T.C. kimlik numarası, Türk cep telefonu ve TR IBAN tespiti ile FSEK
-m.31 kapsamındaki resmî eserler için hukuki inceleme işareti eklenmiştir. Veri setleri ve
+m.31 kapsamındaki resmî eserler için hukuki inceleme işareti eklenmiştir (mevzuat ve Resmî
+Gazete sitelerindeki "Tüm hakları saklıdır" ibaresi bu kaynakları elemez, incelemeye
+gönderir). Veri setleri ve
 arşiv kayıtları platformun sayfasıyla değil kendi içerikleriyle değerlendirilir: bir kitap
 metniyle, çok dilli bir veri seti Türkçe bölümünün boyutuyla. Internet Archive'a
 yükleyenlerin beyan ettiği lisanslar doğrulanması gereken uyarı olarak işaretlenir. Keşif için yalnızca ücretsiz ve anahtarsız kaynaklar

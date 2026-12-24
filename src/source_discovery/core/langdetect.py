@@ -162,6 +162,33 @@ def _builtin(text: str, stopwords: Mapping[str, frozenset[str]], candidates: set
     return Detection(best, confidence, scores, "builtin")
 
 
+_SEPARATOR_TOKENS = frozenset({"•", "·", "|", "∙", "◦", "▪", "►", "»", "«", "/", "–", "—", "-", ","})
+
+
+def prose_text(text: str, *, min_words: int = 4, min_chars: int = 100) -> str:
+    """The lines of *text* that read as running text, not as lists of names or links.
+
+    Portal pages (a wiki's main page, a dictionary's list of languages) consist largely of
+    names in many languages and scripts, which a language identifier reads as some third
+    language. Falls back to the whole text when too little running text remains.
+    """
+    kept: list[str] = []
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) < min_words:
+            if len(line) >= 30 and len(words) <= 2:
+                kept.append(line)  # scripts written without spaces
+            continue
+        separators = sum(1 for word in words if word in _SEPARATOR_TOKENS)
+        if separators >= 2 and separators * 6 >= len(words):
+            continue  # "Deutsch (Almanca) • 中文 (Çince) • …"
+        if sum(len(word) for word in words) / len(words) < 3:
+            continue  # "Аа Бб Вв Гг …"
+        kept.append(line)
+    prose = "\n".join(kept)
+    return prose if len(prose) >= min_chars else text
+
+
 _IDENTIFIERS: dict[frozenset[str] | None, Any] = {}
 
 

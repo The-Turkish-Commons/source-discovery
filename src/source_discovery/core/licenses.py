@@ -409,6 +409,8 @@ class LicenseKB:
 
         if self._cc_long is not None:
             for match in self._cc_long.finditer(text):
+                if match.group(0).rstrip()[-1:] in "-–" and text[match.end() : match.end() + 1].isalpha():
+                    continue  # "Atıf-Benzer…": an element we do not know follows; do not guess
                 definition = self._cc_from_long(match.group("els"), match.group("version"))
                 add(definition, match, "cc-name")
         for match in _CC_SHORT.finditer(text):
