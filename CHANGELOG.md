@@ -43,6 +43,9 @@ All notable changes to this project are documented here. The format follows
   Internet Archive answers 401/403, the platform's API is asked for the record and
   `availability` passes if it is there.
 * Licences: Zenodo's `mit-license` identifier, AGPL-3.0 and EUPL-1.2.
+* One run per workspace: a run holds an advisory lock (`run.lock`); a second run on the
+  same workspace — by hand while the timer's run is going — stops with a clear error
+  instead of verifying the same sources twice.
 * Turkish Commons profile: DOAJ discovery asks only for journals under licences that
   `usage_rights` accepts (`bibjson.license.type.exact`); 431 of the 488 journals that
   publish in Turkish use NC or ND licences.

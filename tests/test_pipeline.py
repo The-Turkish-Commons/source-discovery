@@ -265,3 +265,16 @@ def test_unknown_stage(make_pipeline: Callable[..., Pipeline], stage: str) -> No
 
     with pytest.raises(ConfigError):
         run(make_pipeline("default"), stages=[stage])
+
+
+def test_one_run_per_workspace(make_pipeline: Callable[..., Pipeline]) -> None:
+    from source_discovery.core.errors import WorkspaceBusy
+    from source_discovery.storage.lock import workspace_lock
+
+    pipeline = make_pipeline(
+        str(EXAMPLE_PROFILE), [f"discovery.discoverers.{n}.enabled=false" for n in EXTERNAL_DISCOVERERS]
+    )
+    with workspace_lock(pipeline.workspace), pytest.raises(WorkspaceBusy, match="another run"):
+        asyncio.run(pipeline.run(stages=["classify"]))
+    asyncio.run(pipeline.run(stages=["classify"]))  # released when the holder is done
+    asyncio.run(pipeline.run(stages=["classify"]))  # and by every run

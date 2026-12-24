@@ -116,7 +116,11 @@ The units:
 
 Change the schedule with `sudo systemctl edit source-discovery.timer`, e.g.
 `OnCalendar=*-*-* 00/6:00:00` for every six hours. A run that is still going when the
-timer fires again is not started twice (oneshot units do not overlap).
+timer fires again is not started twice (oneshot units do not overlap), and a run
+started by hand, by cron or in a container on the same workspace while another is
+going stops at once with "another run (process N) is using the workspace" (exit 1):
+every run holds an advisory lock on `run.lock` in the workspace, released when its
+process ends, however it ends.
 
 ## Docker
 

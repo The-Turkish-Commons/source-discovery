@@ -32,6 +32,7 @@ from source_discovery.http.fetcher import Fetcher, Resolver
 from source_discovery.prioritization.engine import PrioritizationEngine
 from source_discovery.reporting.engine import ReportingEngine
 from source_discovery.storage.catalog import Catalog
+from source_discovery.storage.lock import workspace_lock
 from source_discovery.verification.engine import VerificationEngine
 
 __all__ = ["DEFAULT_STAGES", "STAGES", "Pipeline", "RunResult", "new_run_id", "resolve_workspace"]
@@ -254,7 +255,26 @@ class Pipeline:
         unknown = [s for s in stages if s not in STAGES]
         if unknown:
             raise ConfigError(f"unknown stage(s): {', '.join(unknown)}")
-        ordered = [s for s in STAGES if s in stages]
+        with workspace_lock(self.workspace):
+            return await self._run(
+                [s for s in STAGES if s in stages],
+                limit=limit,
+                source_refs=source_refs,
+                reverify=reverify,
+                discoverers=discoverers,
+                top=top,
+            )
+
+    async def _run(
+        self,
+        ordered: list[str],
+        *,
+        limit: int | None,
+        source_refs: Sequence[str] | None,
+        reverify: bool,
+        discoverers: Sequence[str] | None,
+        top: int | None,
+    ) -> RunResult:
         run = RunInfo(
             id=new_run_id(),
             started_at=utcnow(),
