@@ -1,0 +1,225 @@
+# The Turkish Commons — example profile for Source Discovery.
+#
+# Goal: find Turkish-language sources whose content may be used to build an open,
+# legally clean Turkish corpus (e.g. for AI training), with verifiable evidence
+# for every decision. It extends the built-in `ai-training` profile and only
+# changes what is specific to Turkish sources:
+#
+#   * language: Turkish (tr) must dominate the sampled text;
+#   * discovery: Turkish public, academic and open-data back-ends;
+#   * knowledge: Turkish licence names, İBB open data licence, ToS phrases;
+#   * privacy: KVKK-relevant identifiers (T.C. kimlik no, Turkish phones, IBAN);
+#   * law: official works under FSEK art. 31 are flagged for legal review.
+#
+# Run:   source-discovery -p examples/profiles/turkish-commons/profile.yaml run
+# Contact information for the crawler's User-Agent comes from $SD_CONTACT.
+#
+# Nothing in this file is legal advice. Licence and terms findings are
+# heuristics; anything marked "review" must be checked by a person.
+
+extends: ai-training
+
+profile:
+  name: turkish-commons
+  description: Turkish-language sources for The Turkish Commons open corpus.
+  version: "1"
+  maintainer: The Turkish Commons
+  tags: [tr, turkish, corpus, ai-training, open-data]
+
+vars:
+  languages: [tr]
+  country_qid: Q43   # Wikidata: Turkey
+
+http:
+  robots_agent: SourceDiscoveryBot
+  contact: ${SD_CONTACT:-}
+  per_host_delay: 2.0
+  headers:
+    Accept-Language: "tr,en;q=0.5"
+
+data:
+  licenses:
+    - licenses.yaml
+  stopwords:
+    tr: ["acaba", "ancak", "artık", "aslında", "bazı", "belki", "bile", "böyle", "çünkü", "daha",
+         "diye", "fakat", "gibi", "göre", "hem", "hep", "hiç", "ile", "ise", "kadar", "nasıl",
+         "neden", "sonra", "şöyle", "şimdi", "üzere", "yani", "yine"]
+
+discovery:
+  max_candidates: 1000
+  exclude_hosts:
+    - facebook.com
+    - twitter.com
+    - x.com
+    - instagram.com
+    - youtube.com
+    - tiktok.com
+  discoverers:
+    - id: seeds
+      params:
+        files: [seeds.txt]
+    - id: hf_turkish
+      plugin: huggingface
+      params:
+        repo_type: datasets
+        filters: ["language:tr"]
+        max_results: 300
+    - id: zenodo_turkish
+      plugin: zenodo
+      params:
+        query: "language:tur"
+        resource_type: dataset
+        max_results: 200
+    - id: doaj_turkish
+      plugin: doaj
+      unit: site
+      params:
+        query: "bibjson.language:TR OR bibjson.publisher.country:TR"
+        max_results: 500
+    - id: archive_turkish
+      plugin: internet_archive
+      params:
+        query: "language:(tur OR Turkish OR Türkçe) AND mediatype:(texts OR collection)"
+        max_results: 200
+    - id: wikidata_public_bodies
+      plugin: wikidata
+      unit: site
+      params:
+        instance_of: [Q327333, Q3918, Q7075, Q33506]   # government agency, university, library, museum
+        country: Q43
+        label_languages: "tr,en"
+        limit: 2000
+    - id: commoncrawl_tr
+      plugin: commoncrawl
+      params:
+        patterns: ["*.gov.tr", "*.edu.tr", "*.bel.tr", "*.org.tr", "*.k12.tr", "*.av.tr"]
+        language: tr
+        records_per_pattern: 5000
+        min_pages_per_host: 5
+    - id: ibb_open_data
+      plugin: ckan
+      params:
+        base_url: https://data.ibb.gov.tr
+        rows: 100
+        max_results: 500
+    - id: dergipark_oai
+      plugin: oai_pmh
+      enabled: false   # verify the endpoint of the journals you need before enabling
+      params:
+        endpoints: ["https://dergipark.org.tr/api/public/oai/"]
+        mode: repository
+    - id: outlinks
+      plugin: outlinks
+      params:
+        min_score: 70
+        include: ["*.tr"]
+
+verification:
+  sample_pages: 4
+  probes:
+    - id: privacy
+      params:
+        extra_detectors:
+          - name: tckn
+            pattern: '(?<!\d)[1-9]\d{10}(?!\d)'
+            validator: tckn
+          - name: tr_phone
+            pattern: '(?<![\d+])(?:\+90|0)\s?\(?5\d{2}\)?[\s.\-]?\d{3}[\s.\-]?\d{2}[\s.\-]?\d{2}(?!\d)'
+          - name: tr_iban
+            pattern: '\bTR\d{2}(?:\s?\d{4}){5}\s?\d{2}\b'
+            validator: iban
+    - id: terms
+      params:
+        link_pattern: >-
+          kullan[ıi]m\s+(?:ko[şs]ullar[ıi]|[şs]artlar[ıi]|s[öo]zle[şs]mesi)|yasal\s+uyar[ıi]|telif|
+          site\s+politikas[ıi]|gizlilik|kvkk|terms|conditions|legal|copyright|disclaimer
+  criteria:
+    - id: language
+      enabled: true
+      description: Turkish makes up most of the sampled text.
+      params:
+        languages: [tr]
+        min_share: 0.6
+        warn_share: 0.3
+    - id: privacy
+      params:
+        zero_tolerance: [payment_card, iban, tr_iban, tckn]
+    - id: usage_rights
+      params:
+        exceptions:
+          - name: fsek_31_official_works
+            when: >-
+              source.tld == 'tr' and (host_in(source.host, ['mevzuat.gov.tr', 'resmigazete.gov.tr',
+              'yargitay.gov.tr', 'danistay.gov.tr', 'anayasa.gov.tr', 'kararlaryeni.yargitay.gov.tr'])
+              or matches(source.path, '/(mevzuat|kanun|yonetmelik|genelge|teblig|karar)'))
+            status: warn
+            review: true
+            message: >-
+              Possibly an official work (laws, regulations, circulars, court decisions) whose
+              reproduction is free under FSEK art. 31; legal review required.
+    - id: official_works
+      plugin: rule
+      description: Flags official works (FSEK art. 31) for legal review.
+      params:
+        warn_when: >-
+          host_in(source.host, ['mevzuat.gov.tr', 'resmigazete.gov.tr', 'yargitay.gov.tr',
+          'danistay.gov.tr', 'anayasa.gov.tr'])
+        # no other condition: everything else passes
+        review: true
+        messages:
+          warn: "Official work (FSEK art. 31): reproduction may be free; legal review required."
+          pass: "Not an official-works host."
+    - id: domain
+      plugin: domain
+      description: Prefers Turkish public, academic and civil-society domains.
+      params:
+        scores:
+          "*.gov.tr": 0.9
+          "*.edu.tr": 0.9
+          "*.bel.tr": 0.8
+          "*.org.tr": 0.7
+          "*.k12.tr": 0.6
+          "*.tr": 0.6
+          "wikipedia.org": 0.9
+          "wikisource.org": 0.9
+        default_score: 0.5
+
+classification:
+  classifiers:
+    - id: turkish_tags
+      plugin: rules
+      params:
+        rules:
+          - label: sector
+            when: "host_in(source.host, ['gov.tr', 'bel.tr'])"
+            value: kamu
+          - label: sector
+            when: "host_in(source.host, ['edu.tr', 'k12.tr'])"
+            value: akademik
+          - label: sector
+            when: "host_in(source.host, ['org.tr'])"
+            value: sivil_toplum
+          - label: needs_legal_review
+            when: "criteria.official_works.status == 'warn' or criteria.usage_rights.status == 'warn'"
+            value: true
+            reason: FSEK art. 31 or licence/terms requiring review
+
+prioritization:
+  prioritizer:
+    params:
+      weights:
+        language: 4
+        domain: 1
+        official_works: 0
+      gates: [availability, robots, ai_optout, license, usage_rights, language]
+      adjustments:
+        - when: "labels.sector == 'kamu' and criteria.license.status == 'pass'"
+          multiply: 1.1
+          reason: openly licensed public-sector source
+
+reporting:
+  title: The Turkish Commons — source discovery report
+  reporters:
+    - id: html
+      params:
+        lang: tr

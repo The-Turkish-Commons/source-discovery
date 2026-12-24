@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+
+from source_discovery.core.errors import ConfigError, PluginError
+from source_discovery.core.models import Status
+from source_discovery.core.plugin import PluginKind
+from tests.helpers import criterion_ctx, evaluate, license_entry, plugin, result, source
+
+PAGE_OK = {
+    "status": 200,
+    "ok": True,
+    "is_html": True,
+    "elapsed_ms": 120,
+    "redirected_offsite": False,
+    "blocked_by_robots": False,
+}
+
+
+class TestAvailability:
+    def test_ok(self) -> None:
+        assert evaluate("availability", page=PAGE_OK).status == Status.PASS
+
+    def test_http_error(self) -> None:
+        outcome = evaluate("availability", page={**PAGE_OK, "status": 404, "ok": False})
+        assert outcome.status == Status.FAIL
+
+    def test_blocked_by_robots(self) -> None:
+        outcome = evaluate(
+            "availability",
+            page={**PAGE_OK, "status": None, "ok": False, "blocked_by_robots": True, "error": "blocked by robots.txt"},
+        )
+        assert outcome.status in (Status.FAIL, Status.UNKNOWN, Status.WARN)
+
+    def test_missing_evidence_is_unknown(self) -> None:
+        assert evaluate("availability").status == Status.UNKNOWN
+
+
+class TestLicense:
+    def test_open_licence_passes(self) -> None:
+        data = {"primary": license_entry("CC-BY-4.0"), "candidates": [license_entry("CC-BY-4.0")], "found": True}
+        outcome = evaluate("license", license=data)
+        assert outcome.status == Status.PASS
+        assert outcome.score == 1.0
+        assert outcome.details["family"] == "permissive"
+
+    def test_all_rights_reserved_fails(self) -> None:
+        entry = license_entry("LicenseRef-All-Rights-Reserved", method="footer", confidence=0.7)
+        outcome = evaluate("license", license={"primary": entry, "candidates": [entry], "found": True})
+        assert outcome.status == Status.FAIL
+
+    def test_unknown(self) -> None:
+        outcome = evaluate("license", license={"primary": None, "candidates": [], "found": False})
+        assert outcome.status == Status.UNKNOWN
+        outcome = evaluate("license", {"on_unknown": "fail"}, license={"primary": None, "candidates": []})
+        assert outcome.status == Status.FAIL
+
+    def test_required_attributes(self) -> None:
+        entry = license_entry("CC-BY-NC-4.0")
+        data = {"primary": entry, "candidates": [entry]}
+        outcome = evaluate(
+            "license",
+            {"allowed_families": ["permissive", "non_commercial"], "require_attributes": {"commercial_use": True}},
+            license=data,
+        )
+        assert outcome.status == Status.FAIL
+        assert "commercial_use" in outcome.message
+
+    def test_low_confidence_warns(self) -> None:
+        entry = license_entry("CC-BY-4.0", method="main_text", confidence=0.4)
+        outcome = evaluate("license", license={"primary": entry, "candidates": [entry]})
+        assert outcome.status == Status.WARN
+
+    def test_declared_licence_can_be_ignored(self) -> None:
+        entry = license_entry("CC-BY-4.0", method="declared", confidence=0.85)
+        outcome = evaluate("license", {"use_declared": False}, license={"primary": entry, "candidates": [entry]})
+        assert outcome.status == Status.UNKNOWN
+
+
+class TestLanguage:
+    def test_share_thresholds(self) -> None:
+        params = {"languages": ["tr"], "min_share": 0.6, "warn_share": 0.2}
+
+        def data(share: float) -> dict[str, object]:
+            return {
+                "detected": [{"lang": "tr", "share": share}, {"lang": "en", "share": 1 - share}],
+                "primary": "tr" if share >= 0.5 else "en",
+                "chars": 5000,
+                "pages_detected": 3,
+            }
+
+        assert evaluate("language", params, language=data(0.9)).status == Status.PASS
+        assert evaluate("language", params, language=data(0.3)).status == Status.WARN
+        assert evaluate("language", params, language=data(0.1)).status == Status.FAIL
+
+    def test_insufficient_text(self) -> None:
+        outcome = evaluate(
+            "language",
+            {"languages": ["tr"]},
+            language={"detected": [], "primary": None, "chars": 10, "pages_detected": 0},
+        )
+        assert outcome.status == Status.UNKNOWN
+
+    def test_declared_language_for_datasets(self) -> None:
+        ctx = criterion_ctx(
+            source("https://example.org/dataset/x", kind="dataset"),
+            language={
+                "detected": [],
+                "primary": None,
+                "chars": 0,
+                "pages_detected": 0,
+                "declared": ["tr"],
+                "declared_claims": ["tr"],
+            },
+        )
+        outcome = evaluate("language", {"languages": ["tr"]}, ctx=ctx)
+        assert outcome.status == Status.PASS
+
+
+class TestDomain:
+    @pytest.mark.parametrize(
+        ("uri", "params", "expected"),
+        [
+            ("https://www.mevzuat.gov.tr/", {"allow": ["*.gov.tr"]}, Status.PASS),
+            ("https://example.com/", {"allow": ["*.gov.tr"]}, Status.FAIL),
+            ("https://spam.example/", {"deny": ["re:^spam\\."]}, Status.FAIL),
+            ("https://example.edu.tr/", {"allow_tlds": ["tr"]}, Status.PASS),
+            ("https://example.ru/", {"deny_tlds": ["ru"]}, Status.FAIL),
+            ("https://example.org/", {}, Status.PASS),
+        ],
+    )
+    def test_patterns(self, uri: str, params: dict[str, object], expected: Status) -> None:
+        assert evaluate("domain", params, ctx=criterion_ctx(source(uri))).status == expected
+
+    def test_scores(self) -> None:
+        ctx = criterion_ctx(source("https://data.example.gov.tr/"))
+        assert evaluate("domain", {"scores": {"*.gov.tr": 0.9}}, ctx=ctx).score == 0.9
+
+
+class TestRule:
+    def test_fail_warn_pass(self) -> None:
+        params = {
+            "fail_when": "source.tld == 'xyz'",
+            "warn_when": "host_in(source.host, ['gov.tr'])",
+            "pass_when": "True",
+            "messages": {"warn": "official site"},
+        }
+        assert evaluate("rule", params, ctx=criterion_ctx(source("https://a.xyz/"))).status == Status.FAIL
+        warned = evaluate("rule", params, ctx=criterion_ctx(source("https://mevzuat.gov.tr/")))
+        assert warned.status == Status.WARN
+        assert warned.message == "official site"
+        assert evaluate("rule", params, ctx=criterion_ctx(source("https://a.org/"))).status == Status.PASS
+
+    def test_review_flag_only_on_non_passing_results(self) -> None:
+        params = {"warn_when": "source.tld == 'tr'", "review": True}
+        flagged = evaluate("rule", params, ctx=criterion_ctx(source("https://mevzuat.gov.tr/")))
+        assert flagged.status == Status.WARN
+        assert flagged.details["review"] is True
+        passed = evaluate("rule", params, ctx=criterion_ctx(source("https://example.org/")))
+        assert passed.status == Status.PASS
+        assert "review" not in passed.details
+
+    def test_automatic_default(self) -> None:
+        ctx = criterion_ctx(source("https://a.org/"))
+        assert evaluate("rule", {"fail_when": "source.tld == 'xyz'"}, ctx=ctx).status == Status.PASS
+        assert evaluate("rule", {"pass_when": "source.tld == 'xyz'"}, ctx=ctx).status == Status.FAIL
+        both = {"pass_when": "source.tld == 'xyz'", "fail_when": "source.tld == 'abc'"}
+        assert evaluate("rule", both, ctx=ctx).status == Status.UNKNOWN
+        assert evaluate("rule", {**both, "default": "warn"}, ctx=ctx).status == Status.WARN
+
+    def test_unknown_evidence(self) -> None:
+        params = {"fail_when": "evidence.license.found == False", "requires": ["license"]}
+        outcome = evaluate("rule", params, ctx=criterion_ctx())
+        assert outcome.status == Status.UNKNOWN
+
+    def test_score_expression(self) -> None:
+        params = {"pass_when": "True", "score": "0.25 + 0.5"}
+        assert evaluate("rule", params).score == 0.75
+
+    def test_invalid_expression_is_a_config_error(self) -> None:
+        with pytest.raises((ConfigError, PluginError)):
+            plugin(PluginKind.CRITERION, "rule", {"fail_when": "__import__('os')"})
+
+    def test_labels_are_not_available_during_verification(self) -> None:
+        with pytest.raises((ConfigError, PluginError), match="labels"):
+            plugin(PluginKind.CRITERION, "rule", {"fail_when": "labels.sector == 'kamu'"})
+
+    def test_readme_example(self) -> None:
+        params = {
+            "fail_when": "matches(source.path, '/(forum|topic|konu)/') or "
+            "contains(default(evidence.html_meta.jsonld_types, []), 'DiscussionForumPosting')"
+        }
+        forum = criterion_ctx(source("https://example.org/forum/1"), html_meta={"jsonld_types": []})
+        assert evaluate("rule", params, ctx=forum).status == Status.FAIL
+        qa = criterion_ctx(html_meta={"jsonld_types": ["DiscussionForumPosting"]})
+        assert evaluate("rule", params, ctx=qa).status == Status.FAIL
+        article = criterion_ctx(html_meta={"jsonld_types": ["Article"]})
+        assert evaluate("rule", params, ctx=article).status == Status.PASS
+        not_html = criterion_ctx(html_meta={"html": False})
+        assert evaluate("rule", params, ctx=not_html).status == Status.PASS
+        assert "html_meta" in plugin(PluginKind.CRITERION, "rule", params).required_evidence()  # type: ignore[attr-defined]
+
+    def test_requires_a_condition(self) -> None:
+        with pytest.raises((ConfigError, PluginError)):
+            plugin(PluginKind.CRITERION, "rule", {})
+
+
+class TestUsageRights:
+    def test_open_licence_allows_ai_training(self) -> None:
+        outcome = evaluate("usage_rights", license={"primary": license_entry("CC-BY-SA-4.0")})
+        assert outcome.status == Status.PASS
+        assert "share_alike" in outcome.message
+
+    def test_noncommercial_licence(self) -> None:
+        outcome = evaluate(
+            "usage_rights", {"purposes": ["commercial"]}, license={"primary": license_entry("CC-BY-NC-4.0")}
+        )
+        assert outcome.status == Status.FAIL
+
+    def test_optout_forbids_training(self) -> None:
+        ctx = criterion_ctx(
+            results={"ai_optout": result("ai_optout", "fail")}, license={"primary": license_entry("CC-BY-4.0")}
+        )
+        assert evaluate("usage_rights", ctx=ctx).status == Status.FAIL
+
+    def test_terms_restriction(self) -> None:
+        ctx = criterion_ctx(license={"primary": license_entry("CC-BY-4.0")}, terms={"prohibits_ai": True})
+        assert evaluate("usage_rights", ctx=ctx).status == Status.WARN
+        assert evaluate("usage_rights", {"on_terms_restriction": "fail"}, ctx=ctx).status == Status.FAIL
+
+    def test_exceptions(self) -> None:
+        params = {
+            "exceptions": [
+                {
+                    "name": "official",
+                    "when": "source.host == 'www.resmigazete.gov.tr'",
+                    "status": "warn",
+                    "message": "official work",
+                }
+            ]
+        }
+        ctx = criterion_ctx(source("https://www.resmigazete.gov.tr/"), license={"primary": None})
+        outcome = evaluate("usage_rights", params, ctx=ctx)
+        assert outcome.status == Status.WARN
+        assert outcome.details["exception"] == "official"
+
+
+class TestVolume:
+    def test_thresholds(self) -> None:
+        assert evaluate("volume", volume={"estimated_text_bytes": 10_000}).status == Status.FAIL
+        good = evaluate("volume", volume={"estimated_text_bytes": 5_000_000})
+        assert good.status == Status.PASS
+        assert 0 < good.score < 1
+        assert evaluate("volume", volume={"estimated_text_bytes": 2_000_000_000}).score == 1.0
+
+    def test_unknown(self) -> None:
+        assert evaluate("volume", volume={}).status == Status.UNKNOWN
+
+
+class TestFreshness:
+    def test_recent_and_stale(self) -> None:
+        now = dt.datetime.now(dt.timezone.utc)
+        recent = {"headers": {"last-modified": (now - dt.timedelta(days=10)).strftime("%a, %d %b %Y %H:%M:%S GMT")}}
+        assert evaluate("freshness", page=recent).status == Status.PASS
+        stale = evaluate("freshness", volume={"latest_lastmod": "2015-01-01"})
+        assert stale.status == Status.WARN
+        assert stale.score < 0.1
+
+    def test_unknown(self) -> None:
+        assert evaluate("freshness", page={"headers": {}}).status == Status.UNKNOWN
+
+
+class TestPrivacy:
+    def test_clean_and_dense(self) -> None:
+        def data(count: int, detector: str = "email") -> dict[str, object]:
+            return {
+                "chars": 100_000,
+                "detectors": {detector: {"count": count}},
+                "privacy_policy": True,
+                "ugc_signals": [],
+            }
+
+        assert evaluate("privacy", privacy=data(0)).status == Status.PASS
+        assert evaluate("privacy", privacy=data(20)).status == Status.WARN
+        assert evaluate("privacy", privacy=data(80)).status == Status.FAIL
+        assert evaluate("privacy", privacy=data(1, "payment_card")).status == Status.FAIL
+
+
+class TestAiOptOut:
+    def test_no_signals_pass(self) -> None:
+        robots = {
+            "mode": "parsed",
+            "ai_agents": {"blocked": [], "explicitly_blocked": [], "by_category": {}},
+            "policy_tokens": {},
+            "content_usage": {"effective": {}},
+            "content_signals": {"effective": {}},
+            "wildcard_disallows_all": False,
+        }
+        ctx = criterion_ctx(
+            robots=robots,
+            page={"headers": {}},
+            tdmrep={"reservation": None},
+            html_meta={"noai": False, "noimageai": False},
+            ai_txt={"found": False},
+            rsl={"found": False},
+        )
+        outcome = evaluate("ai_optout", ctx=ctx)
+        assert outcome.status == Status.PASS
+        assert outcome.score == 0.8
+
+    def test_header_refusal(self) -> None:
+        ctx = criterion_ctx(page={"headers": {"content-usage": "train-ai=n"}})
+        outcome = evaluate(
+            "ai_optout",
+            {
+                "signals": {
+                    "http_header": True,
+                    "robots_agents": False,
+                    "wildcard_disallow": False,
+                    "policy_token": False,
+                    "content_usage": False,
+                    "content_signal": False,
+                    "tdmrep": False,
+                    "noai_meta": False,
+                    "ai_txt": False,
+                    "rsl": False,
+                }
+            },
+            ctx=ctx,
+        )
+        assert outcome.status == Status.FAIL
+
+    def test_tdm_reservation_and_warn_mode(self) -> None:
+        signals = {
+            name: name == "tdmrep"
+            for name in (
+                "robots_agents",
+                "wildcard_disallow",
+                "policy_token",
+                "content_usage",
+                "content_signal",
+                "http_header",
+                "tdmrep",
+                "noai_meta",
+                "ai_txt",
+                "rsl",
+                "terms",
+            )
+        }
+        ctx = criterion_ctx(tdmrep={"reservation": 1, "sources": ["well_known"]})
+        assert evaluate("ai_optout", {"signals": signals}, ctx=ctx).status == Status.FAIL
+        assert evaluate("ai_optout", {"signals": signals, "on_optout": "warn"}, ctx=ctx).status == Status.WARN

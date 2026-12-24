@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1
+# Multi-architecture image (linux/amd64, linux/arm64) for running Source Discovery.
+#
+#   docker build -t source-discovery .
+#   docker run --rm -v "$PWD/sd-data:/data" -e SD_CONTACT=https://example.org/contact \
+#       source-discovery --profile ai-training evaluate https://example.org/
+
+ARG PYTHON_VERSION=3.12
+
+FROM python:${PYTHON_VERSION}-slim AS build
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /src
+COPY pyproject.toml README.md LICENSE NOTICE ./
+COPY src ./src
+# Optional dependencies to include: all (default), lang, extract, or none.
+ARG EXTRAS=all
+RUN if [ "$EXTRAS" = none ] || [ -z "$EXTRAS" ]; then spec=.; else spec=".[$EXTRAS]"; fi \
+    && pip wheel --wheel-dir /wheels "$spec"
+
+FROM python:${PYTHON_VERSION}-slim
+ARG EXTRAS=all
+LABEL org.opencontainers.image.title="Source Discovery" \
+      org.opencontainers.image.description="Discover, verify, evaluate and prioritise sources on the web, with verifiable evidence." \
+      org.opencontainers.image.source="https://github.com/The-Turkish-Commons/source-discovery" \
+      org.opencontainers.image.licenses="Apache-2.0"
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+    SD_WORKSPACE=/data/workspace SD_PROFILE_PATH=/data/profiles
+RUN --mount=type=bind,from=build,source=/wheels,target=/wheels \
+    if [ "$EXTRAS" = none ] || [ -z "$EXTRAS" ]; then spec=source-discovery; else spec="source-discovery[$EXTRAS]"; fi \
+    && pip install --no-index --find-links /wheels "$spec" \
+    && useradd --uid 10001 --create-home --home-dir /home/sdisc --shell /usr/sbin/nologin sdisc \
+    && mkdir -p /data && chown sdisc:sdisc /data
+USER 10001:10001
+WORKDIR /data
+VOLUME ["/data"]
+ENTRYPOINT ["source-discovery"]
+CMD ["--help"]

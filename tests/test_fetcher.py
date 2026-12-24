@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable
+from typing import Any
+
+import httpx
+import pytest
+
+from source_discovery.config.schema import HttpConfig
+from source_discovery.http.fetcher import Fetcher
+from source_discovery.http.ratelimit import HostRateLimiter
+from tests.mockweb import MockWeb, public_resolver, text
+
+
+def make(web: MockWeb, sleeps: list[float] | None = None, resolver: Any = public_resolver, **config: Any) -> Fetcher:
+    async def sleep(seconds: float) -> None:
+        if sleeps is not None:
+            sleeps.append(seconds)
+
+    settings = {"per_host_delay": 0, "retries": 2, "backoff": 1.0, **config}
+    return Fetcher(HttpConfig(**settings), transport=web.transport(), resolver=resolver, sleep=sleep)
+
+
+def run(coro: Awaitable[Any]) -> Any:
+    return asyncio.run(coro)  # type: ignore[arg-type]
+
+
+async def fetch(fetcher: Fetcher, url: str, **kwargs: Any):  # type: ignore[no-untyped-def]
+    async with fetcher:
+        return await fetcher.fetch(url, **kwargs)
+
+
+def robots_ok(web: MockWeb, host: str) -> None:
+    web.add(host, "/robots.txt", text("User-agent: *\nAllow: /\n", "text/plain"))
+
+
+def test_retry_after_is_honoured() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    calls = {"n": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"retry-after": "7"})
+        return httpx.Response(200, text="ok")
+
+    web.add("a.example", "/", flaky)
+    sleeps: list[float] = []
+    result = run(fetch(make(web, sleeps), "https://a.example/"))
+    assert result.ok
+    assert calls["n"] == 2
+    assert any(abs(s - 7) < 0.5 for s in sleeps)
+
+
+def test_retries_give_up() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/", lambda r: httpx.Response(503))
+    result = run(fetch(make(web, []), "https://a.example/"))
+    assert result.status == 503
+    assert not result.ok
+    assert web.paths_requested("a.example").count("/") == 3  # first try + 2 retries
+
+
+def test_client_errors_are_not_retried() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/", lambda r: httpx.Response(404))
+    run(fetch(make(web, []), "https://a.example/"))
+    assert web.paths_requested("a.example").count("/") == 1
+
+
+def test_redirects_are_followed_and_checked() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    robots_ok(web, "b.example")
+    web.add("a.example", "/old", lambda r: httpx.Response(301, headers={"location": "https://b.example/new"}))
+    web.add("b.example", "/new", text("moved"))
+    result = run(fetch(make(web), "https://a.example/old"))
+    assert result.ok
+    assert result.final_url == "https://b.example/new"
+    assert result.redirects == ["https://b.example/new"]
+    assert web.paths_requested("b.example")[0] == "/robots.txt"  # robots of the new host first
+
+
+def test_redirect_to_private_address_is_blocked() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/", lambda r: httpx.Response(302, headers={"location": "http://169.254.169.254/latest"}))
+    result = run(fetch(make(web), "https://a.example/"))
+    assert result.error_kind == "blocked_network"
+    assert "169.254.169.254" not in {r.url.host for r in web.requests}
+
+
+def test_hostnames_resolving_to_private_addresses_are_blocked() -> None:
+    web = MockWeb()
+    robots_ok(web, "internal.example")
+
+    async def resolver(host: str) -> list[str]:
+        return ["10.1.2.3"]
+
+    result = run(fetch(make(web, resolver=resolver), "https://internal.example/"))
+    assert result.error_kind == "blocked_network"
+    assert not web.requests
+
+
+def test_private_hosts_can_be_allowed_explicitly() -> None:
+    web = MockWeb()
+    web.add("127.0.0.1", "/search", text("{}", "application/json"))
+    result = run(fetch(make(web, allow_private_hosts=["127.0.0.1"]), "http://127.0.0.1:8888/search", purpose="api"))
+    assert result.ok
+
+
+def test_too_many_redirects() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/loop", lambda r: httpx.Response(302, headers={"location": "/loop"}))
+    result = run(fetch(make(web, max_redirects=3), "https://a.example/loop"))
+    assert result.error_kind == "too_many_redirects"
+
+
+def test_body_limit() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/big", text("x" * 50_000))
+    result = run(fetch(make(web), "https://a.example/big", max_bytes=1000))
+    assert result.truncated
+    assert len(result.content) == 1000
+
+
+def test_cache_and_single_robots_fetch() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/", text("hello"))
+
+    async def twice() -> tuple[Any, Any]:
+        async with make(web) as fetcher:
+            return await fetcher.fetch("https://a.example/"), await fetcher.fetch("https://a.example/")
+
+    first, second = run(twice())
+    assert first.ok
+    assert second.from_cache
+    assert web.paths_requested("a.example") == ["/robots.txt", "/"]
+
+
+def test_robots_blocks_verification_but_not_apis() -> None:
+    web = MockWeb()
+    web.add("a.example", "/robots.txt", text("User-agent: *\nDisallow: /api/\n", "text/plain"))
+    web.add("a.example", "/api/items", text("[]", "application/json"))
+    verify = run(fetch(make(web), "https://a.example/api/items"))
+    assert verify.error_kind == "blocked_robots"
+    api = run(fetch(make(web), "https://a.example/api/items", purpose="api"))
+    assert api.ok
+    strict = run(fetch(make(web, respect_robots_for_apis=True), "https://a.example/api/items", purpose="api"))
+    assert strict.error_kind == "blocked_robots"
+
+
+def test_crawl_delay_is_applied() -> None:
+    web = MockWeb()
+    web.add("a.example", "/robots.txt", text("User-agent: *\nCrawl-delay: 4\n", "text/plain"))
+    web.add("a.example", "/1", text("1"))
+    web.add("a.example", "/2", text("2"))
+    sleeps: list[float] = []
+
+    async def both() -> None:
+        async with make(web, sleeps) as fetcher:
+            await fetcher.fetch("https://a.example/1")
+            await fetcher.fetch("https://a.example/2")
+
+    run(both())
+    assert any(s >= 3.9 for s in sleeps)
+
+
+def test_user_agent_contains_contact() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/", text("ok"))
+    run(fetch(make(web, contact="https://ops.example.org/bot"), "https://a.example/"))
+    assert all("https://ops.example.org/bot" in r.headers["user-agent"] for r in web.requests)
+
+
+def test_connection_errors_become_results() -> None:
+    result = run(fetch(make(MockWeb()), "https://unreachable.example/"))
+    assert not result.ok
+    assert result.error
+
+
+def test_rate_limiter_spacing() -> None:
+    clock = {"now": 0.0}
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock["now"] += seconds
+
+    limiter = HostRateLimiter(default_delay=2.0, clock=lambda: clock["now"], sleep=sleep)
+
+    async def three() -> None:
+        for _ in range(3):
+            async with limiter.slot("a.example"):
+                pass
+        async with limiter.slot("b.example"):
+            pass
+
+    asyncio.run(three())
+    assert slept == [2.0, 2.0]
+    limiter.set_delay("a.example", 0.5)
+    assert limiter.delay_for("a.example") == 2.0  # never lower than the default
+
+
+@pytest.mark.parametrize("scheme_url", ["ftp://a.example/", "file:///etc/passwd", "javascript:alert(1)"])
+def test_unsupported_schemes(scheme_url: str) -> None:
+    result = run(fetch(make(MockWeb()), scheme_url))
+    assert not result.ok

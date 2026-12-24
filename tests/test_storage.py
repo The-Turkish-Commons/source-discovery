@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.models import Candidate, EvidenceDraft, PriorityResult, Provenance, RunInfo, utcnow
+from source_discovery.core.plugin import PluginEnv
+from source_discovery.discovery.engine import candidate_to_source
+from source_discovery.evidence.base import make_evidence
+from source_discovery.evidence.export import export_bagit, export_jsonl, export_warc
+from source_discovery.evidence.store import LocalEvidenceStore
+from source_discovery.storage.catalog import Catalog
+from tests.helpers import label, result
+
+
+@pytest.fixture
+def store(tmp_path: Path):  # type: ignore[no-untyped-def]
+    env = PluginEnv(knowledge=KnowledgeBase.builtin(), vars={}, profile_name="t", workspace=tmp_path)
+    instance = LocalEvidenceStore({}, env=env)
+    instance.open()
+    yield instance
+    instance.close()
+
+
+@pytest.fixture
+def catalog(tmp_path: Path):  # type: ignore[no-untyped-def]
+    with Catalog(tmp_path / "catalog.sqlite") as instance:
+        yield instance
+
+
+def add_evidence(store: LocalEvidenceStore, run_id: str = "run-1", body: bytes = b"<html>hello</html>"):  # type: ignore[no-untyped-def]
+    artifact = store.put_artifact(body, media_type="text/html", url="https://example.org/")
+    draft = EvidenceDraft(
+        kind="page",
+        subject="https://example.org/",
+        data={"status": 200, "quote": {"artifact": artifact.sha256, "excerpt": "hello"}},
+        artifacts=[artifact],
+    )
+    evidence = make_evidence(draft, source_id="src1", probe="page", probe_version="1", run_id=run_id)
+    store.add(evidence)
+    return evidence, artifact
+
+
+class TestEvidenceStore:
+    def test_roundtrip_and_dedupe(self, store: LocalEvidenceStore) -> None:
+        evidence, artifact = add_evidence(store)
+        assert store.get(evidence.id) == evidence
+        assert store.get_artifact(artifact.sha256) == b"<html>hello</html>"
+        again = store.put_artifact(b"<html>hello</html>")
+        assert again.sha256 == artifact.sha256
+        assert len(list(store.iter_artifacts())) == 1
+        assert store.latest("src1")["page"].id == evidence.id
+        assert [e.id for e in store.history("src1", "page")] == [evidence.id]
+
+    def test_blobs_are_content_addressed_and_compressed(self, store: LocalEvidenceStore) -> None:
+        _, artifact = add_evidence(store)
+        path = store._find_blob(artifact.sha256)
+        assert path is not None
+        assert path.suffix == ".gz"
+        assert hashlib.sha256(gzip.decompress(path.read_bytes())).hexdigest() == artifact.sha256
+
+    def test_verify_detects_tampering(self, store: LocalEvidenceStore) -> None:
+        _evidence, artifact = add_evidence(store)
+        root = store.seal_run("run-1")
+        assert len(root) == 64
+        assert store.verify().ok
+        assert store.verify("run-1").to_dict()["evidence_checked"] == 1
+
+        # tamper with a blob
+        path = store._find_blob(artifact.sha256)
+        assert path is not None
+        path.write_bytes(gzip.compress(b"<html>changed</html>"))
+        report = store.verify()
+        assert not report.ok
+        assert any("content hash mismatch" in p for p in report.problems)
+
+    def test_verify_detects_record_changes(self, store: LocalEvidenceStore) -> None:
+        evidence, _ = add_evidence(store)
+        store.seal_run("run-1")
+        record = json.loads(store.db.execute("SELECT record FROM evidence WHERE id = ?", (evidence.id,)).fetchone()[0])
+        record["data"]["status"] = 500
+        store.db.execute("UPDATE evidence SET record = ? WHERE id = ?", (json.dumps(record), evidence.id))
+        problems = store.verify().problems
+        assert any("digest mismatch" in p for p in problems)
+
+    def test_verify_detects_added_evidence_after_seal(self, store: LocalEvidenceStore) -> None:
+        add_evidence(store)
+        store.seal_run("run-1")
+        add_evidence(store, body=b"another")
+        assert any("manifest root mismatch" in p for p in store.verify().problems)
+
+    def test_missing_artifact(self, store: LocalEvidenceStore) -> None:
+        _, artifact = add_evidence(store)
+        path = store._find_blob(artifact.sha256)
+        assert path is not None
+        path.unlink()
+        assert any("missing" in p for p in store.verify().problems)
+
+
+class TestExports:
+    def test_jsonl(self, store: LocalEvidenceStore, tmp_path: Path) -> None:
+        add_evidence(store)
+        output = tmp_path / "out.jsonl"
+        assert export_jsonl(store, output) == 1
+        record = json.loads(output.read_text().splitlines()[0])
+        assert record["kind"] == "page"
+
+    def test_bagit_manifest_is_valid(self, store: LocalEvidenceStore, tmp_path: Path) -> None:
+        add_evidence(store)
+        store.seal_run("run-1")
+        bag = export_bagit(store, tmp_path / "bag", run_id="run-1")
+        assert (bag / "bagit.txt").read_text().startswith("BagIt-Version: 1.0")
+        entries = [line.split("  ", 1) for line in (bag / "manifest-sha256.txt").read_text().splitlines()]
+        assert entries
+        for digest, relative in entries:
+            assert hashlib.sha256((bag / relative).read_bytes()).hexdigest() == digest
+        for line in (bag / "tagmanifest-sha256.txt").read_text().splitlines():
+            digest, name = line.split("  ", 1)
+            assert hashlib.sha256((bag / name).read_bytes()).hexdigest() == digest
+        oxum = next(line for line in (bag / "bag-info.txt").read_text().splitlines() if line.startswith("Payload"))
+        total = sum((bag / rel).stat().st_size for _, rel in entries)
+        assert oxum == f"Payload-Oxum: {total}.{len(entries)}"
+        with pytest.raises(FileExistsError):
+            export_bagit(store, bag)
+
+    @pytest.mark.parametrize("name", ["evidence.warc", "evidence.warc.gz"])
+    def test_warc_is_readable(self, store: LocalEvidenceStore, tmp_path: Path, name: str) -> None:
+        warcio = pytest.importorskip("warcio.archiveiterator")
+        add_evidence(store)
+        output = export_warc(store, tmp_path / name)
+        with output.open("rb") as handle:
+            records = list(warcio.ArchiveIterator(handle, check_digests=True))
+        types = [r.rec_type for r in records]
+        assert types[0] == "warcinfo"
+        assert "resource" in types
+        assert "metadata" in types
+
+
+class TestCatalog:
+    def test_upsert_merges_provenance_and_claims(self, catalog: Catalog) -> None:
+        first = candidate_to_source(
+            Candidate(uri="https://Example.org", metadata={"license": "cc-by"}), discoverer_id="seeds"
+        )
+        source, created = catalog.upsert_source(first, Provenance(discoverer="seeds", plugin="seeds"))
+        assert created
+        second = candidate_to_source(
+            Candidate(uri="https://example.org/", title="Example", metadata={"languages": ["tr"]}),
+            discoverer_id="zenodo",
+        )
+        merged, created = catalog.upsert_source(second, Provenance(discoverer="zenodo", plugin="zenodo"))
+        assert not created
+        assert merged.id == source.id
+        assert merged.title == "Example"
+        assert set(merged.metadata["claims"]) == {"seeds", "zenodo"}
+        assert {p.discoverer for p in catalog.discoveries(source.id)} == {"seeds", "zenodo"}
+        assert catalog.count_sources() == 1
+        assert catalog.known_hosts() == {"example.org"}
+
+    def test_lookup_status_and_delete(self, catalog: Catalog) -> None:
+        source, _ = catalog.upsert_source(candidate_to_source(Candidate(uri="https://example.org/")))
+        assert catalog.get_source("https://example.org/") == catalog.get_source(source.id)
+        catalog.update_source_status(source.id, status="verified", last_verified=utcnow(), title="Example")
+        assert catalog.get_source(source.id).status == "verified"  # type: ignore[union-attr]
+        assert catalog.status_counts() == {"verified": 1}
+        assert [s.id for s in catalog.sources(status=["verified"])] == [source.id]
+        assert catalog.sources(unverified_only=True) == []
+        assert catalog.delete_source(source.id)
+        assert catalog.get_source(source.id) is None
+
+    def test_results_labels_priorities(self, catalog: Catalog) -> None:
+        source, _ = catalog.upsert_source(candidate_to_source(Candidate(uri="https://example.org/")))
+        catalog.save_results(source.id, [result("license", "pass", 1.0)], "run-1")
+        catalog.save_labels(source.id, [label("sector", "kamu")], "run-1")
+        catalog.save_priorities([PriorityResult(source_id=source.id, score=88.5, rank=1, tier="A")], "run-1")
+        assert catalog.results(source.id)["license"].score == 1.0
+        assert catalog.labels(source.id)["sector"].value == "kamu"
+        assert catalog.priority(source.id).tier == "A"  # type: ignore[union-attr]
+        assert list(catalog.priorities()) == [source.id]
+        # results are replaced per run, not accumulated
+        catalog.save_results(source.id, [result("quality", "warn", 0.5)], "run-2")
+        assert set(catalog.results(source.id)) == {"quality"}
+
+    def test_runs(self, catalog: Catalog) -> None:
+        run = RunInfo(id="r1", started_at=utcnow(), stages=["discover"], profile="default")
+        catalog.save_run(run)
+        run.status = "completed"
+        catalog.save_run(run)
+        assert catalog.get_run("r1").status == "completed"  # type: ignore[union-attr]
+        assert [r.id for r in catalog.runs()] == ["r1"]
+
+    def test_database_is_plain_sqlite(self, catalog: Catalog, tmp_path: Path) -> None:
+        catalog.upsert_source(candidate_to_source(Candidate(uri="https://example.org/")))
+        with sqlite3.connect(tmp_path / "catalog.sqlite") as connection:
+            assert connection.execute("SELECT count(*) FROM sources").fetchone()[0] == 1

@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sd-readability"
+version = "0.1.0"
+description = "Example Source Discovery plugins: a readability probe and criterion, and a URL list reporter."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["source-discovery>=0.1"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+# Entry points make the plugins available to every profile once the package is installed.
+# The group names are fixed; the entry point name is the plugin name used in profiles.
+[project.entry-points."source_discovery.probes"]
+readability = "sd_readability.readability:ReadabilityProbe"
+
+[project.entry-points."source_discovery.criteria"]
+readability = "sd_readability.readability:ReadabilityCriterion"
+
+[project.entry-points."source_discovery.reporters"]
+url_list = "sd_readability.url_list:UrlListReporter"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sd_readability"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # Turkish letters such as ı are intended
+
+[tool.ruff.lint.isort]
+known-first-party = ["sd_readability"]
+known-third-party = ["source_discovery"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

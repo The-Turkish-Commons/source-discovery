@@ -1,0 +1,119 @@
+# The Turkish Commons profile
+
+An example profile for **The Turkish Commons**: finding Turkish-language sources whose
+content may be used for an open, legally clean Turkish corpus (for example to train
+language models), with verifiable evidence for every decision.
+
+It is an ordinary profile — nothing in the engine is specific to it. It extends the
+built-in [`ai-training`](../../../src/source_discovery/profiles/ai-training.yaml) profile
+and only changes what is specific to Turkish sources. Use it as it is, or as a template
+for a profile of your own.
+
+| File | Contents |
+|---|---|
+| [`profile.yaml`](profile.yaml) | the profile |
+| [`licenses.yaml`](licenses.yaml) | Turkish licence knowledge merged into the built-in licence base |
+| [`seeds.txt`](seeds.txt) | hand-picked starting points (`url \| kind \| title`) |
+
+## What it does
+
+**Discovery** — free, key-less sources only:
+
+| Discoverer | Finds |
+|---|---|
+| `seeds` | the sites in `seeds.txt` (Vikipedi and sister projects, DergiPark, İBB open data, legislation portals, TDK …) |
+| `hf_turkish` | Hugging Face datasets tagged `language:tr` |
+| `zenodo_turkish` | Zenodo datasets in Turkish |
+| `doaj_turkish` | open-access journals in Turkish or published in Türkiye (DOAJ) |
+| `archive_turkish` | Turkish texts and collections on the Internet Archive |
+| `wikidata_public_bodies` | official websites of Turkish government agencies, universities, libraries and museums (Wikidata) |
+| `commoncrawl_tr` | hosts under `gov.tr`, `edu.tr`, `bel.tr`, `org.tr`, `k12.tr`, `av.tr` with Turkish pages in the latest Common Crawl index |
+| `ibb_open_data` | datasets of the Istanbul Metropolitan Municipality CKAN portal |
+| `outlinks` | links from sources that scored at least 70, restricted to `.tr` hosts |
+| `dergipark_oai` | OAI-PMH harvesting (disabled; check the endpoints you need first) |
+
+Social networks are excluded.
+
+**Verification** — everything from `ai-training` (robots.txt, every machine-readable AI
+opt-out signal, licence, usage rights for AI training, quality, volume, privacy,
+access, freshness), plus:
+
+* **language**: Turkish must make up at least 60 % of the sampled text (30 %: warning);
+  four internal pages are sampled per site;
+* **licences** ([`licenses.yaml`](licenses.yaml)): the İBB open data licence, Turkish
+  attribution statements, *tüm hakları saklıdır*, and official works (*resmi eser*) as a
+  licence that always needs review;
+* **terms of use**: Turkish legal page names (*kullanım koşulları*, *yasal uyarı*,
+  *telif*, *KVKK* …) are followed; Turkish restriction phrases (*yasaktır*, *izinsiz* …)
+  are part of the built-in terms probe;
+* **privacy** (KVKK): Turkish identity numbers (T.C. kimlik no, checksum-validated),
+  Turkish mobile numbers and Turkish IBANs; identity numbers, IBANs and payment cards
+  fail the privacy criterion on the first validated match;
+* **official works** (FSEK art. 31): laws, regulations, circulars and court decisions
+  may be freely reproducible as official works, but the boundary needs legal judgement.
+  The `official_works` rule and a `usage_rights` exception flag such sources with
+  `warn` and `review: true` instead of deciding;
+* **domain**: a mild preference for public, academic and civil-society domains.
+
+**Classification** adds a `sector` label (`kamu`, `akademik`, `sivil_toplum`) and a
+`needs_legal_review` label.
+
+**Prioritisation** weighs language highest and excludes sources that are unavailable,
+disallow crawling, opt out of AI use, have no acceptable licence, do not permit AI
+training or are not predominantly Turkish. Openly licensed public-sector sources get a
+10 % bonus. The report has a Turkish title and is marked as Turkish (`lang: tr`); a
+translated template can be set with the HTML reporter's `template` parameter.
+
+## Running it
+
+```bash
+export SD_CONTACT="https://your-project.example/contact"   # shown in the User-Agent
+sdisc -p examples/profiles/turkish-commons config validate
+sdisc -p examples/profiles/turkish-commons run --limit 50     # a first, small run
+sdisc -p examples/profiles/turkish-commons sources list
+xdg-open sd-workspace/reports/latest/report.html
+```
+
+Only the seeds and some discoverers:
+
+```bash
+sdisc -p examples/profiles/turkish-commons run --discoverer seeds --discoverer hf_turkish
+```
+
+Stricter or looser decisions without fetching again:
+
+```bash
+sdisc -p examples/profiles/turkish-commons \
+  --set verification.criteria.language.params.min_share=0.8 \
+  --set prioritization.prioritizer.params.gates=[availability,robots,ai_optout,license] \
+  rescore
+```
+
+## Adapting it
+
+* Add seeds to `seeds.txt` (being listed is not a judgement: seeds are verified like
+  any other candidate).
+* Enable `dergipark_oai` after checking the OAI-PMH endpoints of the journals you need.
+* Copy the directory and change `vars`, the language criterion and the discoverers'
+  queries to build the same pipeline for another language.
+
+## Disclaimer
+
+Nothing here is legal advice. Licence, terms and opt-out findings are heuristics over
+what sites publish; results marked `review` or `warn` must be checked by a person, and
+the applicable law (FSEK, KVKK, database rights, the terms of each site) decides.
+
+---
+
+## Türkçe özet
+
+Bu profil, The Turkish Commons için Türkçe kaynakları bulur, her kaynak hakkında
+doğrulanabilir kanıt toplar ve kaynakları açık ve hukuken temiz bir Türkçe derlem
+(ör. dil modeli eğitimi) için değerlendirir. Yerleşik `ai-training` profilini genişletir:
+Türkçe oranı en az %60 olmalıdır; robots.txt ve tüm makine-okunur yapay zekâ ret
+sinyallerine (AI opt-out) uyulur; açık lisans ve yapay zekâ eğitimine izin şarttır.
+Türkçe lisans ifadeleri, İBB Açık Veri Lisansı, KVKK açısından T.C. kimlik numarası,
+Türk cep telefonu ve TR IBAN tespiti ile FSEK m.31 kapsamındaki resmî eserler için hukuki
+inceleme işareti eklenmiştir. Keşif için yalnızca ücretsiz ve anahtarsız kaynaklar
+kullanılır (Hugging Face, Zenodo, DOAJ, Internet Archive, Wikidata, Common Crawl, İBB CKAN).
+Çalıştırmak için yukarıdaki komutlara bakın. Buradaki hiçbir şey hukuki tavsiye değildir.

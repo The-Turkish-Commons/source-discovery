@@ -1,0 +1,28 @@
+# Recomputes all evidence digests and artifact hashes; fails if anything was altered.
+[Unit]
+Description=Source Discovery evidence integrity check
+Documentation=https://github.com/The-Turkish-Commons/source-discovery/blob/main/docs/evidence.md
+After=source-discovery.service
+
+[Service]
+Type=oneshot
+User=sdisc
+Group=sdisc
+EnvironmentFile=/etc/source-discovery/env
+WorkingDirectory=/var/lib/source-discovery
+ExecStart=/opt/source-discovery/venv/bin/source-discovery evidence verify
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/source-discovery
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=

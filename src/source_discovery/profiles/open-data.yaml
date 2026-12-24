@@ -1,0 +1,65 @@
+# Source Discovery — built-in "open-data" profile.
+#
+# Finds and ranks openly licensed datasets: reusable licence (Open Definition
+# conformant), machine-friendly access (API / bulk download) and freshness weigh
+# the most. Enable the discoverers you need and point them at your portals.
+
+extends: default
+
+profile:
+  name: open-data
+  description: Openly licensed, machine-readable datasets and data portals.
+  tags: [open-data, datasets]
+
+discovery:
+  discoverers:
+    - id: zenodo
+      plugin: zenodo
+      params:
+        query: ""
+        resource_type: dataset
+        max_results: 200
+    - id: ckan
+      plugin: ckan
+      enabled: false   # set params.base_url to your CKAN portal and enable
+      params:
+        base_url: https://demo.ckan.org
+        rows: 100
+        max_results: 500
+    - id: huggingface
+      plugin: huggingface
+      enabled: false
+      params:
+        filters: []
+        max_results: 200
+
+verification:
+  criteria:
+    - id: license
+      params:
+        allowed_families: [public_domain, permissive, copyleft]
+        require_attributes: {open_definition: true}
+        on_unknown: warn
+    - id: usage_rights
+      plugin: usage_rights
+      description: Redistribution and commercial re-use are permitted.
+      params:
+        purposes: [redistribution, commercial]
+        optout_criterion: null
+    - id: quality
+      enabled: false   # prose quality is irrelevant for most datasets
+    - id: access
+      params:
+        fail_on: [login_required, paywall]
+
+prioritization:
+  prioritizer:
+    params:
+      weights:
+        license: 3
+        usage_rights: 2
+        access: 2
+        freshness: 1.5
+        volume: 1
+        privacy: 1.5
+      gates: [availability, license]

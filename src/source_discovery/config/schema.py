@@ -1,0 +1,290 @@
+"""Profile schema.
+
+A profile is a YAML/JSON document validated by :class:`Profile`. Every section is
+optional; defaults give a small, polite, general-purpose configuration. Plugin
+parameters are validated by the plugins themselves when they are instantiated.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from source_discovery import __version__
+
+__all__ = [
+    "ClassificationConfig",
+    "CriterionConfig",
+    "DataConfig",
+    "DiscoveryConfig",
+    "EvidenceConfig",
+    "HttpConfig",
+    "PluginInstance",
+    "PluginsConfig",
+    "PrioritizationConfig",
+    "Profile",
+    "ProfileMeta",
+    "ReportingConfig",
+    "VerificationConfig",
+    "parse_duration",
+    "parse_size",
+]
+
+DEFAULT_USER_AGENT = f"SourceDiscoveryBot/{__version__} (+https://github.com/The-Turkish-Commons/source-discovery)"
+
+
+def parse_size(value: Any) -> int:
+    """Parse ``"5MB"``, ``"512 KiB"`` or an integer number of bytes."""
+    if isinstance(value, bool):
+        raise ValueError("size must be a number or a string such as '5MB'")
+    if isinstance(value, (int, float)):
+        if value < 0:
+            raise ValueError(f"size must not be negative: {value!r}")
+        return int(value)
+    text = str(value).strip().lower().replace(" ", "")
+    units = {
+        "b": 1,
+        "k": 1000,
+        "kb": 1000,
+        "kib": 1024,
+        "m": 1000**2,
+        "mb": 1000**2,
+        "mib": 1024**2,
+        "g": 1000**3,
+        "gb": 1000**3,
+        "gib": 1024**3,
+    }
+    number = text.rstrip("abcdefghijklmnopqrstuvwxyz")
+    unit = text[len(number) :] or "b"
+    if unit not in units or not number:
+        raise ValueError(f"invalid size {value!r}")
+    try:
+        amount = float(number)
+    except ValueError:
+        raise ValueError(f"invalid size {value!r}") from None
+    if amount < 0 or amount != amount:
+        raise ValueError(f"invalid size {value!r}")
+    return int(amount * units[unit])
+
+
+def parse_duration(value: Any) -> float:
+    """Parse ``"30d"``, ``"12h"``, ``"15m"``, ``"10s"`` or seconds into seconds."""
+    if isinstance(value, bool):
+        raise ValueError("duration must be a number or a string such as '30d'")
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+    else:
+        text = str(value).strip().lower().replace(" ", "")
+        units = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+        try:
+            seconds = float(text[:-1]) * units[text[-1]] if text and text[-1] in units else float(text)
+        except ValueError:
+            raise ValueError(f"invalid duration {value!r}; use e.g. '30s', '15m', '12h' or '30d'") from None
+    if seconds < 0 or seconds != seconds:
+        raise ValueError(f"duration must not be negative: {value!r}")
+    return seconds
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(extra="forbid", validate_default=True)
+
+
+class PluginInstance(_Section):
+    """A configured plugin instance."""
+
+    id: str | None = Field(default=None, description="Instance id; defaults to the plugin name.")
+    plugin: str | None = Field(
+        default=None, description="Registered plugin name or 'module:Class'; defaults to the id."
+    )
+    enabled: bool = True
+    params: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _defaults(self) -> PluginInstance:
+        if not self.id and not self.plugin:
+            raise ValueError("a plugin instance needs an 'id' or a 'plugin'")
+        if not self.id:
+            self.id = str(self.plugin).rsplit(":", 1)[-1]
+        if not self.plugin:
+            self.plugin = self.id
+        return self
+
+    @property
+    def instance_id(self) -> str:
+        return str(self.id)
+
+    @property
+    def ref(self) -> str:
+        return str(self.plugin)
+
+
+class ProfileMeta(_Section):
+    name: str = "unnamed"
+    description: str = ""
+    version: str = "1"
+    maintainer: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class HttpConfig(_Section):
+    user_agent: str = DEFAULT_USER_AGENT
+    robots_agent: str = Field(default="SourceDiscoveryBot", description="Product token used for robots.txt matching.")
+    contact: str | None = Field(default=None, description="Contact URL or address added to the user agent.")
+    timeout: float = 20.0
+    connect_timeout: float = 10.0
+    max_bytes: int = 5_000_000
+    max_redirects: int = 5
+    retries: int = 2
+    backoff: float = 1.5
+    max_retry_after: float = 120.0
+    per_host_delay: float = 1.0
+    per_host_concurrency: int = 1
+    max_concurrency: int = 8
+    respect_robots: bool = Field(
+        default=True, description="Obey robots.txt for verification fetches. Disable only for your own sites."
+    )
+    respect_robots_for_apis: bool = Field(
+        default=False,
+        description="Also apply robots.txt to documented discovery APIs (CKAN, Zenodo, …).",
+    )
+    respect_crawl_delay: bool = True
+    max_crawl_delay: float = 30.0
+    block_private_networks: bool = True
+    allow_private_hosts: list[str] = Field(
+        default_factory=list,
+        description="Host patterns exempt from block_private_networks, e.g. a local SearXNG at '127.0.0.1'.",
+    )
+    verify_tls: bool = True
+    trust_env: bool = Field(default=True, description="Honour HTTP(S)_PROXY environment variables.")
+    cache: bool = True
+    headers: dict[str, str] = Field(default_factory=dict)
+    headers_by_host: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+    @field_validator("max_bytes", mode="before")
+    @classmethod
+    def _size(cls, value: Any) -> int:
+        return parse_size(value)
+
+    @property
+    def full_user_agent(self) -> str:
+        if self.contact and self.contact not in self.user_agent:
+            return f"{self.user_agent} contact: {self.contact}"
+        return self.user_agent
+
+
+class DataConfig(_Section):
+    licenses: list[str | dict[str, Any]] = Field(default_factory=list)
+    ai_agents: list[str | dict[str, Any]] = Field(default_factory=list)
+    stopwords: dict[str, list[str]] | list[str | dict[str, Any]] = Field(default_factory=dict)
+    public_suffixes: list[str] = Field(default_factory=list)
+    replace: dict[str, bool] = Field(default_factory=dict)
+
+
+class PluginsConfig(_Section):
+    modules: list[str] = Field(default_factory=list)
+    paths: list[str] = Field(default_factory=list)
+    allow_module_refs: bool = True
+
+
+class DiscovererConfig(PluginInstance):
+    max_candidates: int | None = None
+    unit: Literal["keep", "site", "page"] | None = Field(
+        default=None, description="Normalise candidates to site roots, pages, or keep as emitted."
+    )
+    kind: str | None = Field(default=None, description="Override the kind of emitted candidates.")
+    priority_hint: float | None = None
+
+
+class DiscoveryConfig(_Section):
+    enabled: bool = True
+    max_candidates: int = 1000
+    concurrency: int = 2
+    unit: Literal["keep", "site", "page"] = "keep"
+    include_hosts: list[str] = Field(default_factory=list)
+    exclude_hosts: list[str] = Field(default_factory=list)
+    include_kinds: list[str] = Field(default_factory=list)
+    exclude_url_patterns: list[str] = Field(default_factory=list)
+    store_responses: bool = Field(
+        default=True, description="Archive raw discovery API responses in the evidence store."
+    )
+    discoverers: list[DiscovererConfig] = Field(default_factory=list)
+
+
+class CriterionConfig(PluginInstance):
+    applies_when: Any = Field(default=None, description="Condition; the criterion is skipped when false.")
+    description: str = ""
+
+
+class VerificationConfig(_Section):
+    enabled: bool = True
+    concurrency: int = 4
+    max_sources: int = 200
+    reverify_after: float = Field(default=30 * 86400, description="Seconds (or '30d').")
+    order: Literal["priority", "oldest", "newest", "random"] = "priority"
+    source_timeout: float = 300.0
+    sample_pages: int = 3
+    store_bodies: bool = True
+    max_artifact_bytes: int = 5_000_000
+    probes: list[PluginInstance] = Field(default_factory=list)
+    criteria: list[CriterionConfig] = Field(default_factory=list)
+
+    @field_validator("reverify_after", "source_timeout", mode="before")
+    @classmethod
+    def _duration(cls, value: Any) -> float:
+        return parse_duration(value)
+
+    @field_validator("max_artifact_bytes", mode="before")
+    @classmethod
+    def _size(cls, value: Any) -> int:
+        return parse_size(value)
+
+
+class ClassificationConfig(_Section):
+    enabled: bool = True
+    classifiers: list[PluginInstance] = Field(default_factory=list)
+
+
+class PrioritizationConfig(_Section):
+    enabled: bool = True
+    prioritizer: PluginInstance = Field(default_factory=lambda: PluginInstance(plugin="weighted"))
+
+
+class ReportingConfig(_Section):
+    enabled: bool = True
+    output_dir: str = "reports/{run_id}"
+    title: str | None = None
+    include_excluded: bool = True
+    include_unverified: bool = False
+    top: int | None = None
+    latest_link: bool = Field(default=True, description="Maintain a 'reports/latest' copy.")
+    reporters: list[PluginInstance] = Field(default_factory=list)
+
+
+class EvidenceConfig(_Section):
+    store: PluginInstance = Field(default_factory=lambda: PluginInstance(plugin="local"))
+
+
+class Profile(_Section):
+    """Root of a configuration profile."""
+
+    profile: ProfileMeta = Field(default_factory=ProfileMeta)
+    extends: str | list[str] | None = None
+    vars: dict[str, Any] = Field(default_factory=dict)
+    workspace: str | None = None
+    http: HttpConfig = Field(default_factory=HttpConfig)
+    data: DataConfig = Field(default_factory=DataConfig)
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
+    verification: VerificationConfig = Field(default_factory=VerificationConfig)
+    classification: ClassificationConfig = Field(default_factory=ClassificationConfig)
+    prioritization: PrioritizationConfig = Field(default_factory=PrioritizationConfig)
+    reporting: ReportingConfig = Field(default_factory=ReportingConfig)
+    evidence: EvidenceConfig = Field(default_factory=EvidenceConfig)
+
+    @property
+    def name(self) -> str:
+        return self.profile.name
+
+    def enabled_criteria(self) -> list[CriterionConfig]:
+        return [c for c in self.verification.criteria if c.enabled]

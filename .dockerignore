@@ -1,0 +1,9 @@
+# Only pyproject.toml, README.md, LICENSE, NOTICE and src/ are needed to build the image.
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!NOTICE
+!src/
+**/__pycache__
+**/*.pyc

@@ -1,0 +1,41 @@
+# Licence knowledge for Turkish sources (merged into the built-in licence base).
+#
+# Families and attributes describe what a licence objectively permits; whether it
+# is acceptable is decided by the profile's criteria. Entries marked `review` are
+# surfaced in reports for a human decision.
+
+licenses:
+  - id: LicenseRef-IBB-Acik-Veri-Lisansi
+    name: İBB Açık Veri Lisansı
+    family: restricted
+    review: true
+    attributes: {attribution: true, open_definition: null}
+    aliases: ["ibb-acik-veri-lisansi", "İBB Açık Veri Lisansı", "IBB Acik Veri Lisansi"]
+    patterns:
+      tr: ['\b[İI]BB\s+A[çc][ıi]k\s+Veri\s+Lisans[ıi]\b']
+    notes: >-
+      Licence of the Istanbul Metropolitan Municipality open data portal. Its exact terms must be
+      reviewed (and this entry's family/attributes adjusted) before relying on it.
+
+  - id: LicenseRef-TR-Official-Work
+    name: Resmi eser (FSEK m.31)
+    family: public_domain
+    review: true
+    attributes: {attribution: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: null}
+    aliases: ["fsek-31", "resmi eser"]
+    notes: >-
+      Laws, regulations, communiqués, circulars and court decisions may be reproduced freely under
+      art. 31 of Law No. 5846 (FSEK). Applicability to a given source requires legal review.
+
+  - id: LicenseRef-Other-Attribution
+    patterns:
+      tr:
+        - '\bkaynak\s+g[öo]sterilmek\s+(?:kayd[ıi]yla|[şs]art[ıi]yla)\b'
+        - '\bkaynak\s+g[öo]sterilerek\s+(?:kullan[ıi]labilir|al[ıi]nt[ıi]\s+yap[ıi]labilir)\b'
+
+  - id: LicenseRef-All-Rights-Reserved
+    patterns:
+      tr:
+        - '\btelif\s+hakk[ıi]\s+(?:[A-Za-zÇĞİÖŞÜçğıöşü.\s]{0,60}?)sakl[ıi]d[ıi]r\b'
+        - '\bizinsiz\s+(?:kullan[ıi]lamaz|kopyalanamaz|[çc]o[ğg]alt[ıi]lamaz|yay[ıi]mlanamaz)\b'
+        - '\byaz[ıi]l[ıi]\s+izin\s+al[ıi]nmadan\s+(?:kullan[ıi]lamaz|[çc]o[ğg]alt[ıi]lamaz|yay[ıi]mlanamaz)\b'

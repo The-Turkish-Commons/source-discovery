@@ -1,0 +1,363 @@
+"""Discoverers against mocked versions of the public APIs they use."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from source_discovery.pipeline import Pipeline
+from tests.mockweb import MockWeb, text
+
+
+def discover(
+    make_pipeline: Callable[..., Pipeline], plugin: str, params: dict[str, Any], extra: list[str] | None = None
+) -> tuple[Pipeline, dict[str, Any]]:
+    overrides = [
+        "discovery.discoverers.seeds.enabled=false",
+        f"discovery.discoverers.under_test.plugin={plugin}",
+        f"discovery.discoverers.under_test.params={json.dumps(params)}",
+        *(extra or []),
+    ]
+    pipeline = make_pipeline("default", overrides, seeds=False)
+    outcome = asyncio.run(pipeline.run(stages=["discover"]))
+    return pipeline, outcome.stats["discover"]
+
+
+def by_uri(pipeline: Pipeline) -> dict[str, Any]:
+    return {s.uri: s for s in pipeline.catalog.sources(limit=1000)}
+
+
+def json_response(data: Any, **headers: str) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=data, headers=headers)
+
+    return handler
+
+
+def test_seed_files(make_pipeline: Callable[..., Pipeline], tmp_path: Path) -> None:
+    seeds = tmp_path / "seeds.txt"
+    seeds.write_text("# comment\nhttps://a.example/ | dataset | Dataset A\n\nhttps://b.example/  # trailing\n")
+    pipeline, _stats = discover(make_pipeline, "seeds", {"files": [str(seeds)], "urls": ["https://c.example/"]})
+    sources = by_uri(pipeline)
+    assert set(sources) == {"https://a.example/", "https://b.example/", "https://c.example/"}
+    assert sources["https://a.example/"].kind == "dataset"
+    assert sources["https://a.example/"].title == "Dataset A"
+
+
+def test_missing_seed_file_is_reported(make_pipeline: Callable[..., Pipeline]) -> None:
+    _, stats = discover(make_pipeline, "seeds", {"files": ["/nonexistent/seeds.txt"]})
+    assert stats["errors"]
+
+
+def test_commoncrawl(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    web.add("index.commoncrawl.org", "/collinfo.json", json_response([{"id": "CC-MAIN-2026-40"}]))
+    captured: list[httpx.Request] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        rows = [("a.example.tr", "tur", 5), ("b.example.tr", "eng", 4), ("c.example.tr", "tur", 2)]
+        lines = [
+            json.dumps(
+                {
+                    "url": f"https://{host}/p{i}",
+                    "status": "200",
+                    "mime": "text/html",
+                    "languages": lang,
+                    "timestamp": "20261001000000",
+                }
+            )
+            for host, lang, count in rows
+            for i in range(count)
+        ]
+        return httpx.Response(200, text="\n".join(lines) + "\nnot json\n")
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    pipeline, _stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.example.tr"], "language": "tr"})
+    assert list(by_uri(pipeline)) == ["https://a.example.tr/"]
+    source = by_uri(pipeline)["https://a.example.tr/"]
+    claims = source.metadata["claims"]["under_test"]
+    assert claims["cc_pages"] == 5
+    assert claims["cc_language_share"] == 1.0
+    params = captured[0].url.params
+    assert params["url"] == "*.example.tr"
+    assert params.get_list("filter") == ["=status:200", "~mime:html"]
+    provenance = pipeline.catalog.discoveries(source.id)[0]
+    assert provenance.artifact  # the raw API response was archived
+
+
+def test_wikidata(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    queries: list[str] = []
+
+    def sparql(request: httpx.Request) -> httpx.Response:
+        queries.append(request.url.params["query"])
+        return httpx.Response(
+            200,
+            json={
+                "results": {
+                    "bindings": [
+                        {
+                            "item": {"value": "http://www.wikidata.org/entity/Q1"},
+                            "itemLabel": {"value": "Bakanlık"},
+                            "website": {"value": "https://www.bakanlik.example.tr/hakkimizda"},
+                        },
+                        {"item": {"value": "http://www.wikidata.org/entity/Q2"}, "website": {"value": "not a url"}},
+                    ]
+                }
+            },
+        )
+
+    web.add("query.wikidata.org", "/sparql", sparql)
+    pipeline, _ = discover(
+        make_pipeline,
+        "wikidata",
+        {"instance_of": ["Q327333"], "country": "Q43", "label_languages": "tr,en"},
+        ["discovery.discoverers.under_test.unit=site"],
+    )
+    assert "wd:Q327333" in queries[0]
+    assert "wd:Q43" in queries[0]
+    sources = by_uri(pipeline)
+    assert list(sources) == ["https://www.bakanlik.example.tr/"]
+    assert sources["https://www.bakanlik.example.tr/"].title == "Bakanlık"
+
+
+def test_wikidata_rejects_injection(make_pipeline: Callable[..., Pipeline]) -> None:
+    pipeline = make_pipeline(
+        "default",
+        [
+            "discovery.discoverers.w.plugin=wikidata",
+            'discovery.discoverers.w.params={"instance_of": ["Q1 } DROP"]}',
+        ],
+        seeds=False,
+    )
+    assert any("invalid QID" in problem for problem in pipeline.validate())
+
+
+def test_ckan_pagination(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    packages = [
+        {
+            "name": f"ds-{i}",
+            "title": f"Dataset {i}",
+            "license_id": "cc-by",
+            "num_resources": 2,
+            "resources": [{"format": "CSV", "size": 1000}, {"format": "JSON", "size": 500}],
+            "organization": {"title": "Belediye"},
+            "metadata_modified": "2026-10-01T00:00:00",
+        }
+        for i in range(3)
+    ]
+
+    def search(request: httpx.Request) -> httpx.Response:
+        start = int(request.url.params["start"])
+        rows = int(request.url.params["rows"])
+        return httpx.Response(
+            200, json={"success": True, "result": {"count": 3, "results": packages[start : start + rows]}}
+        )
+
+    web.add("data.example.org", "/api/3/action/package_search", search)
+    pipeline, _ = discover(make_pipeline, "ckan", {"base_url": "https://data.example.org", "rows": 2})
+    sources = by_uri(pipeline)
+    assert len(sources) == 3
+    claims = sources["https://data.example.org/dataset/ds-0"].metadata["claims"]["under_test"]
+    assert claims["formats"] == ["csv", "json"]
+    assert claims["size_bytes"] == 1500
+    assert claims["license_id"] == "cc-by"
+
+
+def test_zenodo(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    page_one = {
+        "hits": {
+            "hits": [
+                {
+                    "id": 123,
+                    "links": {"self_html": "https://zenodo.org/records/123"},
+                    "metadata": {
+                        "title": "Türkçe derlem",
+                        "license": {"id": "cc-by-4.0"},
+                        "languages": [{"id": "tur"}],
+                        "resource_type": {"type": "dataset"},
+                        "access_right": "open",
+                    },
+                    "files": [{"key": "corpus.jsonl.gz", "size": 10_000_000}],
+                    "stats": {"unique_downloads": 50},
+                }
+            ]
+        }
+    }
+    pages = {"1": page_one, "2": {"hits": {"hits": []}}}
+    web.add("zenodo.org", "/api/records", lambda r: httpx.Response(200, json=pages[r.url.params["page"]]))
+    pipeline, _ = discover(make_pipeline, "zenodo", {"query": "language:tur"})
+    source = by_uri(pipeline)["https://zenodo.org/records/123"]
+    assert source.kind == "dataset"
+    claims = source.metadata["claims"]["under_test"]
+    assert claims["size_bytes"] == 10_000_000
+    assert claims["formats"] == ["gz"]
+
+
+def test_huggingface_link_pagination(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    def datasets(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("cursor") == "2":
+            return httpx.Response(200, json=[{"id": "org/second", "tags": ["language:tr", "license:mit"]}])
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "org/first",
+                    "tags": ["language:tr", "license:cc-by-4.0", "size_categories:10K<n<100K"],
+                    "downloads": 1000,
+                    "gated": False,
+                },
+                {"id": "org/private", "private": True},
+            ],
+            headers={"link": '<https://huggingface.co/api/datasets?cursor=2>; rel="next"'},
+        )
+
+    web.add("huggingface.co", "/api/datasets", datasets)
+    pipeline, _ = discover(make_pipeline, "huggingface", {"filters": ["language:tr"]})
+    sources = by_uri(pipeline)
+    assert set(sources) == {"https://huggingface.co/datasets/org/first", "https://huggingface.co/datasets/org/second"}
+    claims = sources["https://huggingface.co/datasets/org/first"].metadata["claims"]["under_test"]
+    assert claims["license"] == "cc-by-4.0"
+    assert claims["languages"] == ["tr"]
+
+
+def test_doaj(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    data = {
+        "total": 1,
+        "results": [
+            {
+                "id": "abc",
+                "bibjson": {
+                    "title": "Dergi",
+                    "ref": {"journal": "https://dergi.example.tr/"},
+                    "language": ["TR"],
+                    "license": [{"type": "CC BY"}],
+                    "publisher": {"name": "Üniversite", "country": "TR"},
+                },
+            }
+        ],
+    }
+    web.add("doaj.org", "/api/search/journals/bibjson.language:TR", json_response(data))  # decoded path
+    pipeline, _ = discover(make_pipeline, "doaj", {"query": "bibjson.language:TR"})
+    source = by_uri(pipeline)["https://dergi.example.tr/"]
+    assert source.metadata["claims"]["under_test"]["licenses"] == ["CC BY"]
+
+
+def test_internet_archive(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    data = {
+        "response": {
+            "numFound": 1,
+            "docs": [
+                {
+                    "identifier": "turkce-kitap",
+                    "title": "Kitap",
+                    "mediatype": "texts",
+                    "language": "tur",
+                    "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/",
+                    "downloads": 10,
+                }
+            ],
+        }
+    }
+    web.add("archive.org", "/advancedsearch.php", json_response(data))
+    pipeline, _ = discover(make_pipeline, "internet_archive", {"query": "language:tur"})
+    source = by_uri(pipeline)["https://archive.org/details/turkce-kitap"]
+    assert source.kind == "document"
+
+
+OAI_PAGE_1 = """<?xml version="1.0"?>
+<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><ListRecords>
+<record><header><identifier>oai:x:1</identifier><datestamp>2026-01-01</datestamp></header>
+<metadata><oai_dc:dc xmlns:oai_dc="http://www.openarchives.org/OAI/2.0/oai_dc/"
+ xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Makale 1</dc:title>
+<dc:identifier>https://repo.example.tr/1</dc:identifier><dc:language>tur</dc:language>
+<dc:rights>CC BY 4.0</dc:rights></oai_dc:dc></metadata></record>
+<record><header status="deleted"><identifier>oai:x:2</identifier></header></record>
+<resumptionToken>token-2</resumptionToken></ListRecords></OAI-PMH>"""
+OAI_PAGE_2 = """<?xml version="1.0"?>
+<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><ListRecords>
+<record><header><identifier>oai:x:3</identifier></header><metadata>
+<dc xmlns="http://purl.org/dc/elements/1.1/"><identifier>https://repo.example.tr/3</identifier></dc>
+</metadata></record><resumptionToken/></ListRecords></OAI-PMH>"""
+
+
+def test_oai_pmh_records(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    def oai(request: httpx.Request) -> httpx.Response:
+        page = OAI_PAGE_2 if request.url.params.get("resumptionToken") == "token-2" else OAI_PAGE_1
+        return httpx.Response(200, text=page, headers={"content-type": "text/xml"})
+
+    web.add("repo.example.tr", "/oai", oai)
+    pipeline, _ = discover(make_pipeline, "oai_pmh", {"endpoints": ["https://repo.example.tr/oai"], "mode": "records"})
+    sources = by_uri(pipeline)
+    assert set(sources) == {"https://repo.example.tr/1", "https://repo.example.tr/3"}
+    assert sources["https://repo.example.tr/1"].metadata["claims"]["under_test"]["rights"] == ["CC BY 4.0"]
+
+
+def test_oai_pmh_identify(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    identify = (
+        '<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><Identify>'
+        "<repositoryName>Açık Arşiv</repositoryName><baseURL>https://repo.example.tr/oai</baseURL>"
+        "</Identify></OAI-PMH>"
+    )
+    web.add("repo.example.tr", "/oai", text(identify, "text/xml"))
+    pipeline, _ = discover(make_pipeline, "oai_pmh", {"endpoints": ["https://repo.example.tr/oai"]})
+    assert by_uri(pipeline)["https://repo.example.tr/oai"].title == "Açık Arşiv"
+
+
+def test_searxng_needs_private_host_allowance(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    results = {"results": [{"url": "https://site.example.tr/page", "title": "Sonuç"}]}
+    web.add(
+        "127.0.0.1",
+        "/search",
+        lambda r: httpx.Response(200, json=results if r.url.params["pageno"] == "1" else {"results": []}),
+    )
+    params = {"base_url": "http://127.0.0.1:8888", "queries": ["açık veri"]}
+    pipeline, stats = discover(make_pipeline, "searxng", params)
+    assert stats["errors"]
+    assert not by_uri(pipeline)
+    pipeline, stats = discover(make_pipeline, "searxng", params, ["http.allow_private_hosts=[127.0.0.1]"])
+    assert list(by_uri(pipeline)) == ["https://site.example.tr/"]
+
+
+def test_json_api_next_field(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    pages = {
+        "/items": {"data": [{"slug": "a", "name": "A", "meta": {"lic": "CC0"}}], "next": "https://api.example/items2"},
+        "/items2": {"data": [{"slug": "b", "name": "B", "meta": {"lic": "MIT"}}], "next": None},
+    }
+    for path, body in pages.items():
+        web.add("api.example", path, json_response(body))
+    params = {
+        "url": "https://api.example/items",
+        "items_path": "data",
+        "url_template": "https://sites.example/{slug}",
+        "title_field": "name",
+        "metadata_fields": {"license": "meta.lic"},
+        "pagination": {"type": "next_field", "next_path": "next"},
+    }
+    pipeline, _ = discover(make_pipeline, "json_api", params)
+    sources = by_uri(pipeline)
+    assert set(sources) == {"https://sites.example/a", "https://sites.example/b"}
+    assert sources["https://sites.example/b"].metadata["claims"]["under_test"]["license"] == "MIT"
+
+
+def test_outlinks_follow_good_sources(make_pipeline: Callable[..., Pipeline]) -> None:
+    pipeline = make_pipeline(
+        "default", ["discovery.discoverers.links.plugin=outlinks", "discovery.discoverers.links.params={min_score: 50}"]
+    )
+    asyncio.run(pipeline.run())  # first run: seeds are verified and scored
+    asyncio.run(pipeline.run(stages=["discover"], discoverers=["links"]))
+    sources = by_uri(pipeline)
+    assert "https://partner.example.net/" in sources
+    assert not any("facebook.com" in uri for uri in sources)
+
+
+@pytest.mark.parametrize("limit", [1])
+def test_discovery_limit(make_pipeline: Callable[..., Pipeline], limit: int) -> None:
+    pipeline = make_pipeline("default")
+    asyncio.run(pipeline.run(stages=["discover"], limit=limit))
+    assert pipeline.catalog.count_sources() == limit
