@@ -43,7 +43,7 @@ The parameter tables of every probe and criterion are in
 | `language` | `language` | Language shares of the landing page and sampled internal pages (lines that read as running text; lists of names in many languages are ignored), declared languages |
 | `quality` | `quality` | Text metrics of sampled pages (word counts, symbol ratio, duplicate lines, stop-word ratio …) |
 | `volume` | `volume` | Sites: sitemap URL counts (sampling nested sitemaps), MediaWiki / WordPress statistics when sitemaps are missing or incomplete, declared sizes, average text size, estimated pages / text bytes / tokens. Records: the size of the record's content (text files, dataset sizes, per language) |
-| `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows, Zenodo text files (plain text, CSV, JSON Lines, XML …, read through the files API; archives and documents are sized but not opened) |
+| `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows, Zenodo text files (plain text, CSV, JSON Lines, XML …, read through the files API; archives, documents and tables are sized but not opened) |
 | `access` | `access` | APIs, OAI-PMH, CKAN, bulk downloads, git repositories, feeds, sitemaps; login walls, paywalls, CAPTCHAs/bot challenges, JavaScript-only pages, HTTPS |
 | `privacy` | `privacy` | Counts and density of personal-data matches (validated where possible), masked examples, privacy policy link, user-generated content signals |
 | `terms` | `terms` | Terms / legal pages and the sentences that restrict or permit AI use, scraping, reproduction or commercial use, and attribution requirements |
@@ -266,8 +266,10 @@ the criterion reports `on_unknown` ("at least …") instead of `fail`. A record:
 the data size of a dataset (from the platform), or declared sizes; never the hosting
 platform's sitemaps. Once the `content` probe has sorted a record's files, only plain
 text files count: the declared size of all files would count archives, PDFs and
-spreadsheets as text. A record whose text files are too small but whose archives or
-documents could hold the rest is reported as `on_unknown` ("at least …"). With `languages`, only the part of a record in those languages
+spreadsheets as text. A record whose text files are too small but whose archives,
+documents or tables could hold the rest is reported as `on_unknown` ("at least …"); a
+record none of whose files can hold text (audio, images, code) fails with "no text"
+and `details.no_text` (the Turkish Commons profile excludes such records). With `languages`, only the part of a record in those languages
 counts when its size is known per language. `metric` selects `text_bytes`, `pages` or
 `tokens`; the score grows logarithmically from `min` (below: `fail`) to `target`
 (score 1).

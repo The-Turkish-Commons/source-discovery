@@ -36,9 +36,11 @@ All notable changes to this project are documented here. The format follows
   only the first language, so 120 of 200 Turkish records looked monolingual and many
   looked English.
 * `content` probe: Zenodo records are judged by their files. Text files (plain text,
-  CSV, JSON Lines, XML, HTML …) give samples and the text volume; archives and documents
-  are reported by size but not opened; README, licence and citation files are not taken
-  for content.
+  CSV, JSON Lines, XML, HTML …) give samples and the text volume; archives, documents
+  and tables (Excel, Parquet, SPSS …) are reported by size but not opened; README,
+  licence and citation files are not taken for content. A record none of whose files
+  can hold text fails `volume` with "no text" (`details.no_text`); the Turkish Commons
+  profile excludes it (a speech dataset of 5,070 WAV files ranked B).
 * `page` probe: `record_apis` — when the page of a record on Zenodo, Hugging Face or the
   Internet Archive answers 401/403, the platform's API is asked for the record and
   `availability` passes if it is there.

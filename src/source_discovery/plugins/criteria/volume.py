@@ -83,6 +83,18 @@ class VolumeCriterion(Criterion):
                 suffix = f" in {', '.join(sorted(wanted))} (of {float(value or 0):,.0f})"
                 value = part * self.params.tokens_per_byte if self.params.metric == "tokens" else part
                 details["value"] = value
+        if data.get("scope") == "record" and data.get("no_text"):
+            formats = ", ".join(data.get("other_formats") or []) or "unknown formats"
+            files = int(data.get("files") or 0)
+            plural = "file" if files == 1 else "files"
+            return self.result(
+                Status.FAIL,
+                score=0.0,
+                confidence=0.8,
+                details={**details, "value": 0, "no_text": True, "formats": data.get("other_formats") or []},
+                evidence=cite,
+                message=f"no text: none of the record's {files:,} {plural} holds text ({formats})",
+            )
         if not value:
             unopened = data.get("unopened_bytes")
             if unopened:
@@ -94,7 +106,8 @@ class VolumeCriterion(Criterion):
                 details=details,
                 evidence=cite,
                 message=(
-                    f"no plain-text files; {float(unopened):,.0f} bytes in archives and documents were not opened"
+                    f"no plain-text files; {float(unopened):,.0f} bytes in archives, documents and tables "
+                    "were not opened"
                     if unopened
                     else "volume could not be estimated"
                 ),
@@ -128,8 +141,8 @@ class VolumeCriterion(Criterion):
                 details=details,
                 evidence=cite,
                 message=(
-                    f"at least {pretty} in plain-text files; {float(unopened):,.0f} bytes in archives "
-                    "and documents were not opened"
+                    f"at least {pretty} in plain-text files; {float(unopened):,.0f} bytes in archives, "
+                    "documents and tables were not opened"
                 ),
             )
         if value < minimum:

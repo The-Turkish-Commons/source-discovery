@@ -289,9 +289,20 @@ class VolumeProbe(Probe):
             "declared_files": declared_data.get("files"),
             "text_bytes": text_bytes,
             "data_bytes": data_bytes,
-            "unopened_bytes": (content_data.get("archive_bytes") or 0) + (content_data.get("document_bytes") or 0)
+            "unopened_bytes": sum(
+                content_data.get(key) or 0 for key in ("archive_bytes", "document_bytes", "table_bytes")
+            )
             or None,
             "files_classified": bool(content_data.get("files_classified")),
+            # Sorted files of which none can hold text: audio, images, code …
+            "no_text": bool(
+                content_data.get("files_classified")
+                and content_data.get("files")
+                and not text_bytes
+                and not any(content_data.get(k) for k in ("archive_bytes", "document_bytes", "table_bytes"))
+            ),
+            "files": content_data.get("files"),
+            "other_formats": content_data.get("other_formats") or [],
             "by_language": content_data.get("by_language") or {},
             "estimated_pages": None,
             "estimated_text_bytes": None,

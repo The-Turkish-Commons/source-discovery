@@ -270,6 +270,10 @@ prioritization:
         - when: "labels.sector == 'kamu' and criteria.license.status == 'pass'"
           multiply: 1.1
           reason: openly licensed public-sector source
+        # A record whose files are all audio, images, code … holds no text for a corpus.
+        - when: "default(criteria.volume.details.no_text, false)"
+          exclude: true
+          reason: the record holds no text
 
 reporting:
   title: The Turkish Commons — source discovery report

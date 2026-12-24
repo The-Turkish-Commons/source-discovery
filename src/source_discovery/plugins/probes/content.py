@@ -15,9 +15,10 @@ language, quality, privacy and volume describe the *record* and not the platform
   configuration in the wanted language as a text sample.
 * **Zenodo** records: the file list of the REST API record. Text files (plain text,
   CSV, JSON Lines, XML, HTML …) give text samples, read through the files API that
-  Zenodo's robots.txt opens to crawlers, and the text volume; compressed archives and
-  documents (PDF, Word) are reported by size but not opened, and README, licence and
-  citation files are not taken for content.
+  Zenodo's robots.txt opens to crawlers, and the text volume; compressed archives,
+  documents (PDF, Word) and spreadsheets or tabular files (Excel, Parquet, SPSS …) are
+  reported by size but not opened; README, licence and citation files are not taken
+  for content. A record with none of these (audio, images, code only) holds no text.
 
 Only record-scope sources (see ``verification.scope``) are sampled. Other platforms
 can be supported by any probe plugin that provides the ``content`` evidence kind with
@@ -53,6 +54,11 @@ TEXT_EXTENSIONS = frozenset(
 )  # fmt: skip
 ARCHIVE_EXTENSIONS = frozenset({"zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar"})
 DOCUMENT_EXTENSIONS = frozenset({"pdf", "doc", "docx", "odt", "rtf", "epub"})
+# Spreadsheets and tabular data: they may hold text (answers, word lists, Parquet text columns).
+TABLE_EXTENSIONS = frozenset(
+    {"xlsx", "xls", "ods", "parquet", "arrow", "feather", "avro", "orc", "sqlite", "sqlite3", "db", "sav", "dta",
+     "rdata", "rda", "rds"}
+)  # fmt: skip
 # Documentation, not content: README.md, LICENSE.txt, CITATION.cff …
 _META_FILE = re.compile(
     r"^(?:readme|license|licence|copying|citation|changelog|codemeta|metadata|notice|authors)\b", re.IGNORECASE
@@ -63,7 +69,7 @@ _ZENODO_RECORD = re.compile(r"^/(?:records?|api/records)/(\d+)/?$")
 
 
 def file_role(name: str) -> str:
-    """``text``, ``archive``, ``document``, ``meta`` or ``other`` for a record's file name."""
+    """``text``, ``archive``, ``document``, ``table``, ``meta`` or ``other`` (audio, images, code …)."""
     base = name.rsplit("/", 1)[-1]
     extension = base.rsplit(".", 1)[-1].lower() if "." in base else ""
     if _META_FILE.match(base):
@@ -74,6 +80,8 @@ def file_role(name: str) -> str:
         return "archive"
     if extension in DOCUMENT_EXTENSIONS:
         return "document"
+    if extension in TABLE_EXTENSIONS:
+        return "table"
     return "other"
 
 
@@ -354,12 +362,17 @@ class ContentProbe(Probe):
         files = [f for f in record.get("files") or [] if isinstance(f, dict) and f.get("key")]
         bytes_by_role: dict[str, int] = {}
         texts: list[dict[str, Any]] = []
+        other_formats: dict[str, int] = {}
         for item in files:
-            role = file_role(str(item["key"]))
+            key = str(item["key"])
+            role = file_role(key)
             size = int(item.get("size") or 0)
             bytes_by_role[role] = bytes_by_role.get(role, 0) + size
             if role == "text":
                 texts.append(item)
+            elif role == "other":
+                extension = key.rsplit(".", 1)[-1].lower() if "." in key.rsplit("/", 1)[-1] else "(none)"
+                other_formats[extension] = other_formats.get(extension, 0) + 1
         data.update(
             {
                 "files": len(files),
@@ -368,7 +381,9 @@ class ContentProbe(Probe):
                 "text_bytes": bytes_by_role.get("text") or None,
                 "archive_bytes": bytes_by_role.get("archive") or None,
                 "document_bytes": bytes_by_role.get("document") or None,
+                "table_bytes": bytes_by_role.get("table") or None,
                 "other_bytes": bytes_by_role.get("other") or None,
+                "other_formats": sorted(other_formats, key=lambda e: -other_formats[e])[:5],
                 "files_classified": True,
             }
         )

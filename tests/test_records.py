@@ -437,7 +437,9 @@ def test_record_file_roles_and_text() -> None:
     assert file_role("data/corpus.jsonl") == "text"
     assert file_role("ekler.zip") == "archive"
     assert file_role("tez.pdf") == "document"
-    assert file_role("veri.xlsx") == "other"
+    assert file_role("veri.xlsx") == "table"
+    assert file_role("train.parquet") == "table"
+    assert file_role("01_1_010.wav") == "other"
     sentence = "Bu, yirmi karakterden uzun bir Türkçe cümledir."
     csv_body = f'id;metin;puan\n1;"{sentence}";4\n2;"{sentence} Bir daha.";5\n' * 5
     assert sentence in file_text("veri.csv", csv_body, max_chars=10_000)
@@ -503,3 +505,18 @@ def test_zenodo_record_with_small_text_files_and_large_archives(
     volume = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/46").id)["volume"]
     assert volume.status.value != "fail", volume.message  # not "too small": the archive was not opened
     assert volume.message.startswith("at least 120,000 text_bytes in plain-text files")
+
+
+def test_zenodo_record_of_audio_files_holds_no_text(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    record = zenodo_record(47, [(f"{i:02d}_1_010.wav", 300_000) for i in range(12)] + [("README.md", 2_000)])
+    zenodo_site(web, record, {})
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish")
+    run(pipeline)
+    source = only_source(pipeline, "https://zenodo.org/records/47")
+    volume = pipeline.catalog.results(source.id)["volume"]
+    assert volume.status.value == "fail"
+    assert volume.message == "no text: none of the record's 13 files holds text (wav)"
+    priority = pipeline.catalog.priority(source.id)
+    assert priority is not None
+    assert priority.excluded
+    assert any("holds no text" in reason for reason in priority.reasons)
