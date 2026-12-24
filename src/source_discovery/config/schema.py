@@ -216,7 +216,16 @@ class DiscovererConfig(PluginInstance):
 
 class DiscoveryConfig(_Section):
     enabled: bool = True
-    max_candidates: int = 1000
+    max_candidates: int = Field(default=1000, description="New sources per run, shared by all discoverers.")
+    reserve_share: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Share of max_candidates kept for the discoverers that have not run yet, split equally "
+            "among them, so that the first ones cannot use up the whole budget."
+        ),
+    )
     concurrency: int = 2
     unit: Literal["keep", "site", "page"] = "keep"
     include_hosts: list[str] = Field(default_factory=list)

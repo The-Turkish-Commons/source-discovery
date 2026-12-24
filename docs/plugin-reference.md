@@ -192,6 +192,7 @@ Searches Zenodo records and emits their landing pages.
 | `sort` | str | `"mostrecent"` |  |
 | `size` | int | `25` | Page size; Zenodo allows more than 25 only with an access token. |
 | `max_results` | int | `1000` |  |
+| `min_size_bytes` | int | `0` | Skip records whose files add up to less: a dataset of a few kilobytes is mostly a placeholder or an advertisement (Zenodo carries SEO spam). |
 | `extra_params` | dict[str, str] | `{}` |  |
 | `token_env` | str \| null | `"ZENODO_TOKEN"` | Environment variable holding an optional Zenodo personal access token (higher rate limits and page sizes). Without it the public API is used anonymously. |
 

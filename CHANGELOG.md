@@ -29,7 +29,9 @@ All notable changes to this project are documented here. The format follows
 * `http.api_user_agent`: API requests identify the software (`SourceDiscovery/x.y.z`)
   instead of the crawler (`SourceDiscoveryBot/x.y.z`); Zenodo and DOAJ refuse user
   agents containing "Bot". Robots.txt matching still uses `robots_agent`.
-* Zenodo discoverer: an optional access token (`ZENODO_TOKEN`).
+* Zenodo discoverer: an optional access token (`ZENODO_TOKEN`); `min_size_bytes` skips
+  records of a few kilobytes (on Zenodo mostly placeholders and SEO spam — the Turkish
+  Commons profile skips records under 100 KB).
 * Discovery errors include the API's own error message.
 * Licence statements are recognised without diacritics ("Creative Commons Atif",
   "Tum haklari saklidir"); undeclared windows-1254 / ISO-8859-9 Turkish pages are decoded
@@ -64,6 +66,10 @@ All notable changes to this project are documented here. The format follows
   larger pages were refused with HTTP 400.
 * Hugging Face discoverer: repository sizes are requested (`expand[]=mainSize`), so
   datasets whose viewer and card give no size still have a volume.
+* The discovery budget (`discovery.max_candidates`) is no longer used up by the first
+  discoverers: `discovery.reserve_share` (half by default) is kept for the discoverers
+  that have not run yet. In a Turkish Commons run the two Hugging Face discoverers took
+  all 1,000 places and DOAJ, the Internet Archive and Wikidata found nothing.
 * News sitemaps and sitemaps listing fewer than `min_sitemap_urls` pages no longer make a
   site "too small": the volume is reported as unknown ("at least …").
 * Language detection ignores lists of names in many languages and scripts (a wiki's

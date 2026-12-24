@@ -27,6 +27,14 @@ class ZenodoParams(Params):
         default=25, ge=1, le=100, description="Page size; Zenodo allows more than 25 only with an access token."
     )
     max_results: int = 1000
+    min_size_bytes: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Skip records whose files add up to less: a dataset of a few kilobytes is mostly a "
+            "placeholder or an advertisement (Zenodo carries SEO spam)."
+        ),
+    )
     extra_params: dict[str, str] = Field(default_factory=dict)
     token_env: str | None = Field(
         default="ZENODO_TOKEN",
@@ -74,12 +82,13 @@ class ZenodoDiscoverer(Discoverer):
 
     async def discover(self, ctx: DiscoveryContext) -> AsyncIterator[Candidate]:
         limit = min(self.params.max_results, ctx.limit)
-        page, seen = 1, 0
+        page, seen, scanned = 1, 0, 0
+        max_scanned = 5 * max(limit, 1)  # when most records are skipped, do not page forever
         query = self.query()
         token = os.environ.get(self.params.token_env, "").strip() if self.params.token_env else ""
         headers = {"Authorization": f"Bearer {token}"} if token else None
         size = self.params.size if token else min(self.params.size, 25)
-        while seen < limit:
+        while seen < limit and scanned < max_scanned:
             params: dict[str, Any] = {"q": query, "size": size, "page": page, "sort": self.params.sort}
             if self.params.resource_type:
                 params["type"] = self.params.resource_type
@@ -101,8 +110,11 @@ class ZenodoDiscoverer(Discoverer):
                 )
                 if not url:
                     continue
-                seen += 1
+                scanned += 1
                 claims = record_claims(record)
+                if self.params.min_size_bytes and (claims.get("size_bytes") or 0) < self.params.min_size_bytes:
+                    continue
+                seen += 1
                 kind = RESOURCE_KINDS.get(str(claims.get("resource_type")), SourceKind.DATASET)
                 stats = record.get("stats") or {}
                 yield ctx.candidate(

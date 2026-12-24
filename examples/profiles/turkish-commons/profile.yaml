@@ -94,6 +94,9 @@ discovery:
         query: "language:tur"
         resource_type: dataset
         max_results: 200
+        # Zenodo carries SEO spam ("official domain" notices, course price lists) as
+        # datasets of a few kilobytes; they are of no use for a corpus anyway.
+        min_size_bytes: 102400
     # Journals that publish in Turkish (journals from Türkiye that publish only in
     # English are not useful for a Turkish corpus).
     - id: doaj_turkish

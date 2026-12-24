@@ -180,7 +180,8 @@ Installed packages that declare entry points are found automatically; see
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | |
-| `max_candidates` | `1000` | per run, across discoverers |
+| `max_candidates` | `1000` | new sources per run, shared by all discoverers |
+| `reserve_share` | `0.5` | share of `max_candidates` kept for the discoverers that have not run yet, split equally among them, so that the first discoverers cannot use up the budget |
 | `concurrency` | `2` | discoverers running in parallel |
 | `unit` | `keep` | `site` normalises every candidate to its site root, `page` keeps URLs |
 | `include_hosts`, `exclude_hosts` | `[]` | host suffix patterns: `gov.tr`, `.gov.tr` and `*.gov.tr` match `gov.tr` and its sub-domains; `=www.example.org` matches one host |

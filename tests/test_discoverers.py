@@ -389,3 +389,65 @@ def test_discovery_limit(make_pipeline: Callable[..., Pipeline], limit: int) -> 
     pipeline = make_pipeline("default")
     asyncio.run(pipeline.run(stages=["discover"], limit=limit))
     assert pipeline.catalog.count_sources() == limit
+
+
+def test_first_discoverers_do_not_use_up_the_budget(make_pipeline: Callable[..., Pipeline]) -> None:
+    many = [f"https://a{i}.example.org/" for i in range(30)]
+    others = [f"https://b{i}.example.org/" for i in range(30)]
+    overrides = [
+        "discovery.discoverers.seeds.enabled=false",
+        "discovery.discoverers.first.plugin=seeds",
+        f"discovery.discoverers.first.params={json.dumps({'urls': many})}",
+        "discovery.discoverers.second.plugin=seeds",
+        f"discovery.discoverers.second.params={json.dumps({'urls': others})}",
+        "discovery.max_candidates=20",
+        "discovery.concurrency=1",
+    ]
+    pipeline = make_pipeline("default", overrides, seeds=False)
+    stats = asyncio.run(pipeline.run(stages=["discover"])).stats["discover"]
+
+    by_discoverer = stats["by_discoverer"]
+    # 20 × reserve_share 0.5 / 2 discoverers = 5 kept for the second one
+    assert by_discoverer["first"]["new"] == 15
+    assert by_discoverer["first"]["budget_reached"] == 1
+    assert by_discoverer["second"]["new"] == 5
+    assert pipeline.catalog.count_sources() == 20
+
+
+def test_budget_without_reserve(make_pipeline: Callable[..., Pipeline]) -> None:
+    urls = [f"https://a{i}.example.org/" for i in range(30)]
+    overrides = [
+        "discovery.discoverers.seeds.enabled=false",
+        "discovery.discoverers.first.plugin=seeds",
+        f"discovery.discoverers.first.params={json.dumps({'urls': urls})}",
+        "discovery.discoverers.second.plugin=seeds",
+        f"discovery.discoverers.second.params={json.dumps({'urls': ['https://b.example.org/']})}",
+        "discovery.max_candidates=20",
+        "discovery.concurrency=1",
+        "discovery.reserve_share=0",
+    ]
+    pipeline = make_pipeline("default", overrides, seeds=False)
+    stats = asyncio.run(pipeline.run(stages=["discover"])).stats["discover"]
+    assert stats["by_discoverer"]["first"]["new"] == 20
+    assert stats["by_discoverer"]["second"]["new"] == 0
+
+
+def test_zenodo_skips_tiny_records(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    def record(record_id: int, title: str, sizes: list[int]) -> dict[str, Any]:
+        return {
+            "id": record_id,
+            "links": {"self_html": f"https://zenodo.org/records/{record_id}"},
+            "metadata": {"title": title, "resource_type": {"type": "dataset"}, "access_right": "open"},
+            "files": [{"key": f"f{i}.csv", "size": size} for i, size in enumerate(sizes)],
+        }
+
+    hits = [
+        record(1, "Z-Library resmî: tek gerçek alan adı", [39_889]),
+        record(2, "Dershane fiyatları", [1_581, 3_444]),
+        record(3, "Türkçe haber derlemi", [80_000, 900_000]),
+    ]
+    pages = {"1": {"hits": {"hits": hits}}, "2": {"hits": {"hits": []}}}
+    web.add("zenodo.org", "/api/records", lambda request: httpx.Response(200, json=pages[request.url.params["page"]]))
+    pipeline, stats = discover(make_pipeline, "zenodo", {"query": "language:tur", "min_size_bytes": 102_400})
+    assert list(by_uri(pipeline)) == ["https://zenodo.org/records/3"]
+    assert stats["by_discoverer"]["under_test"]["new"] == 1
