@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+* `language` criterion: catalogue records (datasets, archive items, collections,
+  documents, repositories) are judged by the languages declared in their catalogue
+  metadata instead of the language of the hosting platform's page text, which made, for
+  example, Turkish datasets on Hugging Face and Turkish items on the Internet Archive
+  fail. The `declared_only_kinds` parameter is replaced by `catalog_kinds`; the new
+  `declared_match` parameter chooses between `any` and `majority`.
+
 ## [0.1.0] — 2026-12-24
 
 First public version.

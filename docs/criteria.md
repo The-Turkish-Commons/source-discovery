@@ -153,11 +153,24 @@ wins), for example a review flag for official works:
 ### language
 
 Passes when the wanted `languages` make up at least `min_share` of the sampled text
-(warning above `warn_share`). With less than `min_chars` of text the result is
-`on_insufficient_text`; for datasets, repositories, APIs and files (`declared_only_kinds`)
-the declared languages are used instead. Detection uses a built-in stop-word / character
-model or, with the `lang` extra, [py3langid](https://github.com/adbar/py3langid);
-`candidates` restricts detection to plausible languages.
+(warning above `warn_share`). Detection uses a built-in stop-word / character model or,
+with the `lang` extra, [py3langid](https://github.com/adbar/py3langid); `candidates`
+restricts detection to plausible languages.
+
+**Catalogue records.** The landing page of a dataset on Hugging Face, an item on the
+Internet Archive or a record in a repository describes the content instead of containing
+it, and its text is mostly in the platform's own language. For the kinds listed in
+`catalog_kinds` (`dataset`, `collection`, `document`, `repository`, `api`, `file`), the
+languages declared in the record's catalogue metadata (language tags, language fields)
+therefore take precedence over the page text when there are any. With
+`declared_match: any` (the default) the criterion passes when a wanted language is
+declared, with a score equal to the share of wanted languages among the declared ones,
+so multilingual records rank below monolingual ones; with `majority` the `min_share` /
+`warn_share` thresholds apply to that share. Websites are always judged by their text.
+
+With less than `min_chars` of text and no catalogue declaration, the languages a page
+declares (`<html lang>`, metadata) give at most a warning; without any declaration the
+result is `on_insufficient_text`.
 
 ### quality
 
