@@ -43,8 +43,36 @@ PARKED_PATTERN = (
 )
 
 
+class RecordApi(Params):
+    """A data platform's documented API for one record, used when its page refuses our crawler."""
+
+    pattern: str = Field(description="Regular expression for the record's URI, with named groups.")
+    api: str = Field(description="API URL template; {name} is replaced by the named group.")
+
+
+DEFAULT_RECORD_APIS = [
+    {
+        "pattern": r"^https?://(?:www\.)?zenodo\.org/records?/(?P<id>\d+)/?$",
+        "api": "https://zenodo.org/api/records/{id}",
+    },
+    {
+        "pattern": r"^https?://huggingface\.co/datasets/(?P<repo>[^/?#]+/[^/?#]+)/?$",
+        "api": "https://huggingface.co/api/datasets/{repo}",
+    },
+    {"pattern": r"^https?://archive\.org/details/(?P<id>[^/?#]+)/?$", "api": "https://archive.org/metadata/{id}"},
+]
+
+
 class PageParams(Params):
     keep_headers: list[str] = Field(default_factory=lambda: list(DEFAULT_HEADERS))
+    record_apis: list[RecordApi] = Field(
+        default_factory=lambda: [RecordApi.model_validate(item) for item in DEFAULT_RECORD_APIS],
+        description=(
+            "When the page of a record answers 401 or 403 (some platforms refuse crawlers on their "
+            "pages, e.g. Zenodo), the record's API is asked instead: availability then reports "
+            "whether the record can be reached through the channel meant for programs."
+        ),
+    )
     max_external_links: int = 300
     maintenance_pattern: str = Field(default=MAINTENANCE_PATTERN, description="Marks a maintenance page.")
     parked_pattern: str = Field(default=PARKED_PATTERN, description="Marks a parked domain.")
@@ -108,9 +136,27 @@ class PageProbe(Probe):
                     "external_hosts": sorted({host_of(u) for u in external})[: self.params.max_external_links],
                 }
             )
-        return self.draft(
-            ctx, data, subject=result.final_url or ctx.source.uri, artifacts=[ctx.landing_artifact], confidence=1.0
-        )
+        artifacts = [ctx.landing_artifact]
+        if result.status in (401, 403) and not result.error:
+            api = self._record_api(ctx.source.uri)
+            if api:
+                answer, ref = await ctx.fetch(api, purpose="api", max_bytes=20_000_000)
+                data["api"] = {
+                    "url": api,
+                    "status": answer.status,
+                    "ok": answer.ok,
+                    "error": answer.error,
+                    "elapsed_ms": round(answer.elapsed * 1000),
+                }
+                artifacts.append(ref)
+        return self.draft(ctx, data, subject=result.final_url or ctx.source.uri, artifacts=artifacts, confidence=1.0)
+
+    def _record_api(self, uri: str) -> str | None:
+        for entry in self.params.record_apis:
+            match = re.match(entry.pattern, uri)
+            if match:
+                return entry.api.format(**{k: v for k, v in match.groupdict().items() if v is not None})
+        return None
 
     def _placeholder(self, title: str, text: str) -> str | None:
         """``maintenance`` or ``parked`` when the page stands in for the site, else ``None``."""

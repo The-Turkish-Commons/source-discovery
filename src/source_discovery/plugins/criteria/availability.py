@@ -74,6 +74,19 @@ class AvailabilityCriterion(Criterion):
                 Status.FAIL, score=0.0, details=details, evidence=cite, message=f"unreachable: {page.get('error')}"
             )
         if not 200 <= status < 300:
+            api = page.get("api") or {}
+            if api.get("ok"):
+                return self.result(
+                    Status.PASS,
+                    score=1.0,
+                    confidence=0.8,
+                    details={**details, "api": api},
+                    evidence=cite,
+                    message=(
+                        f"available through the platform API (HTTP {api.get('status')}); "
+                        f"its page refuses our crawler (HTTP {status})"
+                    ),
+                )
             return self.result(Status.FAIL, score=0.0, details=details, evidence=cite, message=f"HTTP {status}")
         if self.params.require_html and not page.get("is_html"):
             return self.result(

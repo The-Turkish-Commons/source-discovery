@@ -56,7 +56,9 @@ class VolumeCriterion(Criterion):
             minimum, target = float(self.params.min), float(self.params.target)
         else:
             if data.get("scope") == "record":
-                value = data.get("text_bytes") or data.get("data_bytes") or data.get("declared_bytes")
+                # Declared sizes include binary files; once the files are sorted they are not used.
+                declared = None if data.get("files_classified") else data.get("declared_bytes")
+                value = data.get("text_bytes") or data.get("data_bytes") or declared
             else:
                 value = data.get("declared_bytes") or data.get("estimated_text_bytes")
             minimum, target = _value(self.params.min), _value(self.params.target)
@@ -82,13 +84,20 @@ class VolumeCriterion(Criterion):
                 value = part * self.params.tokens_per_byte if self.params.metric == "tokens" else part
                 details["value"] = value
         if not value:
+            unopened = data.get("unopened_bytes")
+            if unopened:
+                details["unopened_bytes"] = unopened
             return self.result(
                 self.params.on_unknown,
                 score=0.5 if self.params.on_unknown != "unknown" else None,
                 confidence=0.2,
                 details=details,
                 evidence=cite,
-                message="volume could not be estimated",
+                message=(
+                    f"no plain-text files; {float(unopened):,.0f} bytes in archives and documents were not opened"
+                    if unopened
+                    else "volume could not be estimated"
+                ),
             )
         value = float(value)
         low, high = math.log10(max(minimum, 1.0)), math.log10(max(target, minimum + 1.0))
@@ -107,6 +116,21 @@ class VolumeCriterion(Criterion):
                 details=details,
                 evidence=cite,
                 message=f"at least {pretty}: the sitemaps list only {listed} page{'' if listed == 1 else 's'}",
+            )
+        unopened = data.get("unopened_bytes") if data.get("scope") == "record" else None
+        if value < minimum and unopened and value + unopened >= minimum:
+            # Only the record's plain-text files were measured; its archives may hold the rest.
+            details.update({"incomplete": True, "unopened_bytes": unopened})
+            return self.result(
+                self.params.on_unknown,
+                score=0.5 if self.params.on_unknown != "unknown" else None,
+                confidence=0.3,
+                details=details,
+                evidence=cite,
+                message=(
+                    f"at least {pretty} in plain-text files; {float(unopened):,.0f} bytes in archives "
+                    "and documents were not opened"
+                ),
             )
         if value < minimum:
             return self.result(

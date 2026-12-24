@@ -13,6 +13,11 @@ language, quality, privacy and volume describe the *record* and not the platform
   configurations are named after languages (``tr``, ``tur_Latn``, ``20231101.tr``,
   ``en-tr``); plus, when the dataset viewer API is reachable, the first rows of a
   configuration in the wanted language as a text sample.
+* **Zenodo** records: the file list of the REST API record. Text files (plain text,
+  CSV, JSON Lines, XML, HTML …) give text samples, read through the files API that
+  Zenodo's robots.txt opens to crawlers, and the text volume; compressed archives and
+  documents (PDF, Word) are reported by size but not opened, and README, licence and
+  citation files are not taken for content.
 
 Only record-scope sources (see ``verification.scope``) are sampled. Other platforms
 can be supported by any probe plugin that provides the ``content`` evidence kind with
@@ -22,7 +27,9 @@ with ``kind='content'`` into ``ctx.scratch['content_samples']``.
 
 from __future__ import annotations
 
+import csv
 import html
+import io
 import json
 import re
 from typing import Any, ClassVar
@@ -38,6 +45,96 @@ from source_discovery.verification.base import Probe, ProbeContext, Sample
 
 _PRE = re.compile(r"<pre[^>]*>(.*?)(?:</pre>|$)", re.IGNORECASE | re.DOTALL)
 _TEXT_FORMATS = {"djvutxt", "text", "plain text"}
+
+# File extensions by what a record's file can say about its text.
+TEXT_EXTENSIONS = frozenset(
+    {"txt", "text", "csv", "tsv", "tab", "json", "jsonl", "ndjson", "xml", "tei", "html", "htm", "xhtml", "md",
+     "markdown", "rst", "srt", "vtt", "conllu", "conll", "tex", "sgml"}
+)  # fmt: skip
+ARCHIVE_EXTENSIONS = frozenset({"zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar"})
+DOCUMENT_EXTENSIONS = frozenset({"pdf", "doc", "docx", "odt", "rtf", "epub"})
+# Documentation, not content: README.md, LICENSE.txt, CITATION.cff …
+_META_FILE = re.compile(
+    r"^(?:readme|license|licence|copying|citation|changelog|codemeta|metadata|notice|authors)\b", re.IGNORECASE
+)
+_JSON_STRING = re.compile(r'"((?:[^"\\]|\\.){20,})"')
+_TAG = re.compile(r"<[^>]+>")
+_ZENODO_RECORD = re.compile(r"^/(?:records?|api/records)/(\d+)/?$")
+
+
+def file_role(name: str) -> str:
+    """``text``, ``archive``, ``document``, ``meta`` or ``other`` for a record's file name."""
+    base = name.rsplit("/", 1)[-1]
+    extension = base.rsplit(".", 1)[-1].lower() if "." in base else ""
+    if _META_FILE.match(base):
+        return "meta"
+    if extension in TEXT_EXTENSIONS:
+        return "text"
+    if extension in ARCHIVE_EXTENSIONS:
+        return "archive"
+    if extension in DOCUMENT_EXTENSIONS:
+        return "document"
+    return "other"
+
+
+def file_text(name: str, body: str, *, max_chars: int, complete: bool = True) -> str:
+    """The natural-language text of a file, by format (tabular cells, JSON strings, markup-free text)."""
+    extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if extension in ("json", "jsonl", "ndjson"):
+        rows: list[Any] = []
+        if extension == "json" and complete:
+            try:
+                rows = [json.loads(body)]
+            except ValueError:
+                rows = []
+        else:
+            for line in body.splitlines()[:5000]:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+        text = row_text(rows, max_chars)
+        if not text:  # truncated or malformed JSON: its long string literals
+            strings = []
+            for match in _JSON_STRING.finditer(body[: max_chars * 4]):
+                try:
+                    strings.append(json.loads(f'"{match.group(1)}"'))
+                except ValueError:
+                    continue
+            text = row_text(strings, max_chars)
+        return text
+    if extension in ("csv", "tsv", "tab"):
+        sample = body[:4096]
+        delimiter = "\t" if extension in ("tsv", "tab") or sample.count("\t") > sample.count(",") else ","
+        if extension == "csv" and sample.count(";") > max(sample.count(","), sample.count("\t")):
+            delimiter = ";"
+        reader = csv.reader(io.StringIO(body), delimiter=delimiter)
+        long_cells: list[str] = []
+        all_cells: list[str] = []
+        try:
+            for row in reader:
+                for cell in row:
+                    cell = cell.strip()
+                    if any(ch.isalpha() for ch in cell):
+                        all_cells.append(cell)
+                        if len(cell) >= 20 and not cell.startswith(("http://", "https://")):
+                            long_cells.append(cell)
+                if sum(map(len, all_cells)) > max_chars * 2:
+                    break
+        except csv.Error:
+            pass
+        text = "\n".join(long_cells)
+        return (text if len(text) >= 200 else " ".join(all_cells))[:max_chars]
+    if extension in ("html", "htm", "xhtml"):
+        from source_discovery.core.text import HtmlDocument
+
+        return HtmlDocument(body).main_text()[:max_chars]
+    if extension in ("xml", "tei", "sgml"):
+        text = html.unescape(_TAG.sub(" ", body))
+    else:
+        text = body
+    text = re.sub(r"[ \t]+", " ", text)
+    return re.sub(r"\n\s*\n+", "\n\n", text).strip()[:max_chars]
 
 
 def viewer_props(page: str) -> dict[str, Any]:
@@ -150,6 +247,7 @@ class ContentParams(Params):
     max_bytes: int = Field(default=2_000_000, description="Download limit per content sample.")
     internet_archive: bool = True
     huggingface: bool = True
+    zenodo: bool = True
     hf_rows_api: str | None = Field(
         default="https://datasets-server.huggingface.co",
         description="Hugging Face dataset viewer API used for first rows; null to disable.",
@@ -178,6 +276,8 @@ class ContentProbe(Probe):
             return await self._internet_archive(ctx)
         if self.params.huggingface and host_matches(host, "huggingface.co"):
             return await self._huggingface(ctx)
+        if self.params.zenodo and host_matches(host, "zenodo.org"):
+            return await self._zenodo(ctx)
         return None
 
     def _preferred(self, ctx: ProbeContext) -> list[str]:
@@ -227,6 +327,65 @@ class ContentProbe(Probe):
                 entry.update({"chars": len(text), "truncated": result.truncated})
                 if text:
                     samples.append(Sample(url, result, None, text, ref, kind="content"))
+                    artifacts.append(ref)
+            else:
+                entry["error"] = result.error or f"HTTP {result.status}"
+            data["samples"].append(entry)
+        ctx.scratch["content_samples"] = samples
+        return self.draft(ctx, data, artifacts=artifacts, confidence=0.9 if samples else 0.6)
+
+    # -- Zenodo --------------------------------------------------------------------
+    async def _zenodo(self, ctx: ProbeContext) -> EvidenceDraft | None:
+        match = _ZENODO_RECORD.match(urlsplit(ctx.source.uri).path)
+        if not match:
+            return None
+        record_id = match.group(1)
+        url = f"https://zenodo.org/api/records/{record_id}"
+        listing, listing_ref = await ctx.fetch(url, purpose="api", max_bytes=20_000_000)
+        data: dict[str, Any] = {"platform": "zenodo", "record": record_id, "samples": []}
+        artifacts: list[ArtifactRef | None] = [listing_ref]
+        if not listing.ok:
+            data["error"] = listing.error or f"HTTP {listing.status}"
+            return self.draft(ctx, data, artifacts=artifacts, confidence=0.2)
+        try:
+            record = listing.json() or {}
+        except ValueError:
+            record = {}
+        files = [f for f in record.get("files") or [] if isinstance(f, dict) and f.get("key")]
+        bytes_by_role: dict[str, int] = {}
+        texts: list[dict[str, Any]] = []
+        for item in files:
+            role = file_role(str(item["key"]))
+            size = int(item.get("size") or 0)
+            bytes_by_role[role] = bytes_by_role.get(role, 0) + size
+            if role == "text":
+                texts.append(item)
+        data.update(
+            {
+                "files": len(files),
+                "text_files": len(texts),
+                # Only plain text formats count as text; archives and documents are not opened.
+                "text_bytes": bytes_by_role.get("text") or None,
+                "archive_bytes": bytes_by_role.get("archive") or None,
+                "document_bytes": bytes_by_role.get("document") or None,
+                "other_bytes": bytes_by_role.get("other") or None,
+                "files_classified": True,
+            }
+        )
+        texts.sort(key=lambda f: -int(f.get("size") or 0))  # the largest files say most about the content
+        samples: list[Sample] = []
+        for item in texts[: self.params.max_samples]:
+            name = str(item["key"])
+            link = (item.get("links") or {}).get("self") or f"{url}/files/{quote(name)}/content"
+            result, ref = await ctx.fetch(
+                str(link), purpose="api", max_bytes=self.params.max_bytes, archive=ctx.config.store_bodies
+            )
+            entry: dict[str, Any] = {"url": str(link), "file": name, "status": result.status}
+            if result.ok:
+                text = file_text(name, result.text(), max_chars=self.params.max_chars, complete=not result.truncated)
+                entry.update({"chars": len(text), "truncated": result.truncated})
+                if text:
+                    samples.append(Sample(str(link), result, None, text, ref, kind="content"))
                     artifacts.append(ref)
             else:
                 entry["error"] = result.error or f"HTTP {result.status}"

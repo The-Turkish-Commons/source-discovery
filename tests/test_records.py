@@ -18,6 +18,8 @@ from source_discovery.pipeline import Pipeline
 from source_discovery.plugins.probes.content import (
     claimed_sizes,
     config_sizes,
+    file_role,
+    file_text,
     languages_by_config,
     row_text,
     viewer_props,
@@ -327,3 +329,177 @@ def test_dataset_size_falls_back_to_the_repository(make_pipeline: Callable[..., 
     content = pipeline.store.latest(source.id)["content"]
     assert content.data["sizes_from"] == "repository"
     assert content.data["records"] is None
+
+
+def zenodo_record(record_id: int, files: list[tuple[str, int]]) -> dict[str, Any]:
+    api = f"https://zenodo.org/api/records/{record_id}"
+    return {
+        "id": record_id,
+        "links": {"self": api, "self_html": f"https://zenodo.org/records/{record_id}"},
+        "metadata": {
+            "title": "Türkçe haber derlemi",
+            "license": {"id": "cc-by-4.0"},
+            "language": "tur",
+            "resource_type": {"type": "dataset"},
+            "access_right": "open",
+        },
+        "files": [{"key": key, "size": size, "links": {"self": f"{api}/files/{key}/content"}} for key, size in files],
+        "stats": {"unique_downloads": 100},
+    }
+
+
+def refuse_bots(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[[httpx.Request], httpx.Response]:
+    """Like Zenodo: user agents containing 'Bot' are refused, on the pages and the API alike."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if "Bot" in request.headers.get("user-agent", ""):
+            return httpx.Response(403, text="Forbidden", headers={"content-type": "text/html"})
+        return handler(request)
+
+    return respond
+
+
+def zenodo_site(web: MockWeb, record: dict[str, Any], contents: dict[str, str]) -> None:
+    record_id = record["id"]
+    found = {"hits": {"hits": [record]}}
+    empty: dict[str, Any] = {"hits": {"hits": []}}
+    web.add(
+        "zenodo.org",
+        "/api/records",
+        refuse_bots(lambda r: httpx.Response(200, json=found if r.url.params["page"] == "1" else empty)),
+    )
+    web.add("zenodo.org", f"/api/records/{record_id}", refuse_bots(json_handler(record)))
+    robots_txt = "User-agent: *\nDisallow: /api\nAllow: /api/records/*/files\nCrawl-delay: 10\n"
+    web.add(
+        "zenodo.org",
+        "/robots.txt",
+        refuse_bots(lambda r: httpx.Response(200, text=robots_txt, headers={"content-type": "text/plain"})),
+    )
+    page = html_page("Türkçe haber derlemi | Zenodo", paragraphs(TEXT_EN, 3))
+    web.add(
+        "zenodo.org",
+        f"/records/{record_id}",
+        refuse_bots(lambda r: httpx.Response(200, text=page, headers={"content-type": "text/html"})),
+    )
+    for key, body in contents.items():
+        web.add(
+            "zenodo.org",
+            f"/api/records/{record_id}/files/{key}/content",
+            refuse_bots(
+                lambda r, body=body: httpx.Response(
+                    200, text=body, headers={"content-type": "application/octet-stream"}
+                )
+            ),
+        )
+
+
+def test_zenodo_record_is_judged_by_its_files(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    record = zenodo_record(42, [("haberler.jsonl", 900_000), ("README.md", 3_000), ("ekler.zip", 5_000_000)])
+    rows = "\n".join(json.dumps({"id": i, "metin": TEXT_TR}, ensure_ascii=False) for i in range(40))
+    zenodo_site(web, record, {"haberler.jsonl": rows, "README.md": "# Dataset\n\n" + TEXT_EN})
+
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish")
+    run(pipeline)
+    source = only_source(pipeline, "https://zenodo.org/records/42")
+    results = pipeline.catalog.results(source.id)
+
+    availability = results["availability"]
+    assert availability.status.value == "pass", availability.message
+    assert "platform API" in availability.message
+    assert "HTTP 403" in availability.message
+    assert "refused (HTTP 403)" in results["robots"].message
+    language = results["language"]
+    assert language.status.value == "pass", language.message
+    assert language.details["basis"] == "content"
+    assert results["volume"].details["value"] == 900_000  # the JSON Lines file, not the README or the archive
+    assert results["quality"].status.value not in ("skipped", "unknown"), results["quality"].message
+    content = pipeline.store.latest(source.id)["content"].data
+    assert content["text_files"] == 1
+    assert content["archive_bytes"] == 5_000_000
+    assert [s["file"] for s in content["samples"]] == ["haberler.jsonl"]
+    assert "/api/records/42/files/README.md/content" not in web.paths_requested("zenodo.org")
+
+
+def test_zenodo_record_without_text_files(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    record = zenodo_record(43, [("derlem.zip", 3_458_340_317), ("tablolar.xlsx", 80_000), ("README.md", 2_000)])
+    zenodo_site(web, record, {})
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish")
+    run(pipeline)
+    source = only_source(pipeline, "https://zenodo.org/records/43")
+    volume = pipeline.catalog.results(source.id)["volume"]
+    assert volume.details["value"] is None  # the archive's size is not taken for text
+    assert "were not opened" in volume.message
+
+
+def test_record_file_roles_and_text() -> None:
+    assert file_role("README.md") == "meta"
+    assert file_role("CITATION.cff") == "meta"
+    assert file_role("data/corpus.jsonl") == "text"
+    assert file_role("ekler.zip") == "archive"
+    assert file_role("tez.pdf") == "document"
+    assert file_role("veri.xlsx") == "other"
+    sentence = "Bu, yirmi karakterden uzun bir Türkçe cümledir."
+    csv_body = f'id;metin;puan\n1;"{sentence}";4\n2;"{sentence} Bir daha.";5\n' * 5
+    assert sentence in file_text("veri.csv", csv_body, max_chars=10_000)
+    truncated = json.dumps([{"metin": sentence}, {"metin": sentence * 3}], ensure_ascii=False)[:-30]
+    assert sentence in file_text("veri.json", truncated, max_chars=10_000, complete=False)
+    tei = f"<TEI><text><p>{html.escape(sentence)} &amp; daha fazlası</p></text></TEI>"
+    assert file_text("derlem.xml", tei, max_chars=10_000) == f"{sentence} & daha fazlası"
+
+
+def test_multilingual_zenodo_record_with_a_turkish_part(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    record = zenodo_record(44, [("pairs.csv", 2_000_000)])
+    languages = [{"id": "eng"}, {"id": "spa"}, {"id": "deu"}, {"id": "tur"}]
+    hit = {**record, "metadata": {**record["metadata"], "languages": languages, "language": None}}
+    rows = "id,text\n" + "".join(f'{i},"{TEXT_EN.strip()}"\n' for i in range(60))
+    zenodo_site(web, record, {"pairs.csv": rows})
+    found = {"hits": {"hits": [hit]}}
+    web.add(
+        "zenodo.org",
+        "/api/records",
+        refuse_bots(
+            lambda r: httpx.Response(200, json=found if r.url.params["page"] == "1" else {"hits": {"hits": []}})
+        ),
+    )
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish")
+    run(pipeline)
+    language = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/44").id)["language"]
+    # The profile judges declarations by majority (warn_share 0.3): one of four is too few.
+    assert language.status.value == "fail", language.message
+    assert (
+        language.message == "sampled text in en, the rest unsampled: catalogue declares en, es, de, tr (1 of 4 wanted)"
+    )
+
+
+def test_bilingual_zenodo_record_sampled_in_the_other_language(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    record = zenodo_record(45, [("pairs.csv", 2_000_000)])
+    hit = {**record, "metadata": {**record["metadata"], "languages": [{"id": "eng"}, {"id": "tur"}], "language": None}}
+    rows = "id,text\n" + "".join(f'{i},"{TEXT_EN.strip()}"\n' for i in range(60))
+    zenodo_site(web, record, {"pairs.csv": rows})
+    found = {"hits": {"hits": [hit]}}
+    web.add(
+        "zenodo.org",
+        "/api/records",
+        refuse_bots(
+            lambda r: httpx.Response(200, json=found if r.url.params["page"] == "1" else {"hits": {"hits": []}})
+        ),
+    )
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish")
+    run(pipeline)
+    language = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/45").id)["language"]
+    assert language.status.value == "warn", language.message  # en + tr: half the declared languages
+    assert "catalogue declares en, tr (1 of 2 wanted)" in language.message
+
+
+def test_zenodo_record_with_small_text_files_and_large_archives(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    record = zenodo_record(46, [("ornek.txt", 120_000), ("tutanaklar.zip", 400_000_000)])
+    zenodo_site(web, record, {"ornek.txt": TEXT_TR * 40})
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish")
+    run(pipeline)
+    volume = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/46").id)["volume"]
+    assert volume.status.value != "fail", volume.message  # not "too small": the archive was not opened
+    assert volume.message.startswith("at least 120,000 text_bytes in plain-text files")

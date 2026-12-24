@@ -451,3 +451,43 @@ def test_zenodo_skips_tiny_records(make_pipeline: Callable[..., Pipeline], web: 
     pipeline, stats = discover(make_pipeline, "zenodo", {"query": "language:tur", "min_size_bytes": 102_400})
     assert list(by_uri(pipeline)) == ["https://zenodo.org/records/3"]
     assert stats["by_discoverer"]["under_test"]["new"] == 1
+
+
+def test_zenodo_rdm_format(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    hit = {
+        "id": 77,
+        "links": {"self_html": "https://zenodo.org/records/77"},
+        "metadata": {
+            "title": "Multilingual news article similarity dataset",
+            "languages": [{"id": "eng"}, {"id": "spa"}, {"id": "tur"}],
+            "rights": [{"id": "cc-by-4.0"}, {"id": "gpl-3.0-or-later"}],
+            "resource_type": {"id": "publication-article"},
+            "creators": [{"name": "A", "affiliations": [{"name": "Ordu University"}]}],
+        },
+        "access": {"record": "public", "files": "public", "status": "open"},
+        "files": {"count": 2, "entries": {"data.csv": {"size": 13_000_000}, "codebook.pdf": {"size": 400_000}}},
+        "pids": {"doi": {"identifier": "10.5281/zenodo.77"}},
+        "stats": {"all_versions": {"unique_downloads": 900}},
+    }
+    pages = {"1": {"hits": {"hits": [hit]}}, "2": {"hits": {"hits": []}}}
+    seen: list[httpx.Request] = []
+
+    def records(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=pages[request.url.params["page"]])
+
+    web.add("zenodo.org", "/api/records", records)
+    pipeline, _ = discover(make_pipeline, "zenodo", {"query": "language:tur"})
+    assert seen[0].headers["accept"] == "application/vnd.inveniordm.v1+json"
+    source = by_uri(pipeline)["https://zenodo.org/records/77"]
+    claims = source.metadata["claims"]["under_test"]
+    assert claims["languages"] == ["eng", "spa", "tur"]  # the legacy format gives only "eng"
+    assert claims["license"] == "cc-by-4.0"
+    assert claims["licenses"] == ["cc-by-4.0", "gpl-3.0-or-later"]
+    assert claims["size_bytes"] == 13_400_000
+    assert claims["formats"] == ["csv", "pdf"]
+    assert claims["doi"] == "10.5281/zenodo.77"
+    assert claims["access_right"] == "open"
+    assert claims["publisher"] == "Ordu University"
+    assert source.kind == "document"
+    assert source.priority_hint > 0

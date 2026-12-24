@@ -61,7 +61,11 @@ class RobotsCriterion(Criterion):
                 score=1.0,
                 details=details,
                 evidence=cite,
-                message=f"no robots.txt (HTTP {data.get('status')}): no restrictions",
+                message=(
+                    f"robots.txt refused (HTTP {data.get('status')}): no restrictions (RFC 9309)"
+                    if data.get("status") in (401, 403)
+                    else f"no robots.txt (HTTP {data.get('status')}): no restrictions"
+                ),
             )
         if product_token(agent) != product_token(str(data.get("agent", ""))):
             explicit = (data.get("ai_agents") or {}).get("explicit_groups", {})

@@ -418,3 +418,18 @@ def test_placeholder_pages(
         assert availability.status.value == "fail"
     else:
         assert availability.status.value == "pass"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("mit-license", "MIT"),  # Zenodo's identifier
+        ("agpl-3.0-or-later", "AGPL-3.0-or-later"),
+        ("eupl-1.2", "EUPL-1.2"),
+        ("GNU Affero General Public License v3", "AGPL-3.0-or-later"),
+    ],
+)
+def test_more_licence_identifiers(value: str, expected: str) -> None:
+    found = KB.licenses.resolve(value)
+    assert found is not None
+    assert found.id == expected

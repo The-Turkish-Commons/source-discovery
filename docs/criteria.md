@@ -43,7 +43,7 @@ The parameter tables of every probe and criterion are in
 | `language` | `language` | Language shares of the landing page and sampled internal pages (lines that read as running text; lists of names in many languages are ignored), declared languages |
 | `quality` | `quality` | Text metrics of sampled pages (word counts, symbol ratio, duplicate lines, stop-word ratio …) |
 | `volume` | `volume` | Sites: sitemap URL counts (sampling nested sitemaps), MediaWiki / WordPress statistics when sitemaps are missing or incomplete, declared sizes, average text size, estimated pages / text bytes / tokens. Records: the size of the record's content (text files, dataset sizes, per language) |
-| `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows |
+| `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows, Zenodo text files (plain text, CSV, JSON Lines, XML …, read through the files API; archives and documents are sized but not opened) |
 | `access` | `access` | APIs, OAI-PMH, CKAN, bulk downloads, git repositories, feeds, sitemaps; login walls, paywalls, CAPTCHAs/bot challenges, JavaScript-only pages, HTTPS |
 | `privacy` | `privacy` | Counts and density of personal-data matches (validated where possible), masked examples, privacy policy link, user-generated content signals |
 | `terms` | `terms` | Terms / legal pages and the sentences that restrict or permit AI use, scraping, reproduction or commercial use, and attribution requirements |
@@ -68,7 +68,10 @@ or the private-network guard. Temporary failures — timeouts, connection errors
 429 and 5xx answers, an unavailable robots.txt — are `unknown` (`on_transient`) and the
 source is verified again after `verification.retry_errors_after`. `offsite_redirect` decides what a redirect to another
 registrable domain means; `max_response_ms` turns slow answers into a warning;
-`require_html` fails non-HTML landing pages. A landing page that stands in for the site
+`require_html` fails non-HTML landing pages. When the page of a record on a data platform
+answers 401 or 403 (Zenodo refuses crawlers on its pages), the `page` probe asks the
+platform's API for the record (`record_apis`: Zenodo, Hugging Face, Internet Archive) and
+the criterion passes if the record is available there. A landing page that stands in for the site
 — a maintenance or "coming soon" notice, recognised by the `page` probe's
 `maintenance_pattern` in its title or in a short page — is `unknown` by default
 (`on_maintenance`) and the source is verified again later; a parked domain offered for
@@ -214,6 +217,11 @@ the kinds listed in `catalog_kinds` (`dataset`, `collection`, `document`, `repos
    ones, so multilingual records rank below monolingual ones; with `majority` the
    `min_share` / `warn_share` thresholds apply to that share.
 
+A content sample is the start of a file, so it may miss the part of a multilingual
+record in a wanted language. When the sample is in another language and the catalogue
+declares several languages including a wanted one, the catalogue decides (as in step 3)
+but the result is at most `warn`.
+
 Websites are always judged by their text.
 
 With less than `min_chars` of text and no catalogue declaration, the languages a page
@@ -256,7 +264,10 @@ than `min_sitemap_urls` pages, the probe asks the site's platform
 post and page counts. A site whose sitemaps may be incomplete is never called too small:
 the criterion reports `on_unknown` ("at least …") instead of `fail`. A record: the size of its own content — text files of an archived item,
 the data size of a dataset (from the platform), or declared sizes; never the hosting
-platform's sitemaps. With `languages`, only the part of a record in those languages
+platform's sitemaps. Once the `content` probe has sorted a record's files, only plain
+text files count: the declared size of all files would count archives, PDFs and
+spreadsheets as text. A record whose text files are too small but whose archives or
+documents could hold the rest is reported as `on_unknown` ("at least …"). With `languages`, only the part of a record in those languages
 counts when its size is known per language. `metric` selects `text_bytes`, `pages` or
 `tokens`; the score grows logarithmically from `min` (below: `fail`) to `target`
 (score 1).

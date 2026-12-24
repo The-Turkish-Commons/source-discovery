@@ -192,6 +192,7 @@ Searches Zenodo records and emits their landing pages.
 | `sort` | str | `"mostrecent"` |  |
 | `size` | int | `25` | Page size; Zenodo allows more than 25 only with an access token. |
 | `max_results` | int | `1000` |  |
+| `rdm_format` | bool | `true` | Ask for InvenioRDM's JSON, which lists all languages of a record (the legacy format only the first, so a multilingual dataset with a Turkish part looks English). |
 | `min_size_bytes` | int | `0` | Skip records whose files add up to less: a dataset of a few kilobytes is mostly a placeholder or an advertisement (Zenodo carries SEO spam). |
 | `extra_params` | dict[str, str] | `{}` |  |
 | `token_env` | str \| null | `"ZENODO_TOKEN"` | Environment variable holding an optional Zenodo personal access token (higher rate limits and page sizes). Without it the public API is used anonymously. |
@@ -242,6 +243,7 @@ Samples the content and reads the declared sizes of records on data platforms.
 | `max_bytes` | int | `2000000` | Download limit per content sample. |
 | `internet_archive` | bool | `true` |  |
 | `huggingface` | bool | `true` |  |
+| `zenodo` | bool | `true` |  |
 | `hf_rows_api` | str \| null | `"https://datasets-server.huggingface.co"` | Hugging Face dataset viewer API used for first rows; null to disable. |
 | `prefer_languages` | list[str] | `[]` | Configurations in these languages are sampled first; defaults to vars.languages. |
 
@@ -300,6 +302,7 @@ Fetches the landing page (robots.txt is obeyed) and archives the response body.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `keep_headers` | list[str] | `["content-type", "content-length", "content-language", "last-modified", "etag…` |  |
+| `record_apis` | list[RecordApi] | `[{"pattern": "^https?://(?:www\\.)?zenodo\\.org/records?/(?P<id>\\d+)/?$", "a…` | When the page of a record answers 401 or 403 (some platforms refuse crawlers on their pages, e.g. Zenodo), the record's API is asked instead: availability then reports whether the record can be reached through the channel meant for programs. |
 | `max_external_links` | int | `300` |  |
 | `maintenance_pattern` | str | `"\\bbak[ıi]m(?:da\|dad[ıi]r\|day[ıi]z)\\b\|bak[ıi]m [çc]al[ıi][şs]mas[ıi]\|yap[ıi…` | Marks a maintenance page. |
 | `parked_pattern` | str | `"(?:this\|the) domain (?:name )?(?:is\|may be) for sale\|buy this domain\|domain …` | Marks a parked domain. |

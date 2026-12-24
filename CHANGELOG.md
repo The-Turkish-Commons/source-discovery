@@ -31,7 +31,18 @@ All notable changes to this project are documented here. The format follows
   agents containing "Bot". Robots.txt matching still uses `robots_agent`.
 * Zenodo discoverer: an optional access token (`ZENODO_TOKEN`); `min_size_bytes` skips
   records of a few kilobytes (on Zenodo mostly placeholders and SEO spam — the Turkish
-  Commons profile skips records under 100 KB).
+  Commons profile skips records under 100 KB); `rdm_format` (default) reads InvenioRDM's
+  JSON, which lists every language and licence of a record — the legacy format gives
+  only the first language, so 120 of 200 Turkish records looked monolingual and many
+  looked English.
+* `content` probe: Zenodo records are judged by their files. Text files (plain text,
+  CSV, JSON Lines, XML, HTML …) give samples and the text volume; archives and documents
+  are reported by size but not opened; README, licence and citation files are not taken
+  for content.
+* `page` probe: `record_apis` — when the page of a record on Zenodo, Hugging Face or the
+  Internet Archive answers 401/403, the platform's API is asked for the record and
+  `availability` passes if it is there.
+* Licences: Zenodo's `mit-license` identifier, AGPL-3.0 and EUPL-1.2.
 * Discovery errors include the API's own error message.
 * Licence statements are recognised without diacritics ("Creative Commons Atif",
   "Tum haklari saklidir"); undeclared windows-1254 / ISO-8859-9 Turkish pages are decoded
@@ -95,6 +106,16 @@ All notable changes to this project are documented here. The format follows
   `retry_errors_after` (`on_maintenance`); a parked domain fails it (`on_parked`).
   Such pages were judged like the site itself.
 * Page titles no longer include the `<title>` elements of SVG icons.
+* Zenodo records were all excluded: Zenodo answers 403 to user agents containing "Bot",
+  on its pages and its robots.txt, so `availability` failed. They are now verified
+  through the REST API (see `record_apis`).
+* Record volume no longer counts binary files as text: a Zenodo record with a 3.4 GB
+  archive was "estimated 3,458,340,317 text bytes". Text files too small next to large
+  unopened archives give "at least …" instead of "too small".
+* `language`: a multilingual record whose content sample (the start of a file) is in
+  another language is judged by its declared languages, at most `warn`, instead of
+  failing on the sample.
+* `robots`: a robots.txt that answers 401/403 is reported as refused, not missing.
 * Records: a single home or language path segment (`/tr`, `/en-us`, `/index.php`,
   `/anasayfa`) is the site itself, not a record below it.
 

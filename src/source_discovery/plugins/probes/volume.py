@@ -276,8 +276,11 @@ class VolumeProbe(Probe):
         text_bytes = content_data.get("text_bytes")
         data_bytes = content_data.get("data_bytes")
         declared_bytes = declared_data.get("size_bytes")
-        best = text_bytes or data_bytes or declared_bytes
-        basis = "content" if text_bytes else "platform" if data_bytes else "declared" if declared_bytes else None
+        # When the content probe sorted the files, binary files (archives, PDFs, spreadsheets)
+        # are known not to be text: the declared size of all files is no estimate of it.
+        fallback = None if content_data.get("files_classified") else declared_bytes
+        best = text_bytes or data_bytes or fallback
+        basis = "content" if text_bytes else "platform" if data_bytes else "declared" if fallback else None
         data: dict[str, Any] = {
             "scope": "record",
             "sitemaps_checked": [],
@@ -286,6 +289,9 @@ class VolumeProbe(Probe):
             "declared_files": declared_data.get("files"),
             "text_bytes": text_bytes,
             "data_bytes": data_bytes,
+            "unopened_bytes": (content_data.get("archive_bytes") or 0) + (content_data.get("document_bytes") or 0)
+            or None,
+            "files_classified": bool(content_data.get("files_classified")),
             "by_language": content_data.get("by_language") or {},
             "estimated_pages": None,
             "estimated_text_bytes": None,
@@ -293,5 +299,5 @@ class VolumeProbe(Probe):
             "basis": basis,
         }
         derived = [e.id for e in (declared, content) if e is not None]
-        confidence = 0.9 if text_bytes else (0.7 if (data_bytes or declared_bytes) else 0.2)
+        confidence = 0.9 if text_bytes else (0.7 if (data_bytes or fallback) else 0.2)
         return self.draft(ctx, data, derived_from=derived, method="heuristic", confidence=confidence)

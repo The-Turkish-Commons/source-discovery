@@ -135,6 +135,26 @@ class LanguageCriterion(Criterion):
                 evidence=cite,
                 message=f"only {share:.0%} in {', '.join(sorted(wanted))}; primary language {data.get('primary')}",
             )
+        primary = data.get("primary")
+        multilingual = len(claims) > 1 and any(code in wanted for code in claims)
+        if (
+            ctx.source.kind in self.params.catalog_kinds
+            and multilingual
+            and self.params.use_declared
+            and primary not in (None, "zxx", "und")
+        ):
+            # A multilingual record: the sample (the start of a file) need not reach its part
+            # in a wanted language. The catalogue decides, but the sample keeps it from passing.
+            judged = self._judge_catalogue(claims, details, cite, page=False)
+            status = Status.FAIL if judged.status == Status.FAIL else Status.WARN
+            return self.result(
+                status,
+                score=judged.score,
+                confidence=0.5,
+                details=judged.details,
+                evidence=cite,
+                message=f"sampled text in {primary}, the rest unsampled: {judged.message}",
+            )
         return self.result(
             Status.FAIL,
             score=share,
@@ -187,7 +207,9 @@ class LanguageCriterion(Criterion):
             message=f"{share:.0%} of the record's data is in {listed} ({len(sizes)} languages sized separately)",
         )
 
-    def _judge_catalogue(self, claims: list[str], details: dict[str, Any], cite: list[str]) -> CriterionResult:
+    def _judge_catalogue(
+        self, claims: list[str], details: dict[str, Any], cite: list[str], *, page: bool = True
+    ) -> CriterionResult:
         """Judge a catalogue record by the languages its metadata declares (not by the platform's page)."""
         matched = [code for code in claims if code in self._wanted]
         share = len(matched) / len(claims)
@@ -201,12 +223,12 @@ class LanguageCriterion(Criterion):
         else:
             status = Status.PASS if matched else Status.FAIL
         listed = ", ".join(claims[:6]) + ("…" if len(claims) > 6 else "")
-        page = f"; page text: {details['primary']}" if details.get("primary") else ""
+        suffix = f"; page text: {details['primary']}" if page and details.get("primary") else ""
         return self.result(
             status,
             score=share,
             confidence=0.7,
             details={**details, "basis": "catalogue", "declared_share": round(share, 4)},
             evidence=cite,
-            message=f"catalogue declares {listed} ({len(matched)} of {len(claims)} wanted){page}",
+            message=f"catalogue declares {listed} ({len(matched)} of {len(claims)} wanted){suffix}",
         )
