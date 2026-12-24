@@ -36,6 +36,21 @@ class LanguageParams(Params):
         ),
     )
     on_insufficient_text: Literal["unknown", "warn", "fail"] = "unknown"
+    separable_parts: bool = Field(
+        default=True,
+        description=(
+            "A record whose part in a wanted language is published separately (e.g. a dataset "
+            "configuration per language) passes whatever that part's share: it can be collected on "
+            "its own. The volume criterion's 'languages' then counts only that part."
+        ),
+    )
+    min_sized_share: float = Field(
+        default=0.5,
+        description=(
+            "Sizes per language are used only when the parts named after languages make up at least "
+            "this share of the record."
+        ),
+    )
 
 
 class LanguageCriterion(Criterion):
@@ -72,9 +87,19 @@ class LanguageCriterion(Criterion):
             "chars": data.get("chars", 0),
             "basis": "text",
         }
-        if self.params.use_declared and claims and ctx.source.kind in self.params.catalog_kinds:
-            return self._judge_catalogue(claims, details, cite)
-        if int(data.get("chars") or 0) < self.params.min_chars:
+        enough_text = int(data.get("chars") or 0) >= self.params.min_chars
+        if ctx.source.kind in self.params.catalog_kinds:
+            # A record: sizes per language describe all of it; a content sample only part of it;
+            # the catalogue's claims are the last resort (the platform's page text never counts).
+            content = ctx.data("content") or {}
+            sized = self._judge_sizes(content, details, cite + ctx.ids("content"))
+            if sized is not None:
+                return sized
+            if self.params.use_declared and claims and not (data.get("basis") == "content" and enough_text):
+                return self._judge_catalogue(claims, details, cite)
+        if data.get("basis") == "content":
+            details["basis"] = "content"
+        if not enough_text:
             if self.params.use_declared and declared:
                 return self.result(
                     Status.WARN if declared_match else Status.FAIL,
@@ -117,6 +142,49 @@ class LanguageCriterion(Criterion):
             details=details,
             evidence=cite,
             message=f"primary language {data.get('primary')} ({share:.0%} wanted)",
+        )
+
+    def _judge_sizes(self, content: dict[str, Any], details: dict[str, Any], cite: list[str]) -> CriterionResult | None:
+        """Judge a record by the size of its parts per language (e.g. dataset configurations)."""
+        by_language: dict[str, Any] = content.get("by_language") or {}
+        key = "bytes" if content.get("data_bytes") else "rows"
+        total = float(content.get("data_bytes") or content.get("records") or 0)
+        sizes = {lang: float(part.get(key) or 0) for lang, part in by_language.items()}
+        named = sum(sizes.values())
+        part = sum(size for lang, size in sizes.items() if lang in self._wanted)
+        if not total or not part or named < self.params.min_sized_share * total:
+            return None  # the wanted languages are not sized separately: use other evidence
+        share = min(1.0, part / total)
+        separate = sorted(
+            config for lang, item in by_language.items() if lang in self._wanted for config in item.get("separate", [])
+        )
+        listed = ", ".join(sorted(lang for lang in sizes if lang in self._wanted))
+        unit = "bytes" if key == "bytes" else "rows"
+        extra = {"basis": "sizes", "size_share": round(share, 4), "sized_languages": len(sizes), "parts": separate}
+        if self.params.separable_parts and separate:
+            return self.result(
+                Status.PASS,
+                score=1.0,
+                confidence=0.85,
+                details={**details, **extra},
+                evidence=cite,
+                message=(
+                    f"{listed} published as separate part(s) {', '.join(separate[:3])}: {part:,.0f} {unit}, "
+                    f"{share:.1%} of the record ({len(sizes)} languages)"
+                ),
+            )
+        status = Status.PASS
+        if share < self.params.warn_share:
+            status = Status.FAIL
+        elif share < self.params.min_share:
+            status = Status.WARN
+        return self.result(
+            status,
+            score=share,
+            confidence=0.8,
+            details={**details, **extra},
+            evidence=cite,
+            message=f"{share:.0%} of the record's data is in {listed} ({len(sizes)} languages sized separately)",
         )
 
     def _judge_catalogue(self, claims: list[str], details: dict[str, Any], cite: list[str]) -> CriterionResult:

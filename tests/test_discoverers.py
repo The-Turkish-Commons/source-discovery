@@ -190,13 +190,41 @@ def test_zenodo(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
         }
     }
     pages = {"1": page_one, "2": {"hits": {"hits": []}}}
-    web.add("zenodo.org", "/api/records", lambda r: httpx.Response(200, json=pages[r.url.params["page"]]))
-    pipeline, _ = discover(make_pipeline, "zenodo", {"query": "language:tur"})
+    seen: list[httpx.Request] = []
+
+    def records(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=pages[request.url.params["page"]])
+
+    web.add("zenodo.org", "/api/records", records)
+    pipeline, _ = discover(make_pipeline, "zenodo", {"query": "language:tur", "size": 100})
+    assert seen[0].url.params["size"] == "25"  # the anonymous maximum
+    assert "authorization" not in seen[0].headers
+    assert "Bot" not in seen[0].headers["user-agent"]  # an API client, not a crawler
     source = by_uri(pipeline)["https://zenodo.org/records/123"]
     assert source.kind == "dataset"
     claims = source.metadata["claims"]["under_test"]
     assert claims["size_bytes"] == 10_000_000
     assert claims["formats"] == ["gz"]
+
+
+def test_zenodo_token_and_api_errors(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = {"status": 400, "message": "A validation error occurred.", "errors": [{"field": "q", "messages": ["bad"]}]}
+    seen: list[httpx.Request] = []
+
+    def records(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(400, json=error)
+
+    web.add("zenodo.org", "/api/records", records)
+    monkeypatch.setenv("ZENODO_TOKEN", "secret-token")
+    _, stats = discover(make_pipeline, "zenodo", {"query": "language:tur", "size": 100})
+    assert seen[0].headers["authorization"] == "Bearer secret-token"
+    assert seen[0].url.params["size"] == "100"
+    assert "HTTP 400 (A validation error occurred.: ['bad'])" in stats["errors"][0]
+    assert "secret-token" not in stats["errors"][0]
 
 
 def test_huggingface_link_pagination(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

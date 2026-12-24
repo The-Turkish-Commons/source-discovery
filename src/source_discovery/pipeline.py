@@ -231,11 +231,11 @@ class Pipeline:
 
     def select_for_verification(self, *, limit: int | None = None, reverify: bool = False) -> list[Source]:
         config = self.profile.verification
-        cutoff = None if reverify else utcnow() - dt.timedelta(seconds=config.reverify_after)
-        if reverify:
-            cutoff = utcnow() + dt.timedelta(seconds=1)
+        now = utcnow()
+        cutoff = now + dt.timedelta(seconds=1) if reverify else now - dt.timedelta(seconds=config.reverify_after)
         return self.catalog.sources(
             verified_before=cutoff,
+            retry_before=now - dt.timedelta(seconds=config.retry_errors_after),
             order=config.order,
             limit=min(limit or config.max_sources, config.max_sources),
         )

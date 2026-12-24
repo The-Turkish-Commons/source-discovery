@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import Field
 
 from source_discovery.config.schema import parse_size
+from source_discovery.core.languages import normalize_languages
 from source_discovery.core.models import CriterionResult, Status
 from source_discovery.core.plugin import Params
 from source_discovery.verification.base import Criterion, CriterionContext
@@ -15,9 +16,17 @@ from source_discovery.verification.base import Criterion, CriterionContext
 
 class VolumeParams(Params):
     metric: Literal["text_bytes", "pages", "tokens"] = "text_bytes"
+    languages: list[str] = Field(
+        default_factory=list,
+        description=(
+            "When a record's size is known per language (e.g. a multilingual dataset with one "
+            "configuration per language), only the part in these languages counts."
+        ),
+    )
     min: float | str = Field(default="100KB", description="Below this the result is a failure.")
     target: float | str = Field(default="1GB", description="Score reaches 1.0 at this volume.")
     on_unknown: Literal["unknown", "warn", "pass"] = "unknown"
+    tokens_per_byte: float = 0.25
 
 
 def _value(value: float | str) -> float:
@@ -46,16 +55,31 @@ class VolumeCriterion(Criterion):
             value = data.get("estimated_tokens")
             minimum, target = float(self.params.min), float(self.params.target)
         else:
-            value = data.get("declared_bytes") or data.get("estimated_text_bytes")
+            if data.get("scope") == "record":
+                value = data.get("text_bytes") or data.get("data_bytes") or data.get("declared_bytes")
+            else:
+                value = data.get("declared_bytes") or data.get("estimated_text_bytes")
             minimum, target = _value(self.params.min), _value(self.params.target)
-        details = {
+        details: dict[str, Any] = {
             "metric": self.params.metric,
             "value": value,
             "min": minimum,
             "target": target,
+            "scope": data.get("scope"),
+            "basis": data.get("basis"),
             "sitemap_urls": data.get("sitemap_estimated_urls"),
             "declared_bytes": data.get("declared_bytes"),
         }
+        suffix = ""
+        by_language = data.get("by_language") or {}
+        wanted = set(normalize_languages(self.params.languages))
+        if wanted and by_language and self.params.metric != "pages":
+            part = sum(int(v.get("bytes") or 0) for k, v in by_language.items() if k in wanted)
+            if part:
+                details.update({"total": value, "languages": sorted(wanted)})
+                suffix = f" in {', '.join(sorted(wanted))} (of {float(value or 0):,.0f})"
+                value = part * self.params.tokens_per_byte if self.params.metric == "tokens" else part
+                details["value"] = value
         if not value:
             return self.result(
                 self.params.on_unknown,
@@ -69,8 +93,8 @@ class VolumeCriterion(Criterion):
         low, high = math.log10(max(minimum, 1.0)), math.log10(max(target, minimum + 1.0))
         score = (math.log10(max(value, 1.0)) - low) / (high - low) if high > low else 1.0
         score = max(0.0, min(1.0, score))
-        confidence = 0.8 if data.get("declared_bytes") else 0.5
-        pretty = f"{value:,.0f} {self.params.metric}"
+        confidence = 0.8 if (data.get("declared_bytes") or data.get("scope") == "record") else 0.5
+        pretty = f"{value:,.0f} {self.params.metric}{suffix}"
         if value < minimum:
             return self.result(
                 Status.FAIL,

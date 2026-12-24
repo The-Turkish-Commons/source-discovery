@@ -18,8 +18,17 @@ class QualityParams(Params):
     )
     pass_score: float = 0.75
     warn_score: float = 0.5
-    applies_to_kinds: list[str] = Field(default_factory=lambda: ["website", "collection", "document", "feed"])
+    applies_to_kinds: list[str] = Field(
+        default_factory=lambda: ["website", "collection", "document", "feed", "dataset"]
+    )
     on_not_applicable: Literal["skipped", "pass", "unknown"] = "skipped"
+    records_need_content: bool = Field(
+        default=True,
+        description=(
+            "A record (e.g. a dataset or an archived item) is only assessed when its content could "
+            "be sampled: the text of its page on a platform says nothing about the content's quality."
+        ),
+    )
 
 
 class QualityCriterion(Criterion):
@@ -41,6 +50,13 @@ class QualityCriterion(Criterion):
             return missing
         data = ctx.data("quality") or {}
         cite = ctx.ids("quality")
+        if self.params.records_need_content and data.get("scope") == "record" and data.get("basis") != "content":
+            return self.result(
+                self.params.on_not_applicable,
+                confidence=1.0,
+                evidence=cite,
+                message="no content sample for this record (its page text is not assessed)",
+            )
         metrics = data.get("metrics") or {}
         if not metrics.get("words"):
             return self.result(Status.UNKNOWN, confidence=0.0, evidence=cite, message="no text to assess")

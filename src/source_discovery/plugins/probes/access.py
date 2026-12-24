@@ -212,6 +212,9 @@ class AccessProbe(Probe):
             "js_required": js_required,
             "https": bool(page_data.get("https")),
             "status": status,
+            "landing_error": (landing.error or f"HTTP {landing.status}")
+            if landing is not None and not landing.ok
+            else (None if landing is not None else "not fetched"),
             "response_ms": page_data.get("elapsed_ms"),
             "gated": bool(declared.data.get("gated")) if declared is not None and not declared.is_error else False,
         }

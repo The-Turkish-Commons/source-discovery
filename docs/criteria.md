@@ -42,7 +42,8 @@ The parameter tables of every probe and criterion are in
 | `license` | `license` | All licence statements with method, confidence and excerpt; the selected primary licence; conflicts between families |
 | `language` | `language` | Language shares of the landing page and sampled internal pages, declared languages |
 | `quality` | `quality` | Text metrics of sampled pages (word counts, symbol ratio, duplicate lines, stop-word ratio …) |
-| `volume` | `volume` | Sitemap URL counts (sampling nested sitemaps), declared sizes, average text size, estimated pages / text bytes / tokens |
+| `volume` | `volume` | Sites: sitemap URL counts (sampling nested sitemaps), declared sizes, average text size, estimated pages / text bytes / tokens. Records: the size of the record's content (text files, dataset sizes, per language) |
+| `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows |
 | `access` | `access` | APIs, OAI-PMH, CKAN, bulk downloads, git repositories, feeds, sitemaps; login walls, paywalls, CAPTCHAs/bot challenges, JavaScript-only pages, HTTPS |
 | `privacy` | `privacy` | Counts and density of personal-data matches (validated where possible), masked examples, privacy policy link, user-generated content signals |
 | `terms` | `terms` | Terms / legal pages and the sentences that restrict or permit AI use, scraping, reproduction or commercial use, and attribution requirements |
@@ -54,14 +55,18 @@ The parameter tables of every probe and criterion are in
 A probe only runs when an enabled criterion (or a rule) needs its evidence kind. Probes
 that need the landing page reuse the `page` evidence and its artefact, so a source is
 fetched once per run; internal pages for sampling (`verification.sample_pages`) are
-picked from same-site links and fetched once for all probes.
+picked from same-site links and fetched once for all probes. For a record
+(`verification.scope`), the samples are the record's content from the `content` probe,
+or else pages whose path belongs to the record (`record_sample_pages`).
 
 ## Criteria
 
 ### availability
 
-Passes on HTTP 2xx. Fails on 4xx/5xx, network errors and fetches refused by robots.txt
-or the private-network guard. `offsite_redirect` decides what a redirect to another
+Passes on HTTP 2xx. Fails on 4xx, permanent errors and fetches refused by robots.txt
+or the private-network guard. Temporary failures — timeouts, connection errors, 408,
+429 and 5xx answers, an unavailable robots.txt — are `unknown` (`on_transient`) and the
+source is verified again after `verification.retry_errors_after`. `offsite_redirect` decides what a redirect to another
 registrable domain means; `max_response_ms` turns slow answers into a warning;
 `require_html` fails non-HTML landing pages.
 
@@ -70,8 +75,9 @@ registrable domain means; `max_response_ms` turns slow answers into a warning;
 Evaluates robots.txt for `http.robots_agent` (RFC 9309: most specific group, longest
 match, `Allow` wins ties, `*` and `$` wildcards). `scope: source` checks the source's own
 URL, `scope: root` the site root. When robots.txt cannot be fetched (5xx, network errors)
-the standard requires assuming *complete disallow*; `unreachable` decides whether that is
-a failure (default), a warning or unknown.
+the standard requires assuming *complete disallow*: nothing is crawled. `unreachable`
+decides whether that is unknown (default: the source is verified again after
+`verification.retry_errors_after`), a warning or a failure.
 
 ### ai_optout
 
@@ -119,7 +125,11 @@ The criterion checks the primary licence, in this order:
 2. a `denied` id or a licence of the `denied_families` → `fail`;
 3. an `allowed` id or a licence of the `allowed_families` whose attributes do not match
    `require_attributes` → `fail`; neither allowed nor denied → `on_other`;
-4. confidence below `min_confidence` → `warn`;
+4. confidence below `min_confidence` → `warn` (for example a licence stated by the
+   uploader of a record on an open platform: the probe's `uploaded_by_users` caps the
+   confidence of licences found for records on such hosts — `archive.org` 0.45,
+   `huggingface.co` 0.75 by default — because the uploader is not necessarily the
+   rights holder);
 5. a licence flagged for review in the knowledge base (e.g. official works) → `on_review`;
 6. statements of different licence families on the same source → `on_conflict`;
 7. otherwise → `pass`.
@@ -134,6 +144,8 @@ Answers "may I use this source for purpose X?" for each purpose in `purposes`
 A purpose is permitted when the licence has the attributes in `purpose_attributes`
 (e.g. `commercial: {commercial_use: true}`), the terms of use raise none of the
 `terms_flags` for it, and — for `ai_training` — the `optout_criterion` did not fail.
+A licence found with less confidence than `min_license_confidence` (e.g. stated by an
+uploader) only gives a warning.
 The combined status is `fail` if any purpose fails, else `unknown` if any is undecided,
 else `warn` if any needs review, else `pass`. `exceptions` are conditions that, when
 they hold, override the outcome with their status and message (the first matching one
@@ -159,14 +171,26 @@ restricts detection to plausible languages.
 
 **Catalogue records.** The landing page of a dataset on Hugging Face, an item on the
 Internet Archive or a record in a repository describes the content instead of containing
-it, and its text is mostly in the platform's own language. For the kinds listed in
-`catalog_kinds` (`dataset`, `collection`, `document`, `repository`, `api`, `file`), the
-languages declared in the record's catalogue metadata (language tags, language fields)
-therefore take precedence over the page text when there are any. With
-`declared_match: any` (the default) the criterion passes when a wanted language is
-declared, with a score equal to the share of wanted languages among the declared ones,
-so multilingual records rank below monolingual ones; with `majority` the `min_share` /
-`warn_share` thresholds apply to that share. Websites are always judged by their text.
+it, and its text is mostly in the platform's own language, so it is never used for
+the kinds listed in `catalog_kinds` (`dataset`, `collection`, `document`, `repository`,
+`api`, `file`). They are judged, in this order, by:
+
+1. **sizes per language** (`content` evidence), when the record's parts are named after
+   languages — e.g. Hugging Face configurations `tr`, `tur_Latn`, `20231101.tr`, `en-tr`
+   (a pair counts half for each language) — and those parts make up at least
+   `min_sized_share` of the record. With `separable_parts` (default) a record that
+   publishes a wanted language as a part of its own passes with score 1: that part can
+   be collected on its own, and the volume criterion's `languages` counts only it.
+   Otherwise the share of the wanted languages applies to `min_share` / `warn_share`;
+2. **the record's content** (`content` samples: an archived book's text, a dataset's first
+   rows), detected like a page's text;
+3. **the languages declared** in the catalogue metadata (language tags, language fields).
+   With `declared_match: any` (the default) the criterion passes when a wanted language
+   is declared, with a score equal to the share of wanted languages among the declared
+   ones, so multilingual records rank below monolingual ones; with `majority` the
+   `min_share` / `warn_share` thresholds apply to that share.
+
+Websites are always judged by their text.
 
 With less than `min_chars` of text and no catalogue declaration, the languages a page
 declares (`<html lang>`, metadata) give at most a warning; without any declaration the
@@ -194,14 +218,20 @@ thresholds are met (score = share of checks passed) and compares the score with
 
 Thresholds set on the criterion are re-evaluated from stored metrics (no refetch). The
 heuristics are independent re-implementations of ideas from Gopher, C4 and FineWeb.
-Kinds other than websites, collections, documents and feeds are skipped by default.
+Kinds other than websites, collections, documents, feeds and datasets are skipped by
+default. A record is assessed only from a sample of its content (`records_need_content`):
+the text of its page on a platform says nothing about the quality of the content.
 
 ### volume
 
-Estimates how much content a source offers: declared sizes (datasets), sitemap URL
-counts (nested sitemaps are sampled and extrapolated) multiplied by the average text size
-of sampled pages. `metric` selects `text_bytes`, `pages` or `tokens`; the score grows
-logarithmically from `min` (below: `fail`) to `target` (score 1).
+Estimates how much content a source offers. A site: declared sizes, sitemap URL counts
+(nested sitemaps are sampled and extrapolated) multiplied by the average text size of
+sampled pages. A record: the size of its own content — text files of an archived item,
+the data size of a dataset (from the platform), or declared sizes; never the hosting
+platform's sitemaps. With `languages`, only the part of a record in those languages
+counts when its size is known per language. `metric` selects `text_bytes`, `pages` or
+`tokens`; the score grows logarithmically from `min` (below: `fail`) to `target`
+(score 1).
 
 ### privacy
 

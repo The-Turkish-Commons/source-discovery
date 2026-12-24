@@ -90,6 +90,8 @@ class LanguageProbe(Probe):
             "declared_primary": declared_primary,
             "agreement": None if not (primary and declared_primary) else primary == declared_primary,
             "backend": self.params.backend,
+            "scope": ctx.scope,
+            "basis": "content" if any(s.kind == "content" for s in samples) else "pages",
         }
         confidence = (confidence_sum / total_chars) if total_chars else 0.0
         artifacts = [s.artifact for s in samples]

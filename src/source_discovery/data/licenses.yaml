@@ -315,7 +315,7 @@ licenses:
     aliases: ["all rights reserved", "copyright", "arr"]
     patterns:
       en: ['\ball\s+rights\s+reserved\b']
-      tr: ['\b(?:tüm|bütün|her)\s+hakk?(?:ı|ları)\s+saklıdır\b']
+      tr: ['\b(?:t[üu]m|b[üu]t[üu]n|her)\s+hakk?(?:[ıi]|lar[ıi])\s+sakl[ıi]d[ıi]r\b']
       de: ['\balle\s+rechte\s+vorbehalten\b']
       fr: ['\btous\s+droits\s+réservés\b']
       es: ['\btodos\s+los\s+derechos\s+reservados\b']

@@ -50,6 +50,22 @@ def test_match_text_multilingual(kb) -> None:  # type: ignore[no-untyped-def]
     assert "CC-BY-NC-ND-3.0" in ids
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Creative Commons Atif-GayriTicari-Turetilemez 4.0 Uluslararasi Lisansi", "CC-BY-NC-ND-4.0"),
+        ("creative commons atıf aynı lisansla paylaş 4.0", "CC-BY-SA-4.0"),
+        ("CREATIVE COMMONS ATIF 4.0 ULUSLARARASI", "CC-BY-4.0"),
+        ("Tum haklari saklidir.", "LicenseRef-All-Rights-Reserved"),
+        ("© 2026 Belediye. TÜM HAKLARI SAKLIDIR.", "LicenseRef-All-Rights-Reserved"),
+        ("Bütün hakkı saklıdır", "LicenseRef-All-Rights-Reserved"),
+        ("Creative Commons Paternite - Pas d'Utilisation Commerciale 4.0", "CC-BY-NC-4.0"),
+    ],
+)
+def test_match_text_without_diacritics(kb, text, expected) -> None:  # type: ignore[no-untyped-def]
+    assert [m.license.id for m in kb.match_text(text)] == [expected]
+
+
 def test_attributes_and_openness(kb) -> None:  # type: ignore[no-untyped-def]
     by = kb.get("CC-BY-4.0")
     nc = kb.get("CC-BY-NC-4.0")

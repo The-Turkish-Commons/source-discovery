@@ -44,6 +44,7 @@ __all__ = [
     "ProbeContext",
     "ProbeCycleError",
     "Sample",
+    "record_segments",
     "select_sample_links",
 ]
 
@@ -70,17 +71,45 @@ class ProbeCycleError(SourceDiscoveryError):
 
 @dataclass
 class Sample:
-    """A sampled page of a source."""
+    """A sampled page of a source, or a sample of a record's content (``kind='content'``)."""
 
     url: str
-    result: FetchResult
+    result: FetchResult | None
     document: HtmlDocument | None
     text: str
     artifact: ArtifactRef | None
+    kind: str = "page"
 
 
-def select_sample_links(document: HtmlDocument, count: int) -> list[str]:
-    """Deterministically choose internal content links for sampling."""
+def _segments(path: str) -> list[str]:
+    return [part.lower() for part in path.split("/") if part]
+
+
+def record_segments(uri: str) -> list[str] | None:
+    """Path segments that identify a record below a site, or ``None`` for a site root.
+
+    The first segment of a longer path is usually a section (``/datasets/``,
+    ``/details/``, ``/tr/``), so it is dropped: ``/datasets/org/name`` → ``[org, name]``,
+    which also matches the record's other views such as ``/download/name/…``.
+    """
+    segments = _segments(urlsplit(uri).path)
+    if not segments:
+        return None
+    return segments[1:] if len(segments) > 1 else segments
+
+
+def _within(path: str, segments: list[str]) -> bool:
+    parts = _segments(path)
+    size = len(segments)
+    return any(parts[i : i + size] == segments for i in range(len(parts) - size + 1))
+
+
+def select_sample_links(document: HtmlDocument, count: int, within: list[str] | None = None) -> list[str]:
+    """Deterministically choose internal content links for sampling.
+
+    With *within* (see :func:`record_segments`) only links that belong to the record
+    are considered: on a data platform, the other links lead to unrelated records.
+    """
     if count <= 0 or not document.base_url:
         return []
     base = document.base_url
@@ -97,6 +126,8 @@ def select_sample_links(document: HtmlDocument, count: int) -> list[str]:
             continue
         path = urlsplit(url).path
         if _SKIP_EXTENSIONS.search(path) or _SKIP_PATHS.search(path):
+            continue
+        if within is not None and not _within(path, within):
             continue
         preference = 0
         if not anchor.in_footer:
@@ -283,9 +314,37 @@ class ProbeContext:
         document = self.scratch.get("document")
         return document if isinstance(document, HtmlDocument) else None
 
+    @property
+    def scope(self) -> str:
+        """``site`` (the whole host) or ``record`` (a page or catalogue record below it)."""
+        if self.config.scope != "auto":
+            return self.config.scope
+        return "record" if record_segments(self.source.uri) is not None else "site"
+
+    async def content_samples(self) -> list[Sample]:
+        """Samples of a record's actual content, from the ``content`` probe (may be empty)."""
+        if self.scope != "record":
+            return []
+        if "content_samples" not in self.scratch and _current_probe.get() != "content":
+            await self.require("content")
+        found = self.scratch.get("content_samples")
+        return list(found) if isinstance(found, list) else []
+
     async def samples(self, count: int | None = None) -> list[Sample]:
-        """The landing page plus up to ``sample_pages`` internal pages."""
+        """Text samples of the source.
+
+        A site: the landing page plus up to ``sample_pages`` internal pages. A record: the
+        record's content when a ``content`` probe can sample it (a dataset's rows, an
+        archived book's text), otherwise the landing page plus up to
+        ``record_sample_pages`` pages that belong to the record.
+        """
         wanted = self.config.sample_pages if count is None else count
+        record = self.scope == "record"
+        content = await self.content_samples() if record else []
+        if content:
+            return content[: wanted + 1]
+        if record:
+            wanted = min(wanted, self.config.record_sample_pages)
         lock = self._locks.setdefault("samples", asyncio.Lock())
         async with lock:
             cached: list[Sample] | None = self.scratch.get("samples")
@@ -302,7 +361,8 @@ class ProbeContext:
                 )
                 samples.append(Sample(landing.final_url, landing, document, text, self.landing_artifact))
             if document is not None and wanted > 0:
-                for url in select_sample_links(document, wanted):
+                within = record_segments(self.source.uri) if record else None
+                for url in select_sample_links(document, wanted, within=within):
                     result, ref = await self.fetch(url, archive=self.config.store_bodies)
                     if not result.ok or not result.is_html:
                         continue

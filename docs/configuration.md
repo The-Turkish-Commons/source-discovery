@@ -120,6 +120,7 @@ holds `catalog.sqlite`, `evidence/` and `reports/`.
 | Key | Default | Meaning |
 |---|---|---|
 | `user_agent` | `SourceDiscoveryBot/<version> (+https://github.com/The-Turkish-Commons/source-discovery)` | User-Agent sent with every request |
+| `api_user_agent` | the user agent without `Bot` (`SourceDiscovery/<version> (…)`) | User-Agent of API requests (discovery back-ends, platform APIs): documented programmatic interfaces, not crawling; some APIs (Zenodo, DOAJ) refuse agents containing "Bot" |
 | `contact` | none | appended to the User-Agent (`; contact`); please set it |
 | `robots_agent` | `SourceDiscoveryBot` | product token matched against robots.txt groups |
 | `respect_robots` | `true` | obey robots.txt for verification fetches; disable only for your own sites |
@@ -200,16 +201,26 @@ provenance and the metadata claims of each.
 | `max_sources` | `200` | sources verified per run |
 | `order` | `priority` | `priority` (discovery hint), `oldest`, `newest`, `random` |
 | `reverify_after` | `30d` | sources verified more recently are skipped unless `--reverify` |
+| `retry_errors_after` | `1d` | sources that were temporarily unreachable (timeouts, 5xx, robots.txt unavailable) are verified again after this delay |
 | `concurrency` | `4` | sources verified in parallel (per-host politeness still applies) |
 | `source_timeout` | `300` | seconds per source |
 | `sample_pages` | `3` | internal pages sampled besides the landing page (language, quality, privacy) |
+| `scope` | `auto` | `site`: a source stands for its whole host; `record`: for one page or catalogue record (a dataset, an archived item); `auto`: a URL with a path is a record, a site root is a site |
+| `record_sample_pages` | `2` | pages of a record sampled when its content cannot be sampled directly |
 | `store_bodies` | `true` | store fetched bodies as artefacts |
 | `max_artifact_bytes` | `5MB` | larger bodies are not archived |
 | `probes` | all built-ins | probe instances; configure parameters or disable probes here |
 | `criteria` | | criterion instances with extra keys `description` and `applies_when` |
 
 Only the probes required by enabled criteria run; a probe that is not listed is created
-with default parameters when needed. A criterion with `applies_when` is evaluated only
+with default parameters when needed.
+
+**Sites and records.** A site is sampled across its host and its volume is estimated
+from its sitemaps. A record — a dataset on Hugging Face, an item on the Internet
+Archive, a page below a site — is judged by its own content: the `content` probe reads
+the record's text or rows and the sizes the platform declares for it, and only pages
+that belong to the record are sampled when that is not possible. Unrelated pages of the
+platform and the platform's sitemaps are never used for a record. A criterion with `applies_when` is evaluated only
 when the condition is true (`skipped` when false or undecidable), for example:
 
 ```yaml

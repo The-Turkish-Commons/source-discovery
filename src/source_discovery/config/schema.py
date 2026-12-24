@@ -7,6 +7,7 @@ parameters are validated by the plugins themselves when they are instantiated.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -129,6 +130,15 @@ class ProfileMeta(_Section):
 
 class HttpConfig(_Section):
     user_agent: str = DEFAULT_USER_AGENT
+    api_user_agent: str | None = Field(
+        default=None,
+        description=(
+            "User agent for API requests (discovery back-ends, platform APIs): these are documented "
+            "programmatic interfaces, not crawling, and some (Zenodo, DOAJ) refuse user agents "
+            "containing 'Bot'. Default: the user agent without 'Bot' in its product token "
+            "('SourceDiscovery/x.y.z (…)')."
+        ),
+    )
     robots_agent: str = Field(default="SourceDiscoveryBot", description="Product token used for robots.txt matching.")
     contact: str | None = Field(default=None, description="Contact URL or address added to the user agent.")
     timeout: float = 20.0
@@ -168,9 +178,17 @@ class HttpConfig(_Section):
 
     @property
     def full_user_agent(self) -> str:
-        if self.contact and self.contact not in self.user_agent:
-            return f"{self.user_agent} contact: {self.contact}"
-        return self.user_agent
+        return self._with_contact(self.user_agent)
+
+    @property
+    def full_api_user_agent(self) -> str:
+        agent = self.api_user_agent or re.sub(r"^(\S*?)Bot(?=/|\s|$)", r"\1", self.user_agent, count=1)
+        return self._with_contact(agent or self.user_agent)
+
+    def _with_contact(self, agent: str) -> str:
+        if self.contact and self.contact not in agent:
+            return f"{agent} contact: {self.contact}"
+        return agent
 
 
 class DataConfig(_Section):
@@ -221,15 +239,35 @@ class VerificationConfig(_Section):
     concurrency: int = 4
     max_sources: int = 200
     reverify_after: float = Field(default=30 * 86400, description="Seconds (or '30d').")
+    retry_errors_after: float = Field(
+        default=86400,
+        description=(
+            "Sources whose last verification failed for a temporary reason (timeout, connection "
+            "failure, HTTP 5xx/429, unavailable robots.txt) are verified again after this long."
+        ),
+    )
     order: Literal["priority", "oldest", "newest", "random"] = "priority"
     source_timeout: float = 300.0
     sample_pages: int = 3
+    scope: Literal["auto", "site", "record"] = Field(
+        default="auto",
+        description=(
+            "What a source stands for. 'site': the whole host (sample pages anywhere on it, "
+            "estimate volume from its sitemaps). 'record': one page or catalogue record, e.g. a "
+            "dataset on a data platform (samples come from the record's content or its own pages, "
+            "never from unrelated pages of the platform). 'auto': a source whose URL has a path is "
+            "a record, a site root is a site."
+        ),
+    )
+    record_sample_pages: int = Field(
+        default=2, description="Extra pages of a record sampled when no content sample is available."
+    )
     store_bodies: bool = True
     max_artifact_bytes: int = 5_000_000
     probes: list[PluginInstance] = Field(default_factory=list)
     criteria: list[CriterionConfig] = Field(default_factory=list)
 
-    @field_validator("reverify_after", "source_timeout", mode="before")
+    @field_validator("reverify_after", "retry_errors_after", "source_timeout", mode="before")
     @classmethod
     def _duration(cls, value: Any) -> float:
         return parse_duration(value)

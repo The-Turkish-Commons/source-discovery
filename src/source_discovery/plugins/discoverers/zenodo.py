@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from typing import Any, ClassVar
 
@@ -22,9 +23,18 @@ class ZenodoParams(Params):
     communities: list[str] = Field(default_factory=list)
     open_access_only: bool = True
     sort: str = "mostrecent"
-    size: int = Field(default=100, ge=1, le=100)
+    size: int = Field(
+        default=25, ge=1, le=100, description="Page size; Zenodo allows more than 25 only with an access token."
+    )
     max_results: int = 1000
     extra_params: dict[str, str] = Field(default_factory=dict)
+    token_env: str | None = Field(
+        default="ZENODO_TOKEN",
+        description=(
+            "Environment variable holding an optional Zenodo personal access token (higher rate "
+            "limits and page sizes). Without it the public API is used anonymously."
+        ),
+    )
 
 
 def record_claims(record: dict[str, Any]) -> dict[str, Any]:
@@ -66,14 +76,17 @@ class ZenodoDiscoverer(Discoverer):
         limit = min(self.params.max_results, ctx.limit)
         page, seen = 1, 0
         query = self.query()
+        token = os.environ.get(self.params.token_env, "").strip() if self.params.token_env else ""
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        size = self.params.size if token else min(self.params.size, 25)
         while seen < limit:
-            params: dict[str, Any] = {"q": query, "size": self.params.size, "page": page, "sort": self.params.sort}
+            params: dict[str, Any] = {"q": query, "size": size, "page": page, "sort": self.params.sort}
             if self.params.resource_type:
                 params["type"] = self.params.resource_type
             if self.params.communities:
                 params["communities"] = ",".join(self.params.communities)
             params.update(self.params.extra_params)
-            data = await ctx.get_json(self.params.endpoint, params=params)
+            data = await ctx.get_json(self.params.endpoint, params=params, headers=headers)
             hits = ((data or {}).get("hits") or {}).get("hits") or []
             if not hits:
                 return

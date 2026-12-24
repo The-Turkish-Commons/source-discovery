@@ -10,7 +10,7 @@ from source_discovery.core.text import normalize_token
 _TABLE: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("af", "afr", (), ("afrikaans",)),
     ("am", "amh", (), ("amharic", "አማርኛ")),
-    ("ar", "ara", (), ("arabic", "العربية")),
+    ("ar", "ara", ("arb",), ("arabic", "العربية")),
     ("az", "aze", ("azj", "azb"), ("azerbaijani", "azərbaycanca", "azərbaycan dili")),
     ("be", "bel", (), ("belarusian", "беларуская")),
     ("bg", "bul", (), ("bulgarian", "български")),
@@ -25,7 +25,7 @@ _TABLE: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("en", "eng", (), ("english",)),
     ("eo", "epo", (), ("esperanto",)),
     ("es", "spa", (), ("spanish", "español", "castellano")),
-    ("et", "est", (), ("estonian", "eesti")),
+    ("et", "est", ("ekk",), ("estonian", "eesti")),
     ("eu", "eus", ("baq",), ("basque", "euskara")),
     ("fa", "fas", ("per", "pes"), ("persian", "farsi", "فارسی")),
     ("fi", "fin", (), ("finnish", "suomi")),
@@ -49,9 +49,9 @@ _TABLE: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("ky", "kir", (), ("kyrgyz", "kirghiz", "кыргызча")),
     ("la", "lat", (), ("latin", "latina")),
     ("lt", "lit", (), ("lithuanian", "lietuvių")),
-    ("lv", "lav", (), ("latvian", "latviešu")),
+    ("lv", "lav", ("lvs",), ("latvian", "latviešu")),
     ("mk", "mkd", ("mac",), ("macedonian", "македонски")),
-    ("mn", "mon", (), ("mongolian", "монгол")),
+    ("mn", "mon", ("khk",), ("mongolian", "монгол")),
     ("ms", "msa", ("may", "zsm"), ("malay", "bahasa melayu")),
     ("mt", "mlt", (), ("maltese", "malti")),
     ("nl", "nld", ("dut",), ("dutch", "nederlands")),
@@ -117,6 +117,38 @@ def normalize_language(value: object) -> str | None:
     if re.fullmatch(r"[a-z]{2,3}", primary):
         return primary
     return None
+
+
+_SCRIPT = re.compile(r"[A-Z][a-z]{3}")  # ISO 15924 script subtags: Latn, Arab, Cyrl …
+
+
+def known_language(value: object) -> str | None:
+    """Like :func:`normalize_language`, but only for codes and names in the built-in table."""
+    if value is None:
+        return None
+    key = normalize_token(str(value).strip())
+    if key in _SPECIAL:
+        return _SPECIAL[key]
+    return _LOOKUP.get(key)
+
+
+def config_languages(name: str) -> list[str]:
+    """Languages of a dataset configuration named after them, else ``[]``.
+
+    ``tr``, ``tur_Latn``, ``20231101.tr`` → ``[tr]``; ``en-tr`` → ``[en, tr]``; ``default``,
+    ``pretrain`` or ``en.noblocklist`` → ``[]`` (every part must be a language, a script
+    subtag or a number).
+    """
+    languages: list[str] = []
+    for token in re.split(r"[._\-\s/]+", name.strip()):
+        if not token or token.isdigit() or _SCRIPT.fullmatch(token):
+            continue
+        code = known_language(token)
+        if code is None:
+            return []
+        if code not in languages:
+            languages.append(code)
+    return languages
 
 
 def to_iso639_3(code: str) -> str | None:

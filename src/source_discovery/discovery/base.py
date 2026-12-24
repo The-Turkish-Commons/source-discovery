@@ -18,6 +18,32 @@ from source_discovery.storage.catalog import Catalog
 __all__ = ["Discoverer", "DiscoveryContext"]
 
 
+def failure(result: FetchResult) -> str:
+    """A short description of a failed API request, with the API's own error message if any."""
+    if result.error:
+        return result.error
+    reason = f"HTTP {result.status}"
+    if result.content and result.status >= 400:
+        detail = ""
+        try:
+            body = result.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            found = body.get("message") or body.get("error") or body.get("detail")
+            errors = body.get("errors")
+            if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                messages = errors[0].get("messages") or errors[0].get("message")
+                found = f"{found}: {messages}" if found else messages
+            detail = str(found or "")
+        elif not result.is_html:
+            detail = result.text()[:200]
+        detail = " ".join(detail.split())[:240]
+        if detail:
+            reason = f"{reason} ({detail})"
+    return reason
+
+
 @dataclass
 class DiscoveryContext:
     """What a discoverer may use: the polite fetcher, the catalog (read-only use) and
@@ -72,7 +98,7 @@ class DiscoveryContext:
         self.requests += 1
         data, result = await self.fetcher.fetch_json(url, params=params, headers=headers, purpose=purpose)
         if data is None:
-            raise FetchError(f"{result.final_url}: {result.error or f'HTTP {result.status}'}")
+            raise FetchError(f"{result.final_url}: {failure(result)}")
         self._archive(result)
         return data
 
@@ -86,7 +112,7 @@ class DiscoveryContext:
     ) -> str:
         result = await self.get(url, params=params, headers=headers, purpose=purpose)
         if not result.ok:
-            raise FetchError(f"{result.final_url}: {result.error or f'HTTP {result.status}'}")
+            raise FetchError(f"{result.final_url}: {failure(result)}")
         return result.text()
 
     def provenance(

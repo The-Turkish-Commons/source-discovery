@@ -95,6 +95,7 @@ ai_txt = "source_discovery.plugins.probes.ai_txt:AiTxtProbe"
 rsl = "source_discovery.plugins.probes.rsl:RslProbe"
 declared = "source_discovery.plugins.probes.declared:DeclaredProbe"
 archive = "source_discovery.plugins.probes.archive:ArchiveProbe"
+content = "source_discovery.plugins.probes.content:ContentProbe"
 
 [project.entry-points."source_discovery.criteria"]
 availability = "source_discovery.plugins.criteria.availability:AvailabilityCriterion"

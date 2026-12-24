@@ -58,29 +58,58 @@ discovery:
     - id: seeds
       params:
         files: [seeds.txt]
+    # Hugging Face: 3,600+ datasets are tagged Turkish, but a third of them are
+    # collections in dozens of languages. Mostly-Turkish datasets are listed in
+    # full; multilingual ones (whose Turkish part is judged by its own size) are
+    # capped. Speech and image datasets are skipped: this is a text corpus.
     - id: hf_turkish
       plugin: huggingface
       params:
         repo_type: datasets
         filters: ["language:tr"]
-        max_results: 300
+        max_languages: 3
+        exclude_modalities: &non_text [audio, image, video]
+        exclude_tasks: &non_text_tasks
+          - automatic-speech-recognition
+          - text-to-speech
+          - text-to-audio
+          - audio-classification
+          - image-classification
+          - image-to-text
+          - text-to-image
+          - object-detection
+        max_results: 1000
+    - id: hf_multilingual
+      plugin: huggingface
+      params:
+        repo_type: datasets
+        filters: ["language:tr"]
+        min_languages: 4
+        exclude_modalities: *non_text
+        exclude_tasks: *non_text_tasks
+        max_results: 150
     - id: zenodo_turkish
       plugin: zenodo
       params:
         query: "language:tur"
         resource_type: dataset
         max_results: 200
+    # Journals that publish in Turkish (journals from Türkiye that publish only in
+    # English are not useful for a Turkish corpus).
     - id: doaj_turkish
       plugin: doaj
       unit: site
       params:
-        query: "bibjson.language:TR OR bibjson.publisher.country:TR"
+        query: "bibjson.language:TR"
         max_results: 500
+    # Internet Archive: only items whose uploader states a licence (5,600+ of the
+    # 37,000+ Turkish texts). Uploaders are not necessarily the rights holders, so
+    # these licences are verified with low confidence and flagged for review.
     - id: archive_turkish
       plugin: internet_archive
       params:
-        query: "language:(tur OR Turkish OR Türkçe) AND mediatype:(texts OR collection)"
-        max_results: 200
+        query: "language:(tur OR Turkish OR Türkçe) AND mediatype:(texts OR collection) AND licenseurl:*"
+        max_results: 500
     - id: wikidata_public_bodies
       plugin: wikidata
       unit: site
@@ -136,11 +165,17 @@ verification:
   criteria:
     - id: language
       enabled: true
-      description: Turkish makes up most of the sampled text, or the catalogue record declares Turkish.
+      description: >-
+        Turkish makes up most of the sampled text; for a record on a data platform, most of
+        its content, or it has a separate Turkish part (e.g. a dataset configuration).
       params:
         languages: [tr]
         min_share: 0.6
         warn_share: 0.3
+        declared_match: majority
+    - id: volume
+      params:
+        languages: [tr]   # only the Turkish part of a multilingual record counts
     - id: privacy
       params:
         zero_tolerance: [payment_card, iban, tr_iban, tckn]

@@ -58,6 +58,13 @@ class UsageRightsParams(Params):
     )
     on_terms_restriction: Literal["fail", "warn"] = "warn"
     on_unknown_license: Literal["unknown", "warn", "fail"] = "unknown"
+    min_license_confidence: float = Field(
+        default=0.5,
+        description=(
+            "A licence found with less confidence (e.g. stated by the uploader of a record on an "
+            "open platform) only gives a warning."
+        ),
+    )
     exceptions: list[Exception_] = Field(default_factory=list)
 
 
@@ -149,6 +156,9 @@ class UsageRightsCriterion(Criterion):
             return {"status": "fail", "reason": f"{primary['id']} does not grant {', '.join(lacking)}"}
         if primary.get("review"):
             return {"status": "warn", "reason": f"{primary['id']} needs review"}
+        if float(primary.get("confidence", 1.0)) < self.params.min_license_confidence:
+            who = "the uploader's statement" if primary.get("uploader_declared") else "a low-confidence finding"
+            return {"status": "warn", "reason": f"{primary['id']} is only {who}: verify the rights"}
         conditions = [k for k in ("attribution", "share_alike") if attributes.get(k)]
         suffix = f" (conditions: {', '.join(conditions)})" if conditions else ""
         return {"status": "pass", "reason": f"permitted by {primary['id']}{suffix}"}

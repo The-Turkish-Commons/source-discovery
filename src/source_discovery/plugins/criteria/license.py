@@ -112,13 +112,17 @@ class LicenseCriterion(Criterion):
                 message=f"licence not in the allowed list: {label}",
             )
         if confidence < self.params.min_confidence:
+            message = f"{label} found with low confidence ({primary.get('method')})"
+            if primary.get("uploader_declared"):
+                details["uploader_declared"] = True
+                message = f"{label} stated by the uploader of the record, not necessarily the rights holder: verify"
             return self.result(
                 Status.WARN,
                 score=score,
                 confidence=confidence,
                 details=details,
                 evidence=cite,
-                message=f"{label} found with low confidence ({primary.get('method')})",
+                message=message,
             )
         if primary.get("review"):
             return self.result(

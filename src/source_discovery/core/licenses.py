@@ -9,6 +9,7 @@ criteria and rules.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -75,6 +76,27 @@ class TextMatch:
     end: int
     matched: str
     method: str
+
+
+def fold(text: str) -> str:
+    """Lower-case *text* and remove diacritics (``Atıf`` → ``atif``, ``Paylaş`` → ``paylas``).
+
+    Licence statements are often written without them (``Tum haklari saklidir``).
+    """
+    decomposed = unicodedata.normalize("NFKD", text.lower().replace("ı", "i"))
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _tolerant(word: str) -> str:
+    """A regex for *word* that also matches it written without diacritics."""
+    parts = []
+    for char in word:
+        if char.isspace():
+            parts.append(r"[\s\-]?")
+            continue
+        base = fold(char)
+        parts.append(f"[{re.escape(char)}{re.escape(base)}]" if base and base != char.lower() else re.escape(char))
+    return "".join(parts)
 
 
 def _as_list(value: Any) -> list[str]:
@@ -243,7 +265,7 @@ class LicenseKB:
 
     @staticmethod
     def _compact(value: str) -> str:
-        return re.sub(r"[\s\-–_,]+", "", value.strip().lower())
+        return re.sub(r"[\s\-–_,]+", "", fold(value.strip()))
 
     def _build_cc_long(self) -> None:
         word_map: dict[str, str] = {}
@@ -259,9 +281,7 @@ class LicenseKB:
         if not word_map:
             self._cc_long = None
             return
-        words_alt = "|".join(
-            sorted((re.escape(w).replace(r"\ ", r"[\s\-]?") for w in self._all_cc_words()), key=len, reverse=True)
-        )
+        words_alt = "|".join(sorted((_tolerant(w) for w in self._all_cc_words()), key=len, reverse=True))
         prefix_alt = "|".join(sorted(set(prefixes or ["Creative Commons"]), key=len, reverse=True))
         self._cc_long = re.compile(
             rf"(?:{prefix_alt})[\s\-–]*(?P<els>(?:(?:{words_alt})(?:[\s\-–,]+|(?=\d)|$))+)"

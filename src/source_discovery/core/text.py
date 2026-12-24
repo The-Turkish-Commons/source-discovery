@@ -82,13 +82,31 @@ def decode_bytes(
         codec = _codec(name)
         if codec and codec not in candidates:
             candidates.append(codec)
-    for codec in candidates:
+    declared = len([n for n in (charset_from_content_type(content_type), sniff_meta_charset(content)) if n])
+    for index, codec in enumerate(candidates):
         try:
-            return content.decode(codec), codec
+            text = content.decode(codec)
         except (UnicodeDecodeError, LookupError):
             continue
+        if index >= declared and codec == "cp1252" and _looks_turkish_1254(text):
+            return content.decode("cp1254", errors="replace"), "cp1254"
+        return text, codec
     last = candidates[-1] if candidates else "latin-1"
     return content.decode(last, errors="replace"), last
+
+
+# Bytes that are ğ ı ş Ğ İ Ş in windows-1254 / ISO-8859-9 read as ð ý þ Ð Ý Þ in windows-1252.
+_TR_1254_MISREAD = frozenset("ðýþÐÝÞ")
+_TR_SHARED = frozenset("çöüÇÖÜ")
+
+
+def _looks_turkish_1254(text: str) -> bool:
+    """Undeclared Turkish text in windows-1254 / ISO-8859-9 that was read as windows-1252."""
+    misread = sum(1 for c in text if c in _TR_1254_MISREAD)
+    if misread < 3:
+        return False
+    shared = sum(1 for c in text if c in _TR_SHARED)
+    return shared >= 2 or misread >= 20
 
 
 _WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*", re.UNICODE)

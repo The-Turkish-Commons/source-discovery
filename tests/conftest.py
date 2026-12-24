@@ -16,7 +16,7 @@ SEED_URLS = "[https://open.example.org/, https://closed.example.com/, https://ar
 
 @pytest.fixture(autouse=True)
 def _isolated_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("SD_PROFILE", "SD_WORKSPACE", "SD_PROFILE_PATH", "SD_CONTACT"):
+    for name in ("SD_PROFILE", "SD_WORKSPACE", "SD_PROFILE_PATH", "SD_CONTACT", "ZENODO_TOKEN"):
         monkeypatch.delenv(name, raising=False)
 
 

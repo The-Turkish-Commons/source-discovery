@@ -137,6 +137,8 @@ class QualityProbe(Probe):
         score, failed = evaluate_thresholds(metrics, self.params.thresholds)
         data = {
             "pages": len(samples),
+            "scope": ctx.scope,
+            "basis": "content" if any(s.kind == "content" for s in samples) else "pages",
             "language": primary,
             "metrics": metrics,
             "failed_checks": failed,

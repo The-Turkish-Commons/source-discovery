@@ -13,11 +13,11 @@ from source_discovery.core.errors import ConfigError, PluginError
 from source_discovery.core.models import CriterionResult, Evidence, Source, Status, utcnow
 from source_discovery.core.plugin import PluginEnv, PluginKind, PluginRegistry
 from source_discovery.evidence.base import EvidenceStore
-from source_discovery.http.fetcher import Fetcher
+from source_discovery.http.fetcher import TRANSIENT_ERROR_KINDS, TRANSIENT_STATUSES, Fetcher
 from source_discovery.rules.conditions import Condition, compile_condition
 from source_discovery.rules.context import VERIFICATION_NAMES, build_context
 from source_discovery.rules.expr import UNKNOWN
-from source_discovery.storage.catalog import Catalog
+from source_discovery.storage.catalog import TRANSIENT_PREFIX, Catalog
 from source_discovery.verification.base import Criterion, CriterionContext, Probe, ProbeContext
 
 __all__ = ["LazyProbes", "VerificationEngine", "VerificationOutcome", "VerificationStats"]
@@ -329,6 +329,10 @@ class VerificationEngine:
                 error = None
                 if page is not None and (page.is_error or page.data.get("error")):
                     error = str(page.data.get("error"))
+                    if page.data.get("error_kind") in TRANSIENT_ERROR_KINDS:
+                        error = TRANSIENT_PREFIX + error
+                elif page is not None and page.data.get("status") in TRANSIENT_STATUSES:
+                    error = f"{TRANSIENT_PREFIX}HTTP {page.data.get('status')}"
                 title = page.data.get("title") if page is not None and not page.is_error else None
                 self.catalog.update_source_status(
                     source.id,

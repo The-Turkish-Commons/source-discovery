@@ -6,7 +6,50 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+* Sites and records (`verification.scope`): a dataset, an archived item or a page below
+  a site is judged by its own content. The new `content` probe reads Internet Archive
+  text files and Hugging Face configuration sizes per language (from the dataset viewer
+  or the dataset card) and first rows. Samples of a record never include unrelated pages
+  of the platform, and its volume never comes from the platform's sitemaps.
+* `language` criterion: records are judged by their sizes per language, then by their
+  content, then by their declared languages; a separately published part in a wanted
+  language (`separable_parts`) passes. `volume` criterion: `languages` counts only the
+  part of a record in those languages.
+* Licences stated by uploaders on open platforms (`uploaded_by_users` in the licence
+  probe: Internet Archive, Hugging Face) are capped in confidence and flagged for
+  verification; `usage_rights` warns on low-confidence licences
+  (`min_license_confidence`).
+* Hugging Face discoverer: `min_languages`, `max_languages`, `exclude_modalities`,
+  `exclude_tasks`; modality tags and dataset sizes (total and per configuration) are kept
+  as claims.
+* `verification.retry_errors_after`: sources that were temporarily unreachable are
+  verified again after a day instead of after `reverify_after`.
+* `http.api_user_agent`: API requests identify the software (`SourceDiscovery/x.y.z`)
+  instead of the crawler (`SourceDiscoveryBot/x.y.z`); Zenodo and DOAJ refuse user
+  agents containing "Bot". Robots.txt matching still uses `robots_agent`.
+* Zenodo discoverer: an optional access token (`ZENODO_TOKEN`).
+* Discovery errors include the API's own error message.
+* Licence statements are recognised without diacritics ("Creative Commons Atif",
+  "Tum haklari saklidir"); undeclared windows-1254 / ISO-8859-9 Turkish pages are decoded
+  correctly.
+* The Turkish Commons profile lists mostly-Turkish Hugging Face datasets separately
+  from multilingual ones, skips speech and image datasets, only takes Internet Archive
+  items with a stated licence, and counts only the Turkish part of a record's volume.
+
 ### Fixed
+
+* Temporary failures (timeouts, connection errors, 429 and 5xx answers, an unavailable
+  robots.txt) no longer fail and exclude a source: `availability` and `robots` report
+  them as `unknown` and the source is verified again later. An unreachable robots.txt
+  is still treated as complete disallow: nothing is crawled.
+* Payment card detection no longer matches digit runs inside dates, phone numbers,
+  coordinates or identifiers: issuer prefixes and consistent grouping are required.
+* Zenodo discoverer: anonymous requests use the maximum page size Zenodo allows (25);
+  larger pages were refused with HTTP 400.
+* Hugging Face discoverer: repository sizes are requested (`expand[]=mainSize`), so
+  datasets whose viewer and card give no size still have a volume.
 
 * `language` criterion: catalogue records (datasets, archive items, collections,
   documents, repositories) are judged by the languages declared in their catalogue

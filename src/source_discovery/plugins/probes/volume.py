@@ -58,6 +58,8 @@ class VolumeProbe(Probe):
     params: VolumeParams
 
     async def collect(self, ctx: ProbeContext) -> EvidenceDraft:
+        if ctx.scope == "record":
+            return await self._record(ctx)
         robots = await ctx.require("robots")
         declared = await ctx.require("declared")
         samples = await ctx.samples()
@@ -136,7 +138,38 @@ class VolumeProbe(Probe):
             "estimated_text_bytes": estimated_text,
             "estimated_tokens": round(best_bytes * self.params.tokens_per_byte) if best_bytes else None,
         }
+        data["scope"] = "site"
+        data["text_bytes"] = estimated_text
         confidence = 0.8 if (url_count or declared_bytes) else 0.3
         return self.draft(
             ctx, data, artifacts=artifacts, derived_from=derived, method="heuristic", confidence=confidence
         )
+
+    async def _record(self, ctx: ProbeContext) -> EvidenceDraft:
+        """A record's volume: its content or declared sizes, never the host's sitemaps."""
+        declared = await ctx.require("declared")
+        content = await ctx.require("content")
+        declared_data = declared.data if declared is not None and not declared.is_error else {}
+        content_data = content.data if content is not None and not content.is_error else {}
+        text_bytes = content_data.get("text_bytes")
+        data_bytes = content_data.get("data_bytes")
+        declared_bytes = declared_data.get("size_bytes")
+        best = text_bytes or data_bytes or declared_bytes
+        basis = "content" if text_bytes else "platform" if data_bytes else "declared" if declared_bytes else None
+        data: dict[str, Any] = {
+            "scope": "record",
+            "sitemaps_checked": [],
+            "declared_bytes": declared_bytes,
+            "declared_records": declared_data.get("records") or content_data.get("records"),
+            "declared_files": declared_data.get("files"),
+            "text_bytes": text_bytes,
+            "data_bytes": data_bytes,
+            "by_language": content_data.get("by_language") or {},
+            "estimated_pages": None,
+            "estimated_text_bytes": None,
+            "estimated_tokens": round(best * self.params.tokens_per_byte) if best else None,
+            "basis": basis,
+        }
+        derived = [e.id for e in (declared, content) if e is not None]
+        confidence = 0.9 if text_bytes else (0.7 if (data_bytes or declared_bytes) else 0.2)
+        return self.draft(ctx, data, derived_from=derived, method="heuristic", confidence=confidence)

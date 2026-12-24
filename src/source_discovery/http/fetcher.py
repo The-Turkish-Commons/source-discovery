@@ -46,6 +46,11 @@ logger = logging.getLogger(__name__)
 Resolver = Callable[[str], Awaitable[list[str]]]
 
 _REDIRECTS = {301, 302, 303, 307, 308}
+#: Error kinds that say nothing about the source itself (the network, the server or its
+#: robots.txt were temporarily unavailable): such sources are verified again sooner.
+TRANSIENT_ERROR_KINDS = frozenset({"timeout", "connect", "protocol", "robots_unavailable", "http"})
+#: HTTP statuses that are temporary by definition.
+TRANSIENT_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 507, 509, 520, 521, 522, 523, 524})
 _RETRY_STATUSES = {429, 502, 503, 504}
 _DEFAULT_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
@@ -323,6 +328,8 @@ class Fetcher:
             target = normalize_url(target, strip_tracking=False)
         except (ValueError, httpx.InvalidURL) as exc:
             return FetchResult(url=url, final_url=url, error=str(exc), error_kind="invalid_url", method=method)
+        if purpose == "api" and not any(key.lower() == "user-agent" for key in headers or {}):
+            headers = {**(headers or {}), "User-Agent": self.config.full_api_user_agent}
         return await self._fetch(
             target,
             method=method.upper(),
@@ -387,13 +394,26 @@ class Fetcher:
                 allowed, reason = await self.allowed_by_robots(current)
                 if not allowed:
                     self.stats["robots_blocked"] += 1
-                    result = FetchResult(
-                        url=url,
-                        final_url=current,
-                        error=f"robots.txt: {reason}",
-                        error_kind="blocked_robots",
-                        method=method,
-                    )
+                    robots = (await self.robots(current)).robots
+                    if robots.mode == "disallow_all":
+                        # RFC 9309 §2.3.1.4: an unreachable robots.txt means "complete
+                        # disallow" for now. That is not a refusal by the site: say so.
+                        why = robots.warnings[0] if robots.warnings else "robots.txt unavailable"
+                        result = FetchResult(
+                            url=url,
+                            final_url=current,
+                            error=f"not fetched: {why}",
+                            error_kind="robots_unavailable",
+                            method=method,
+                        )
+                    else:
+                        result = FetchResult(
+                            url=url,
+                            final_url=current,
+                            error=f"robots.txt: {reason}",
+                            error_kind="blocked_robots",
+                            method=method,
+                        )
                     break
             result = await self._request_with_retries(current, current_method, max_bytes, headers)
             result.url = url
