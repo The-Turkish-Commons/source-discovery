@@ -449,7 +449,8 @@ Passes when the wanted languages make up at least `min_share` of sampled text.
 | `warn_share` | float | `0.2` | Between warn_share and min_share the result is a warning. |
 | `min_chars` | int | `200` |  |
 | `use_declared` | bool | `true` |  |
-| `declared_only_kinds` | list[str] | `["dataset", "repository", "api", "file"]` | Kinds judged from declared languages when no text could be sampled. |
+| `catalog_kinds` | list[str] | `["dataset", "collection", "document", "repository", "api", "file"]` | Kinds whose landing page describes the content instead of containing it (records on data platforms, archives and repositories): languages declared in their catalogue metadata take precedence over the language of the page text. |
+| `declared_match` | "any" \| "majority" | `"any"` | Catalogue declarations: 'any' passes when a wanted language is declared; 'majority' applies min_share / warn_share to the share of wanted languages among the declared ones. |
 | `on_insufficient_text` | "unknown" \| "warn" \| "fail" | `"unknown"` |  |
 
 ### `license`
