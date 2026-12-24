@@ -118,6 +118,54 @@ class TestLanguage:
         outcome = evaluate("language", {"languages": ["tr"]}, ctx=ctx)
         assert outcome.status == Status.PASS
 
+    @staticmethod
+    def platform_page(kind: str, claims: list[str]) -> object:
+        """A record on a platform whose page text is in English, whatever the content's language."""
+        return criterion_ctx(
+            source("https://archive.org/details/x", kind=kind),
+            language={
+                "detected": [{"lang": "en", "share": 1.0}],
+                "primary": "en",
+                "chars": 20000,
+                "pages_detected": 3,
+                "declared": ["en"],
+                "declared_claims": claims,
+            },
+        )
+
+    def test_catalogue_declaration_beats_platform_text(self) -> None:
+        outcome = evaluate("language", {"languages": ["tr"]}, ctx=self.platform_page("document", ["tr"]))
+        assert outcome.status == Status.PASS
+        assert outcome.score == 1.0
+        assert outcome.details["basis"] == "catalogue"
+        assert "page text: en" in outcome.message
+
+    def test_multilingual_catalogue_record(self) -> None:
+        claims = ["ru", "zh", "de", "tr", "fr"]
+        anywhere = evaluate("language", {"languages": ["tr"]}, ctx=self.platform_page("dataset", claims))
+        assert anywhere.status == Status.PASS
+        assert anywhere.score == pytest.approx(0.2)
+        params = {"languages": ["tr"], "declared_match": "majority", "min_share": 0.6, "warn_share": 0.2}
+        assert evaluate("language", params, ctx=self.platform_page("dataset", claims)).status == Status.WARN
+        params["warn_share"] = 0.3
+        assert evaluate("language", params, ctx=self.platform_page("dataset", claims)).status == Status.FAIL
+
+    def test_catalogue_record_without_wanted_language(self) -> None:
+        outcome = evaluate("language", {"languages": ["tr"]}, ctx=self.platform_page("dataset", ["en", "de"]))
+        assert outcome.status == Status.FAIL
+        assert outcome.score == 0.0
+
+    def test_websites_are_judged_by_their_text(self) -> None:
+        outcome = evaluate("language", {"languages": ["tr"]}, ctx=self.platform_page("website", ["tr"]))
+        assert outcome.status == Status.FAIL
+        assert outcome.details["basis"] == "text"
+
+    def test_catalogue_kinds_are_configurable(self) -> None:
+        params = {"languages": ["tr"], "catalog_kinds": ["dataset"]}
+        assert evaluate("language", params, ctx=self.platform_page("document", ["tr"])).status == Status.FAIL
+        params = {"languages": ["tr"], "use_declared": False}
+        assert evaluate("language", params, ctx=self.platform_page("dataset", ["tr"])).status == Status.FAIL
+
 
 class TestDomain:
     @pytest.mark.parametrize(

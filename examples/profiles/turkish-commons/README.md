@@ -39,7 +39,9 @@ opt-out signal, licence, usage rights for AI training, quality, volume, privacy,
 access, freshness), plus:
 
 * **language**: Turkish must make up at least 60 % of the sampled text (30 %: warning);
-  four internal pages are sampled per site;
+  four internal pages are sampled per site. Datasets, archive items and other catalogue
+  records are judged by the languages their catalogue entry declares; multilingual
+  records that include Turkish pass with a proportionally lower score;
 * **licences** ([`licenses.yaml`](licenses.yaml)): the İBB open data licence, Turkish
   attribution statements, *tüm hakları saklıdır*, and official works (*resmi eser*) as a
   licence that always needs review;

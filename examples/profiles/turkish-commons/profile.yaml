@@ -136,7 +136,7 @@ verification:
   criteria:
     - id: language
       enabled: true
-      description: Turkish makes up most of the sampled text.
+      description: Turkish makes up most of the sampled text, or the catalogue record declares Turkish.
       params:
         languages: [tr]
         min_share: 0.6
