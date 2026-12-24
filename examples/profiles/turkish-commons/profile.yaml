@@ -99,11 +99,14 @@ discovery:
         min_size_bytes: 102400
     # Journals that publish in Turkish (journals from Türkiye that publish only in
     # English are not useful for a Turkish corpus).
+    # Only journals under licences usage_rights accepts: 431 of the 488 journals that
+    # publish in Turkish use NC or ND licences and would be verified only to be excluded.
+    # Drop the second clause to list them in the report as well.
     - id: doaj_turkish
       plugin: doaj
       unit: site
       params:
-        query: "bibjson.language:TR"
+        query: 'bibjson.language:TR AND bibjson.license.type.exact:("CC BY" OR "CC BY-SA" OR "CC0" OR "Public domain")'
         max_results: 500
     # Internet Archive: only items whose uploader states a licence (5,600+ of the
     # 37,000+ Turkish texts). Uploaders are not necessarily the rights holders, so

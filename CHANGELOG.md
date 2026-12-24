@@ -43,6 +43,9 @@ All notable changes to this project are documented here. The format follows
   Internet Archive answers 401/403, the platform's API is asked for the record and
   `availability` passes if it is there.
 * Licences: Zenodo's `mit-license` identifier, AGPL-3.0 and EUPL-1.2.
+* Turkish Commons profile: DOAJ discovery asks only for journals under licences that
+  `usage_rights` accepts (`bibjson.license.type.exact`); 431 of the 488 journals that
+  publish in Turkish use NC or ND licences.
 * Discovery errors include the API's own error message.
 * Licence statements are recognised without diacritics ("Creative Commons Atif",
   "Tum haklari saklidir"); undeclared windows-1254 / ISO-8859-9 Turkish pages are decoded
