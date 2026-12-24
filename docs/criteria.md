@@ -68,7 +68,11 @@ or the private-network guard. Temporary failures — timeouts, connection errors
 429 and 5xx answers, an unavailable robots.txt — are `unknown` (`on_transient`) and the
 source is verified again after `verification.retry_errors_after`. `offsite_redirect` decides what a redirect to another
 registrable domain means; `max_response_ms` turns slow answers into a warning;
-`require_html` fails non-HTML landing pages.
+`require_html` fails non-HTML landing pages. A landing page that stands in for the site
+— a maintenance or "coming soon" notice, recognised by the `page` probe's
+`maintenance_pattern` in its title or in a short page — is `unknown` by default
+(`on_maintenance`) and the source is verified again later; a parked domain offered for
+sale fails (`on_parked`).
 
 ### robots
 

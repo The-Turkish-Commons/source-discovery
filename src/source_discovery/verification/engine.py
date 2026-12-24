@@ -333,6 +333,8 @@ class VerificationEngine:
                         error = TRANSIENT_PREFIX + error
                 elif page is not None and page.data.get("status") in TRANSIENT_STATUSES:
                     error = f"{TRANSIENT_PREFIX}HTTP {page.data.get('status')}"
+                elif page is not None and page.data.get("placeholder") == "maintenance":
+                    error = f"{TRANSIENT_PREFIX}maintenance page"
                 title = page.data.get("title") if page is not None and not page.is_error else None
                 self.catalog.update_source_status(
                     source.id,

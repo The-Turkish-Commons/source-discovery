@@ -381,3 +381,40 @@ def test_profile_shares_the_official_works_condition() -> None:
     license_rule = criteria["license"]["exceptions"][0]["when"]
     usage_rule = criteria["usage_rights"]["exceptions"][0]["when"]
     assert license_rule == usage_rule
+
+
+def test_svg_titles_are_not_the_page_title() -> None:
+    page = (
+        "<html><head><title>T.C. Trabzon Valiliği </title></head><body>"
+        "<svg><title>Erişilebilirlik Menüsü İkonu</title><path d='M0'/></svg><p>Metin</p></body></html>"
+    )
+    assert HtmlDocument(page).title == "T.C. Trabzon Valiliği"
+
+
+@pytest.mark.parametrize(
+    ("title", "body", "expected"),
+    [
+        ("Sitemiz Bakımdadır", "Web sitemizde planlı bir bakım çalışması yürütülmektedir.", "maintenance"),
+        ("Akademi", "Sitemiz şu anda bakımdadır. Kısa süre içinde yeniden hizmetinizde olacağız.", "maintenance"),
+        ("Example", "This domain is for sale! Buy this domain today.", "parked"),
+        ("Oto Servis", "Araç bakımı ve onarımı için randevu alın. " * 200, None),  # a long page about car care
+        ("Belediye", TEXT_TR * 3, None),
+    ],
+)
+def test_placeholder_pages(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, title: str, body: str, expected: str | None
+) -> None:
+    host = "yer.example.tr"
+    robots(web, host)
+    web.add(host, "/", text(html_page(title, f"<p>{body}</p>", lang="tr")))
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    availability = results_for(pipeline, f"https://{host}/")["availability"]
+    page = pipeline.store.latest(source_of(pipeline, f"https://{host}/").id)["page"].data
+    assert page["placeholder"] == expected
+    if expected == "maintenance":
+        assert availability.status.value == "unknown"
+        assert source_of(pipeline, f"https://{host}/").last_error == "transient: maintenance page"
+    elif expected == "parked":
+        assert availability.status.value == "fail"
+    else:
+        assert availability.status.value == "pass"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, ClassVar
 
 from pydantic import Field
@@ -30,9 +31,27 @@ DEFAULT_HEADERS = [
 ]
 
 
+# A placeholder instead of the site: maintenance notices, "coming soon" pages, parked domains.
+MAINTENANCE_PATTERN = (
+    r"\bbak[ıi]m(?:da|dad[ıi]r|day[ıi]z)\b|bak[ıi]m [çc]al[ıi][şs]mas[ıi]|yap[ıi]m a[şs]amas[ıi]nda|"
+    r"under (?:maintenance|construction)|maintenance mode|down for maintenance|scheduled maintenance|"
+    r"we(?:'ll| will) be back soon|coming soon|site en maintenance|wartungsarbeiten"
+)
+PARKED_PATTERN = (
+    r"(?:this|the) domain (?:name )?(?:is|may be) for sale|buy this domain|domain parking|parked (?:free|domain)|"
+    r"bu (?:alan ad[ıi]|domain) sat[ıi]l[ıi]kt[ıi]r|alan ad[ıi] sat[ıi]l[ıi]k"
+)
+
+
 class PageParams(Params):
     keep_headers: list[str] = Field(default_factory=lambda: list(DEFAULT_HEADERS))
     max_external_links: int = 300
+    maintenance_pattern: str = Field(default=MAINTENANCE_PATTERN, description="Marks a maintenance page.")
+    parked_pattern: str = Field(default=PARKED_PATTERN, description="Marks a parked domain.")
+    placeholder_max_chars: int = Field(
+        default=2500,
+        description="Only a page with less visible text (or a matching title) is taken for a placeholder.",
+    )
 
 
 class PageProbe(Probe):
@@ -77,8 +96,10 @@ class PageProbe(Probe):
         }
         if document is not None:
             external = document.external_links()
+            text = document.visible_text()
             data.update(
                 {
+                    "placeholder": self._placeholder(document.title or "", text),
                     "title": document.title,
                     "lang": document.lang,
                     "text_chars": len(document.visible_text()),
@@ -90,3 +111,12 @@ class PageProbe(Probe):
         return self.draft(
             ctx, data, subject=result.final_url or ctx.source.uri, artifacts=[ctx.landing_artifact], confidence=1.0
         )
+
+    def _placeholder(self, title: str, text: str) -> str | None:
+        """``maintenance`` or ``parked`` when the page stands in for the site, else ``None``."""
+        short = len(text) <= self.params.placeholder_max_chars
+        for kind, pattern in (("parked", self.params.parked_pattern), ("maintenance", self.params.maintenance_pattern)):
+            matcher = re.compile(pattern, re.IGNORECASE)
+            if matcher.search(title) or (short and matcher.search(text)):
+                return kind
+        return None

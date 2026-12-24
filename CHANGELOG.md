@@ -90,6 +90,11 @@ All notable changes to this project are documented here. The format follows
   CC0 or CC BY no longer turns a CC BY-SA site into a warning.
 * `access` probe: newsletter and channel invitations ("bültene abone olun") and "read
   more" links are no longer taken for a paywall.
+* Placeholder pages: a maintenance notice ("Sitemiz bakımdadır", "under maintenance",
+  "coming soon") makes `availability` unknown and the source is verified again after
+  `retry_errors_after` (`on_maintenance`); a parked domain fails it (`on_parked`).
+  Such pages were judged like the site itself.
+* Page titles no longer include the `<title>` elements of SVG icons.
 * Records: a single home or language path segment (`/tr`, `/en-us`, `/index.php`,
   `/anasayfa`) is the site itself, not a record below it.
 

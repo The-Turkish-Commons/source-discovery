@@ -233,6 +233,7 @@ class _Collector(HTMLParser):
         self._buffer: list[str] = []
         self._buffer_flags = (False, False, False)
         self._skip_depth = 0
+        self._svg_depth = 0
         self._in_title = False
         self._in_jsonld = False
         self._jsonld_buf: list[str] = []
@@ -283,12 +284,15 @@ class _Collector(HTMLParser):
             self.forms += 1
         elif tag == "input" and attributes.get("type", "").lower() == "password":
             self.password_inputs += 1
-        elif tag == "title":
+        elif tag == "title" and not self._svg_depth and not self.title_parts:
+            # The document's title only: SVG icons carry <title> elements of their own.
             self._in_title = True
         elif tag == "script" and "ld+json" in attributes.get("type", "").lower():
             self._in_jsonld = True
             self._jsonld_buf = []
 
+        if tag == "svg":
+            self._svg_depth += 1
         if tag in _BLOCK:
             self._flush()
         if tag == "a":
@@ -320,6 +324,8 @@ class _Collector(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
             self._in_title = False
+        if tag == "svg" and self._svg_depth:
+            self._svg_depth -= 1
         if tag == "script" and self._in_jsonld:
             self.jsonld_raw.append("".join(self._jsonld_buf))
             self._in_jsonld = False

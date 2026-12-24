@@ -16,6 +16,14 @@ class AvailabilityParams(Params):
     max_response_ms: int = 15_000
     offsite_redirect: Literal["pass", "warn", "fail"] = "warn"
     require_html: bool = False
+    on_maintenance: Literal["unknown", "warn", "fail"] = Field(
+        default="unknown",
+        description=(
+            "The landing page is a maintenance or 'coming soon' notice: by default the result is "
+            "unknown and the source is verified again later, like a temporary failure."
+        ),
+    )
+    on_parked: Literal["warn", "fail"] = Field(default="fail", description="The domain is parked or for sale.")
     on_transient: Literal["unknown", "warn", "fail"] = Field(
         default="unknown",
         description=(
@@ -82,6 +90,23 @@ class AvailabilityCriterion(Criterion):
                 details=details,
                 evidence=cite,
                 message=f"redirects to another site: {page.get('final_url')}",
+            )
+        if page.get("placeholder") == "parked":
+            return self.result(
+                self.params.on_parked,
+                score=0.0,
+                details={**details, "placeholder": "parked"},
+                evidence=cite,
+                message="parked domain: the page offers the domain for sale",
+            )
+        if page.get("placeholder") == "maintenance":
+            return self.result(
+                self.params.on_maintenance,
+                score=None if self.params.on_maintenance == "unknown" else 0.3,
+                confidence=0.5,
+                details={**details, "placeholder": "maintenance", "transient": True},
+                evidence=cite,
+                message=f"the site shows a maintenance page ({page.get('title') or 'no title'}); will be checked again",
             )
         elapsed = int(page.get("elapsed_ms") or 0)
         if elapsed > self.params.max_response_ms:

@@ -301,6 +301,9 @@ Fetches the landing page (robots.txt is obeyed) and archives the response body.
 |---|---|---|---|
 | `keep_headers` | list[str] | `["content-type", "content-length", "content-language", "last-modified", "etag…` |  |
 | `max_external_links` | int | `300` |  |
+| `maintenance_pattern` | str | `"\\bbak[ıi]m(?:da\|dad[ıi]r\|day[ıi]z)\\b\|bak[ıi]m [çc]al[ıi][şs]mas[ıi]\|yap[ıi…` | Marks a maintenance page. |
+| `parked_pattern` | str | `"(?:this\|the) domain (?:name )?(?:is\|may be) for sale\|buy this domain\|domain …` | Marks a parked domain. |
+| `placeholder_max_chars` | int | `2500` | Only a page with less visible text (or a matching title) is taken for a placeholder. |
 
 ### `privacy`
 
@@ -436,6 +439,8 @@ Passes when the landing page answers with HTTP 2xx.
 | `max_response_ms` | int | `15000` |  |
 | `offsite_redirect` | "pass" \| "warn" \| "fail" | `"warn"` |  |
 | `require_html` | bool | `false` |  |
+| `on_maintenance` | "unknown" \| "warn" \| "fail" | `"unknown"` | The landing page is a maintenance or 'coming soon' notice: by default the result is unknown and the source is verified again later, like a temporary failure. |
+| `on_parked` | "warn" \| "fail" | `"fail"` | The domain is parked or for sale. |
 | `on_transient` | "unknown" \| "warn" \| "fail" | `"unknown"` | Timeouts, connection failures, HTTP 5xx/429 and an unavailable robots.txt say nothing about the source: by default the result is unknown and the source is verified again after verification.retry_errors_after. |
 
 ### `domain`
