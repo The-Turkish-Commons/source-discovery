@@ -14,9 +14,9 @@ import contextvars
 import hashlib
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import unquote, urlsplit
 
 from source_discovery.config.schema import HttpConfig, VerificationConfig
@@ -46,6 +46,9 @@ from source_discovery.http.fetcher import Fetcher, FetchResult
 from source_discovery.render import Renderer, RenderUnavailable, looks_like_app_shell
 from source_discovery.rules.context import build_context
 
+if TYPE_CHECKING:
+    from source_discovery.extract.documents import Extracted
+
 __all__ = [
     "Criterion",
     "CriterionContext",
@@ -58,6 +61,7 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+_OCR_WARNED: set[str] = set()  # reasons OCR was unavailable that were logged already
 
 _current_probe: contextvars.ContextVar[str | None] = contextvars.ContextVar("probe", default=None)
 
@@ -172,6 +176,7 @@ class Sample:
     text: str
     artifact: ArtifactRef | None
     kind: str = "page"
+    ocr: bool = False  # the text was read from scanned pages
 
 
 def _segments(path: str) -> list[str]:
@@ -666,29 +671,20 @@ class ProbeContext:
         if count <= 0 or not extraction.enabled:
             return []
         from source_discovery.extract.opener import OpenLimits, open_remote
-        from source_discovery.extract.runner import extract_isolated
 
         links: dict[str, str] = {}
         for page in pages:
             for url, name in select_document_links(page, count, within=within):
                 links.setdefault(url, name)
         samples: list[Sample] = []
+        if not links:
+            return samples
 
         async def fetch(url: str, headers: Mapping[str, str], max_bytes: int) -> FetchResult:
             result, _ref = await self.fetch(url, headers=headers, max_bytes=max_bytes, archive=False, use_cache=False)
             return result
 
-        async def extract(name: str, body: bytes) -> Any:
-            return await extract_isolated(
-                name,
-                body,
-                max_pages=extraction.max_pages,
-                timeout=extraction.timeout,
-                memory_mb=extraction.memory_mb,
-                isolate=extraction.isolate,
-                concurrency=extraction.concurrency,
-            )
-
+        extract = await self.extractor()
         limits = OpenLimits(max_requests=extraction.max_requests_per_file, max_download=extraction.max_download_bytes)
         for url, name in list(links.items())[:count]:
             opened = await open_remote(name, url, None, fetch=fetch, extract=extract, limits=limits)
@@ -697,8 +693,45 @@ class ProbeContext:
                 ref = None
                 if self.config.store_bodies:
                     ref = self.archive(inner.text.encode("utf-8"), media_type="text/plain; charset=utf-8", url=url)
-                samples.append(Sample(url, None, None, inner.text, ref, kind="document"))
+                samples.append(Sample(url, None, None, inner.text, ref, kind="document", ocr=inner.ocr))
         return samples
+
+    async def extractor(
+        self, *, max_chars: int = 40_000, languages: Iterable[str] | None = None
+    ) -> Callable[[str, bytes], Awaitable[Extracted]]:
+        """Extract the text of documents with the run's limits, scanned pages included when possible.
+
+        Scanned pages are read in *languages* (default: the profile's); what OCR can do in
+        this run is recorded in ``scratch['ocr']``.
+        """
+        from source_discovery.extract.ocr import INSTALL_HINT, ocr_plan
+        from source_discovery.extract.runner import extract_isolated
+
+        config = self.config.extraction
+        wanted = normalize_languages(self.variables.get("languages") or []) if languages is None else list(languages)
+        plan, reason = await asyncio.to_thread(ocr_plan, config.ocr, wanted)
+        self.scratch["ocr"] = {"languages": plan.languages} if plan else {"unavailable": reason}
+
+        async def extract(name: str, body: bytes) -> Extracted:
+            result = await extract_isolated(
+                name,
+                body,
+                max_chars=max_chars,
+                max_pages=config.max_pages,
+                timeout=config.timeout,
+                memory_mb=config.memory_mb,
+                isolate=config.isolate,
+                concurrency=config.concurrency,
+                ocr=plan,
+            )
+            if result.needs_ocr and plan is None and reason:
+                result.ocr_error = reason
+                if config.ocr.enabled and reason not in _OCR_WARNED:
+                    _OCR_WARNED.add(reason)
+                    logger.warning("Scanned pages are not read: %s; %s", reason, INSTALL_HINT)
+            return result
+
+        return extract
 
     @staticmethod
     def excerpt(ref: ArtifactRef | None, text: str, start: int, end: int, context: int = 120) -> dict[str, Any]:

@@ -9,6 +9,8 @@ zero-cost setup on an Oracle Cloud *Always Free* VM, run by a systemd timer or D
 * [Install with the script](#install-with-the-script)
 * [Install by hand](#install-by-hand)
 * [Docker](#docker)
+* [JavaScript pages](#javascript-pages)
+* [Scanned documents (OCR)](#scanned-documents-ocr)
 * [Operations](#operations): logs, reports, backups, upgrades, integrity checks
 * [Hardening](#hardening)
 
@@ -75,7 +77,9 @@ sudo ./deploy/install.sh --python /usr/bin/python3.12     # Oracle Linux 9
 sudo ./deploy/install.sh --source "$PWD"                   # install this checkout instead of the latest main
 ```
 
-Options: `--extras all|none` (default `all`), `--no-packages` (do not use apt/dnf),
+Options: `--extras all|none` (default `all`), `--render` (a browser for JavaScript pages,
+see [below](#javascript-pages)), `--ocr` and `--ocr-models "tur eng"` (Tesseract to read
+scanned PDFs, see [below](#scanned-documents-ocr)), `--no-packages` (do not use apt/dnf),
 `--no-timer` (install units without enabling them).
 
 Then edit the configuration and start a first run:
@@ -142,8 +146,12 @@ docker run --rm -v "$PWD/sd-data:/data" source-discovery --profile my-profile ru
 
 Inside the container the workspace is `/data/workspace` and profile names are also
 searched in `/data/profiles`. Schedule runs with the host's systemd timer or cron
-calling `docker run`. The image is about 235 MB; build with `--build-arg EXTRAS=none`
-for a 140 MB image without the optional language and extraction libraries, or with
+calling `docker run`. The image includes Poppler and Tesseract with its English and
+Turkish models to read scanned PDFs; `--build-arg OCR_MODELS="tur eng deu"` picks other
+models. Without OCR (`--build-arg OCR_MODELS=`) the image is about 235 MB; the OCR
+packages add a few tens of megabytes (the CI job prints the image size). Build with
+`--build-arg EXTRAS=none --build-arg OCR_MODELS=` for a 140 MB image without the
+optional language and extraction libraries, or with
 `--build-arg EXTRAS=all,render` for one that renders JavaScript pages (Chromium and its
 libraries add about 400 MB).
 
@@ -190,6 +198,44 @@ cannot start there, the verdicts and the log say "rendering unavailable: the bro
 could not start (…)" with the cause; running `source-discovery evaluate <url>` as that
 user outside the service (`sudo -u sdisc env PLAYWRIGHT_BROWSERS_PATH=… …`) tells a
 missing library from a restriction of the unit.
+
+## Scanned documents (OCR)
+
+Old journals, gazettes and archives are often published as scans: PDFs whose pages are
+images, with no text layer. The engine recognises them and, when Tesseract is installed,
+draws a few of their pages with Poppler's `pdftoppm` and reads them (see
+[`verification.extraction.ocr`](configuration.md#verification)); without Tesseract it
+says that the text needs OCR, and why, instead of judging an empty document. Both are
+free programs of the operating system:
+
+```bash
+sudo ./deploy/install.sh --ocr                         # Poppler, Tesseract, models tur and eng
+sudo ./deploy/install.sh --ocr-models "tur eng deu"    # other models
+```
+
+By hand:
+
+```bash
+sudo apt install poppler-utils tesseract-ocr tesseract-ocr-tur        # Ubuntu / Debian
+sudo dnf install oracle-epel-release-el9 && \
+  sudo dnf install poppler-utils tesseract tesseract-langpack-tur     # Oracle Linux 9 (EPEL)
+tesseract --list-langs                                                # the installed models
+```
+
+The models read are those of the profile's `languages` (`tr` → `tur`) unless
+`verification.extraction.ocr.languages` names them; a model that is not installed is left
+out, and with none installed the verdicts name the model missing. `--ocr-models` takes
+language models (`tur`, `chi_sim` …); Ottoman Turkish (`ota`) is read with the Arabic
+script model (`script/Arabic`), installed by hand (Debian package
+`tesseract-ocr-script-arab`).
+
+OCR runs inside the extraction worker, under its memory and CPU limits, one thread per
+document. Measured on a 4-core x86-64 machine, a 200 dpi page of a 1983 Official Gazette
+scan took about 1.1 s and 60 MB of memory, and a document of three pages about 4 s
+including the worker's start; Tesseract's mean confidence was 89% on a Turkish page. ARM64 and the burstable `VM.Standard.E2.1.Micro` were not measured; expect
+the micro shape to be several times slower. `ocr.max_pages` (3) bounds the pages read per
+document and `ocr.timeout` (60 s) the time: a document that runs out of time keeps the
+pages read so far, and the volume verdict's `details.ocr.note` says that OCR stopped.
 
 ## Operations
 

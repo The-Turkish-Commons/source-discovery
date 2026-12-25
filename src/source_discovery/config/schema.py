@@ -284,6 +284,42 @@ class RenderConfig(_Section):
     executable_path: str | None = Field(default=None, description="A Chromium binary other than Playwright's.")
 
 
+class OcrConfig(_Section):
+    """Reading scanned pages (PDFs without a text layer) with Tesseract and Poppler's pdftoppm."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Read the scanned pages of PDFs without a text layer. Needs the programs tesseract and "
+            "pdftoppm and a Tesseract model of the wanted languages; without them such PDFs are "
+            "reported as needing OCR."
+        ),
+    )
+    languages: list[str] = Field(
+        default_factory=list,
+        description="Tesseract models to read with (tur, eng, script/Arabic …); empty: the profile's languages.",
+    )
+    max_pages: int = Field(
+        default=3, ge=1, description="Pages read per document, spread over it; the others are extrapolated."
+    )
+    dpi: int = Field(default=200, ge=50, le=600, description="Resolution the pages are drawn at for Tesseract.")
+    max_side: int = Field(
+        default=5000, ge=500, description="Largest side of a drawn page in pixels; a larger page is cropped."
+    )
+    timeout: float = Field(default=60.0, gt=0, description="Seconds to read the pages of one document.")
+    min_confidence: float = Field(
+        default=30.0, ge=0, le=100, description="Words Tesseract is less sure of (0–100) are left out of the text."
+    )
+    tesseract: str = Field(default="tesseract", description="The tesseract program: a name on PATH or a path.")
+    pdftoppm: str = Field(default="pdftoppm", description="Poppler's pdftoppm program: a name on PATH or a path.")
+    tessdata: str | None = Field(default=None, description="Directory of the Tesseract models, if not its own.")
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _duration(cls, value: Any) -> float:
+        return parse_duration(value)
+
+
 class ExtractionConfig(_Section):
     """Opening the archives and documents of records (zip, gzip, tar, PDF, Word, EPUB …)."""
 
@@ -310,6 +346,7 @@ class ExtractionConfig(_Section):
         default=16_000_000, description="Decompressed bytes from one stream: the decompression bomb guard."
     )
     max_pages: int = Field(default=30, ge=1, description="PDF pages read; the others are extrapolated.")
+    ocr: OcrConfig = Field(default_factory=OcrConfig)
 
     @field_validator("timeout", mode="before")
     @classmethod

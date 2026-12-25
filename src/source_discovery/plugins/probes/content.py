@@ -41,7 +41,6 @@ from source_discovery.core.languages import config_languages, language_parts, no
 from source_discovery.core.models import ArtifactRef, EvidenceDraft
 from source_discovery.core.plugin import Params
 from source_discovery.core.urls import host_matches
-from source_discovery.extract.documents import Extracted
 from source_discovery.extract.formats import (  # noqa: F401 - re-exported
     ARCHIVE_EXTENSIONS,
     DOCUMENT_EXTENSIONS,
@@ -52,7 +51,6 @@ from source_discovery.extract.formats import (  # noqa: F401 - re-exported
     row_text,
 )
 from source_discovery.extract.opener import ExtractFn, OpenedFile, OpenLimits, container_kind, open_remote
-from source_discovery.extract.runner import extract_isolated
 from source_discovery.http.fetcher import FetchResult
 from source_discovery.verification.base import Probe, ProbeContext, Sample
 
@@ -65,6 +63,26 @@ _ZENODO_RECORD = re.compile(r"^/(?:records?|api/records)/(\d+)/?$")
 def _extension(name: str) -> str:
     base = name.rsplit("/", 1)[-1]
     return base.rsplit(".", 1)[-1].lower() if "." in base else "(none)"
+
+
+def _ocr_summary(opened: list[OpenedFile], state: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What OCR read in the opened files (pages, mean confidence), or why scanned pages were not read."""
+    pages = sum(item.ocr_pages for item in opened)
+    notes = [item.ocr_note for item in opened if item.ocr_note]
+    if not pages and not notes:
+        return None
+    summary: dict[str, Any] = {}
+    if pages:
+        rated = [item for item in opened if item.ocr_pages and item.ocr_confidence is not None]
+        weight = sum(item.ocr_pages for item in rated)
+        summary["pages"] = pages
+        summary["confidence"] = (
+            round(sum((item.ocr_confidence or 0.0) * item.ocr_pages for item in rated) / weight, 1) if weight else None
+        )
+        summary["languages"] = (state or {}).get("languages")
+    if notes:
+        summary["note"] = notes[0]
+    return summary
 
 
 def viewer_props(page: str) -> dict[str, Any]:
@@ -501,7 +519,7 @@ class ContentProbe(Probe):
             if not ctx.config.extraction.enabled:
                 entry["error"] = "extraction disabled"
                 return []
-            fetch, extract, limits = self._opener(ctx, "api")
+            fetch, extract, limits = await self._opener(ctx, "api")
             opened = await open_remote(name, link, size or None, fetch=fetch, extract=extract, limits=limits)
             entry.update({"opened": opened.summary()})
             found: list[Sample] = []
@@ -511,7 +529,7 @@ class ContentProbe(Probe):
                 if ctx.config.store_bodies:
                     ref = ctx.archive(inner.text.encode("utf-8"), media_type="text/plain; charset=utf-8", url=url)
                     artifacts.append(ref)
-                found.append(Sample(url, None, None, inner.text, ref, kind="content"))
+                found.append(Sample(url, None, None, inner.text, ref, kind="content", ocr=inner.ocr))
             return found
         result, ref = await ctx.fetch(
             link,
@@ -534,10 +552,10 @@ class ContentProbe(Probe):
         return [Sample(link, result, None, text, ref, kind="content")]
 
     # -- archives and documents ------------------------------------------------------
-    def _opener(
+    async def _opener(
         self, ctx: ProbeContext, purpose: str
     ) -> tuple[Callable[[str, Mapping[str, str], int], Awaitable[FetchResult]], ExtractFn, OpenLimits]:
-        """What :func:`open_remote` needs: ranged fetches, isolated extraction and limits."""
+        """What :func:`open_remote` needs: ranged fetches, isolated extraction (with OCR) and limits."""
         config = ctx.config.extraction
 
         async def fetch(url: str, headers: Mapping[str, str], max_bytes: int) -> FetchResult:
@@ -546,18 +564,7 @@ class ContentProbe(Probe):
             )
             return result
 
-        async def extract(name: str, body: bytes) -> Extracted:
-            return await extract_isolated(
-                name,
-                body,
-                max_chars=self.params.max_chars,
-                max_pages=config.max_pages,
-                timeout=config.timeout,
-                memory_mb=config.memory_mb,
-                isolate=config.isolate,
-                concurrency=config.concurrency,
-            )
-
+        extract = await ctx.extractor(max_chars=self.params.max_chars, languages=self._preferred(ctx))
         limits = OpenLimits(
             max_requests=config.max_requests_per_file,
             max_download=config.max_download_bytes,
@@ -594,7 +601,7 @@ class ContentProbe(Probe):
             data["unopened_formats"] = sorted({_extension(name) for name, _url, _size in containers})[:5]
             return []
 
-        fetch, extract, limits = self._opener(ctx, purpose)
+        fetch, extract, limits = await self._opener(ctx, purpose)
         # Files in the wanted languages first (*prefer*), then the largest.
         openable = sorted((c for c in containers if container_kind(c[0])), key=lambda c: (c[0] not in prefer, -c[2]))
         chosen = openable[: config.max_files]
@@ -602,15 +609,17 @@ class ContentProbe(Probe):
         for name, link, size in chosen:
             opened.append(await open_remote(name, link, size or None, fetch=fetch, extract=extract, limits=limits))
         # The files not opened hold as much text, by size, as the opened files of their format.
-        shares: dict[str, list[int]] = {}  # extension: [size, text, scanned, unopened]
+        shares: dict[str, list[int]] = {}  # extension: [size, text, scanned, unopened, ocr]
         for item in opened:
             if item.size and item.text_bytes is not None:
-                total = shares.setdefault(_extension(item.name), [0, 0, 0, 0])
-                for index, value in enumerate((item.size, item.text_bytes, item.scanned_bytes, item.unopened_bytes)):
+                total = shares.setdefault(_extension(item.name), [0, 0, 0, 0, 0])
+                values = (item.size, item.text_bytes, item.scanned_bytes, item.unopened_bytes, item.ocr_bytes)
+                for index, value in enumerate(values):
                     total[index] += value
         contained = sum(item.text_bytes or 0 for item in opened)
         scanned = sum(item.scanned_bytes for item in opened)
         unopened = sum(item.unopened_bytes for item in opened)
+        ocr_bytes = sum(item.ocr_bytes for item in opened)
         extrapolated = 0
         unopened_formats: dict[str, int] = {}
         for item in opened:
@@ -625,6 +634,7 @@ class ContentProbe(Probe):
                 extrapolated += round(size * share[1] / share[0])
                 scanned += round(size * share[2] / share[0])
                 unopened += round(size * share[3] / share[0])
+                ocr_bytes += round(size * share[4] / share[0])
             else:
                 unopened += size
                 unopened_formats[_extension(name)] = unopened_formats.get(_extension(name), 0) + 1
@@ -639,6 +649,8 @@ class ContentProbe(Probe):
                 "contained_text_bytes": (contained + extrapolated) if any_opened else None,
                 "extrapolated_text_bytes": extrapolated or None,
                 "scanned_bytes": scanned or None,
+                "ocr_bytes": ocr_bytes or None,
+                "ocr": _ocr_summary(opened, ctx.scratch.get("ocr")),
                 "unopened_bytes": unopened or None,
                 "text_exact": all(item.exact for item in opened if item.text_bytes) and not extrapolated,
                 "inner_formats": sorted(inner_formats, key=lambda e: -inner_formats[e])[:5],
@@ -653,7 +665,9 @@ class ContentProbe(Probe):
                 if ctx.config.store_bodies:
                     ref = ctx.archive(inner.text.encode("utf-8"), media_type="text/plain; charset=utf-8", url=url)
                     artifacts.append(ref)
-                weighted.append((item.size or 0, Sample(url, None, None, inner.text, ref, kind="content")))
+                weighted.append(
+                    (item.size or 0, Sample(url, None, None, inner.text, ref, kind="content", ocr=inner.ocr))
+                )
         return weighted
 
     # -- Hugging Face --------------------------------------------------------------

@@ -56,6 +56,15 @@ All notable changes to this project are documented here. The format follows
   `install.sh --render`, or the Docker build argument `EXTRAS=all,render`.
 * Sites whose pages link to little are sampled from their sitemap: the missing sample
   pages are spread over the sitemap, in a wanted language where it says.
+* Scanned PDFs are read with OCR (`verification.extraction.ocr`): when the programs
+  `tesseract` and `pdftoppm` (Poppler) are installed with a model of the wanted
+  languages (`tr` → `tur`), a few pages of a PDF without a text layer are drawn and read
+  inside the extraction worker, under its limits, and the text of the other pages is
+  extrapolated. A PDF counts as a scan when most of its pages have no text, so a scan
+  with a cover sheet is read too. Their text is judged like any other, the `volume`
+  verdict says how much was read by OCR and with what confidence, and language and quality evidence mark OCR
+  samples. Without the programs, the verdicts say why the text was not read.
+  `install.sh --ocr` and the Docker image (`OCR_MODELS`) install them.
 
 * Sites and records (`verification.scope`): a dataset, an archived item or a page below
   a site is judged by its own content. The new `content` probe reads Internet Archive
@@ -124,6 +133,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* A cancelled document extraction (a source over its time limit) no longer leaves its
+  worker process running: the worker and the programs it started are killed together.
 * Temporary failures (timeouts, connection errors, 429 and 5xx answers, an unavailable
   robots.txt) no longer fail and exclude a source: `availability` and `robots` report
   them as `unknown` and the source is verified again later. An unreachable robots.txt

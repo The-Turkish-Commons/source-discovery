@@ -10,7 +10,8 @@
   from the first pages of the largest text column;
 * **documents** (PDF, Word, OpenDocument, EPUB, RTF, Excel, PowerPoint): downloaded up to a
   size limit and parsed in a separate process; a long PDF is extrapolated from its first
-  pages, and a PDF without a text layer (scanned pages) is reported as such.
+  pages, and the scanned pages of a PDF without a text layer are read with OCR when it is
+  available (some pages, extrapolated), or else reported as such.
 
 Every number that was extrapolated instead of counted is marked (``exact=False``).
 """
@@ -57,6 +58,7 @@ class OpenLimits:
 class InnerSample:
     name: str  # the member of an archive; empty for the file itself
     text: str
+    ocr: bool = False  # read from scanned pages
 
 
 @dataclass
@@ -69,7 +71,11 @@ class OpenedFile:
     kind: str  # zip, gz, bz2, xz, tar, pdf, docx …
     text_bytes: int | None = None  # text (UTF-8 bytes) in the file
     exact: bool = False  # text_bytes was counted, not extrapolated
-    scanned_bytes: int = 0  # documents without a text layer (scanned pages): text needs OCR
+    scanned_bytes: int = 0  # documents without a text layer (scanned pages) whose text was not read
+    ocr_bytes: int = 0  # the part of text_bytes read from scanned pages with OCR
+    ocr_pages: int = 0  # scanned pages read
+    ocr_confidence: float | None = None  # mean confidence of the words read (0–100)
+    ocr_note: str | None = None  # why scanned pages were not read, or not all of them
     unopened_bytes: int = 0  # members that could not be opened (nested archives, other formats)
     members: int | None = None
     rows: int | None = None  # rows of a table (Parquet)
@@ -99,6 +105,10 @@ class OpenedFile:
         }
         optional = {
             "scanned_bytes": self.scanned_bytes,
+            "ocr_bytes": self.ocr_bytes,
+            "ocr_pages": self.ocr_pages,
+            "ocr_confidence": self.ocr_confidence,
+            "ocr_note": self.ocr_note,
             "unopened_bytes": self.unopened_bytes,
             "members": self.members,
             "rows": self.rows,
@@ -144,6 +154,19 @@ def _utf8_bytes(extracted: Extracted) -> int:
     if not extracted.text:
         return 0
     return round(chars * len(extracted.text.encode("utf-8")) / len(extracted.text))
+
+
+def _note_ocr(opened: OpenedFile, extracted: Extracted, text_bytes: int) -> None:
+    """Record what OCR read (*text_bytes* of the file's text), or why it did not."""
+    if extracted.ocr_pages:
+        if extracted.ocr_confidence is not None:  # the mean of the documents read, by their pages
+            before = opened.ocr_pages if opened.ocr_confidence is not None else 0
+            weighted = (opened.ocr_confidence or 0.0) * before + extracted.ocr_confidence * extracted.ocr_pages
+            opened.ocr_confidence = round(weighted / (before + extracted.ocr_pages), 1)
+        opened.ocr_bytes += text_bytes
+        opened.ocr_pages += extracted.ocr_pages
+    if extracted.ocr_error:
+        opened.ocr_note = extracted.ocr_error
 
 
 async def open_remote(
@@ -251,14 +274,16 @@ async def _open_zip(opened: OpenedFile, remote: RemoteFile, extract: ExtractFn, 
             unopened += documents
             for member in readable:
                 _count(opened.unopened_formats, member.name)
-        elif extracted.no_text_layer:
+        elif extracted.needs_ocr:
             opened.scanned_bytes += documents
+            _note_ocr(opened, extracted, 0)
         else:
             share = _utf8_bytes(extracted) / chosen.size
             text_bytes += round(share * documents)
+            _note_ocr(opened, extracted, round(share * documents))
             exact = exact and len(readable) == 1 and extracted.exact
             if extracted.text.strip() and len(opened.samples) < limits.max_inner_samples:
-                opened.samples.append(InnerSample(chosen.name, extracted.text))
+                opened.samples.append(InnerSample(chosen.name, extracted.text, ocr=bool(extracted.ocr_pages)))
     opened.text_bytes, opened.exact, opened.unopened_bytes = text_bytes, exact, unopened
 
 
@@ -324,12 +349,14 @@ async def _open_tar(
     if documents:
         name, content, declared = max(documents, key=lambda m: m[2])
         extracted = await extract(name, content)
-        if extracted.no_text_layer:
+        if extracted.needs_ocr:
             opened.scanned_bytes = document_bytes
+            _note_ocr(opened, extracted, 0)
         elif not extracted.error and declared:
             document_text = round(_utf8_bytes(extracted) / declared * document_bytes)
+            _note_ocr(opened, extracted, document_text)
             if extracted.text.strip() and len(opened.samples) < limits.max_inner_samples:
-                opened.samples.append(InnerSample(name, extracted.text))
+                opened.samples.append(InnerSample(name, extracted.text, ocr=bool(extracted.ocr_pages)))
     elif document_bytes:
         opened.unopened_bytes += document_bytes
         for name, _content, _declared in members:
@@ -343,6 +370,7 @@ async def _open_tar(
         opened.text_bytes, opened.exact = round(share * (total or seen)), False
         opened.unopened_bytes = round(opened.unopened_bytes / seen * (total or seen))
         opened.scanned_bytes = round(opened.scanned_bytes / seen * (total or seen))
+        opened.ocr_bytes = round(opened.ocr_bytes / seen * (total or seen))
 
 
 # -- Parquet --------------------------------------------------------------------------
@@ -398,10 +426,12 @@ def _document_result(opened: OpenedFile, extracted: Extracted, size: int, inner:
         opened.unopened_bytes = size
         _count(opened.unopened_formats, inner or opened.name)
         return
-    if extracted.no_text_layer:
+    if extracted.needs_ocr:
         opened.scanned_bytes = size
         opened.text_bytes, opened.exact = 0, False
+        _note_ocr(opened, extracted, 0)
         return
     opened.text_bytes, opened.exact = _utf8_bytes(extracted), extracted.exact
+    _note_ocr(opened, extracted, opened.text_bytes)
     if extracted.text.strip():
-        opened.samples.append(InnerSample(inner, extracted.text))
+        opened.samples.append(InnerSample(inner, extracted.text, ocr=bool(extracted.ocr_pages)))

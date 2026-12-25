@@ -316,6 +316,8 @@ class VolumeProbe(Probe):
             "unopened_bytes": unopened or None,
             "unopened_formats": content_data.get("unopened_formats") or [],
             "scanned_bytes": scanned or None,
+            "ocr_bytes": content_data.get("ocr_bytes"),
+            "ocr": content_data.get("ocr"),
             "opened_files": len(content_data.get("opened") or []),
             "files_classified": bool(content_data.get("files_classified")),
             # Sorted files of which none can hold text (audio, images, code …), archives

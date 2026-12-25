@@ -103,15 +103,22 @@ class VolumeCriterion(Criterion):
         record = data.get("scope") == "record"
         contained = data.get("contained_text_bytes") if record else None
         scanned = data.get("scanned_bytes") if record else None
-        for key in ("plain_text_bytes", "contained_text_bytes", "scanned_bytes", "unopened_bytes"):
+        ocr = (data.get("ocr") or {}) if record else {}
+        for key in ("plain_text_bytes", "contained_text_bytes", "scanned_bytes", "unopened_bytes", "ocr_bytes"):
             if record and data.get(key) is not None:
                 details[key] = data[key]
+        if ocr:
+            details["ocr"] = ocr
         if record and data.get("text_estimated"):
             details["estimated"] = True
         if not value:
             unopened = data.get("unopened_bytes")
             if scanned and not unopened:
-                message = f"no text layer: {float(scanned):,.0f} bytes of scanned documents (text needs OCR)"
+                why = f": {ocr['note']}" if ocr.get("note") else ""
+                message = f"no text layer: {float(scanned):,.0f} bytes of scanned documents (text needs OCR{why})"
+            elif ocr.get("pages") and not unopened:
+                languages = f" ({ocr['languages']})" if ocr.get("languages") else ""
+                message = f"no text found: OCR{languages} read nothing on {int(ocr['pages']):,} scanned pages"
             elif unopened:
                 opened = "no text found; " if contained is not None else "no plain-text files; "
                 message = f"{opened}{float(unopened):,.0f} bytes in archives, documents and tables were not opened"
@@ -134,7 +141,12 @@ class VolumeCriterion(Criterion):
         pretty = f"{value:,.0f} {self.params.metric}{suffix}"
         if contained and self.params.metric != "pages":
             how = "extrapolated from the opened ones" if data.get("text_estimated") else "counted"
-            pretty += f" ({float(contained):,.0f} of them in archives and documents, {how})"
+            read = ""
+            if data.get("ocr_bytes"):
+                rated = ocr.get("confidence")
+                sure = f", mean confidence {float(rated):.0f}%" if rated is not None else ""
+                read = f"; {float(data['ocr_bytes']):,.0f} read from scanned pages by OCR{sure}"
+            pretty += f" ({float(contained):,.0f} of them in archives and documents, {how}{read})"
         listed = data.get("sitemap_estimated_urls")
         if value < minimum and data.get("incomplete"):
             # News sitemaps and very short sitemaps usually list only part of a site.
