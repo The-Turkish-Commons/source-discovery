@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
 import gzip
 import hashlib
 import json
@@ -10,7 +12,7 @@ import sqlite3
 import tempfile
 import threading
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -46,7 +48,9 @@ CREATE TABLE IF NOT EXISTS artifacts (
     size INTEGER NOT NULL,
     media_type TEXT,
     url TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    seen_at TEXT,
+    pruned_at TEXT
 );
 CREATE TABLE IF NOT EXISTS runs (
     run_id TEXT PRIMARY KEY,
@@ -55,6 +59,16 @@ CREATE TABLE IF NOT EXISTS runs (
     sealed_at TEXT NOT NULL
 );
 """
+# Columns added since the first version: (column, type), added to the stores that lack them.
+_ADDED_COLUMNS = {"artifacts": [("seen_at", "TEXT"), ("pruned_at", "TEXT")]}
+# The latest records of each kind of every source (those of the run that holds the latest):
+# what rescoring and reports read.
+_LATEST_RECORDS = (
+    "SELECT e.source_id, e.record FROM evidence e JOIN (SELECT x.source_id, x.kind, x.run_id FROM evidence x JOIN "
+    "(SELECT source_id, kind, MAX(retrieved_at) AS latest FROM evidence GROUP BY source_id, kind) m "
+    "ON x.source_id = m.source_id AND x.kind = m.kind AND x.retrieved_at = m.latest) k "
+    "ON e.source_id = k.source_id AND e.kind = k.kind AND e.run_id IS k.run_id"
+)
 
 
 class LocalEvidenceStoreParams(Params):
@@ -96,6 +110,13 @@ class LocalEvidenceStore(EvidenceStore):
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA busy_timeout = 10000")
         self._db.executescript(_SCHEMA)
+        for table, columns in _ADDED_COLUMNS.items():
+            present = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            for column, kind in columns:
+                if column not in present:
+                    # Added meanwhile by another process, or a read-only store: read as it is.
+                    with contextlib.suppress(sqlite3.OperationalError):
+                        self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         try:  # SQLite's JSON functions are built in since 3.38, and usually were before
             self._db.execute("SELECT json_remove('{}', '$.data')")
             self._json = True
@@ -131,6 +152,7 @@ class LocalEvidenceStore(EvidenceStore):
     def put_artifact(self, content: bytes, *, media_type: str | None = None, url: str | None = None) -> ArtifactRef:
         digest = sha256_hex(content)
         path = self._blob_path(digest)
+        now = isoformat(utcnow())
         with self._lock:
             if self._find_blob(digest) is None:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,20 +165,39 @@ class LocalEvidenceStore(EvidenceStore):
                 except BaseException:
                     Path(tmp).unlink(missing_ok=True)
                     raise
-            self.db.execute(
-                "INSERT OR IGNORE INTO artifacts(sha256, size, media_type, url, created_at) VALUES (?, ?, ?, ?, ?)",
-                (digest, len(content), media_type, url, isoformat(utcnow())),
+            # Content stored again (a page that has not changed) is kept for another while, and
+            # comes back if it had been pruned.
+            cursor = self.db.execute(
+                "UPDATE artifacts SET seen_at = ?, pruned_at = NULL WHERE sha256 = ?", (now, digest)
             )
+            if cursor.rowcount == 0:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO artifacts(sha256, size, media_type, url, created_at, seen_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (digest, len(content), media_type, url, now, now),
+                )
         return ArtifactRef(sha256=digest, size=len(content), media_type=media_type, url=url)
+
+    def _pruned_at(self, sha256: str) -> str | None:
+        """When the artifact was pruned (a prune marks it before its blob is deleted), or None."""
+        return (self.artifact_info(sha256) or {}).get("pruned_at")
 
     def get_artifact(self, sha256: str) -> bytes:
         path = self._find_blob(sha256)
-        if path is None:
-            raise StorageError(f"artifact {sha256} not found")
         try:
+            if path is None:
+                raise FileNotFoundError(sha256)
             data = path.read_bytes()
             if path.suffix == ".gz":
                 data = gzip.decompress(data)
+        except FileNotFoundError:  # never stored, or pruned: perhaps while it was being read
+            pruned = self._pruned_at(sha256)
+            if pruned:
+                raise StorageError(
+                    f"artifact {sha256} was pruned on {pruned[:10]}: its content had not been stored for "
+                    "a while and no current evidence cited it (evidence.keep_artifacts_for)"
+                ) from None
+            raise StorageError(f"artifact {sha256} not found") from None
         except _DAMAGED as exc:
             raise IntegrityError(f"artifact {sha256} is unreadable: {exc}") from exc
         if self.params.verify_on_read and sha256_hex(data) != sha256:
@@ -181,10 +222,86 @@ class LocalEvidenceStore(EvidenceStore):
         return dict(row) if row else None
 
     def iter_artifacts(self) -> Iterator[dict[str, Any]]:
+        """The artifacts' rows, pruned ones included, read a page at a time."""
+        last = ""
+        while True:
+            with self._lock:
+                rows = self.db.execute(
+                    "SELECT * FROM artifacts WHERE sha256 > ? ORDER BY sha256 LIMIT ?", (last, _PAGE)
+                ).fetchall()
+            for row in rows:
+                yield dict(row)
+            if len(rows) < _PAGE:
+                return
+            last = rows[-1]["sha256"]
+
+    def prune_artifacts(
+        self,
+        older_than: dt.datetime,
+        *,
+        also_keep: Collection[str] = (),
+        sources: Collection[str] | None = None,
+    ) -> dict[str, int]:
+        """Delete the artifacts whose content was not stored since *older_than*, unless still cited.
+
+        Kept: an artifact stored again since then (an unchanged page is stored at each
+        verification), one that the latest record of each kind of a source cites (what
+        rescoring and reports read) when the source is one of *sources* (by default, any), and
+        those in *also_keep* (the discovery responses the catalog cites). A pruned artifact's
+        row stays, marked, and so does every evidence record: records and run manifests still
+        verify. Storing the content again restores it. Returns the number of artifacts pruned
+        and the bytes their blobs took.
+        """
+        cutoff = isoformat(older_than)
         with self._lock:
-            rows = self.db.execute("SELECT * FROM artifacts ORDER BY sha256").fetchall()
-        for row in rows:
-            yield dict(row)
+            rows = self.db.execute(
+                "SELECT sha256 FROM artifacts WHERE pruned_at IS NULL AND COALESCE(seen_at, created_at) < ?",
+                (cutoff,),
+            ).fetchall()
+        candidates = {row[0] for row in rows}.difference(also_keep)
+        if candidates:
+            with self._lock:
+                for row in self.db.execute(_LATEST_RECORDS):  # a record at a time: they are most of the store
+                    if sources is not None and row[0] not in sources:
+                        continue  # a source removed from the catalog: nothing reads its evidence
+                    record = json.loads(row[1])
+                    for ref in record.get("artifacts") or ():
+                        candidates.discard(ref.get("sha256"))
+                    candidates.difference_update(_iter_excerpt_refs(record.get("data")))
+        pruned = freed = 0
+        doomed = sorted(candidates)
+        for start in range(0, len(doomed), _PAGE):
+            marked = []
+            now = isoformat(utcnow())
+            # Marked before their blobs are deleted: a prune cut short leaves blobs behind, never
+            # evidence whose artifacts look lost.
+            with self._lock:
+                self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    for sha in doomed[start : start + _PAGE]:
+                        cursor = self.db.execute(
+                            "UPDATE artifacts SET pruned_at = ? WHERE sha256 = ? AND pruned_at IS NULL"
+                            " AND COALESCE(seen_at, created_at) < ?",
+                            (now, sha, cutoff),
+                        )
+                        if cursor.rowcount:
+                            marked.append(sha)
+                    self.db.execute("COMMIT")
+                except BaseException:
+                    self.db.execute("ROLLBACK")
+                    raise
+            pruned += len(marked)
+            for sha in marked:
+                path = self._find_blob(sha)
+                if path is None:
+                    continue
+                try:
+                    size = path.stat().st_size
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
+                freed += size
+        return {"artifacts": pruned, "bytes": freed}
 
     # -- evidence ---------------------------------------------------------------
     def add(self, evidence: Evidence) -> None:
@@ -319,16 +436,23 @@ class LocalEvidenceStore(EvidenceStore):
             for excerpt in _iter_excerpt_refs(evidence.data):
                 artifact_refs.add(excerpt)
         for sha in sorted(artifact_refs):
-            report.artifacts_checked += 1
             path = self._find_blob(sha)
-            if path is None:
-                report.problems.append(f"artifact {sha}: missing")
-                continue
             try:
+                if path is None:
+                    raise FileNotFoundError(sha)
                 digest = self._blob_digest(path)
+            except FileNotFoundError:  # never stored, or pruned: perhaps while the check ran
+                if self._pruned_at(sha):
+                    report.artifacts_pruned += 1  # deleted on purpose (evidence.keep_artifacts_for)
+                else:
+                    report.artifacts_checked += 1
+                    report.problems.append(f"artifact {sha}: missing")
+                continue
             except _DAMAGED:  # a cut or damaged gzip stream raised EOFError or zlib.error, and stopped the check
+                report.artifacts_checked += 1
                 report.problems.append(f"artifact {sha}: unreadable")
                 continue
+            report.artifacts_checked += 1
             if digest != sha:
                 report.problems.append(f"artifact {sha}: content hash mismatch")
         with self._lock:

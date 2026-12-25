@@ -3,6 +3,8 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -10,7 +12,7 @@ from click.testing import CliRunner
 
 from source_discovery import __version__, cli
 from source_discovery.pipeline import Pipeline
-from tests.mockweb import MockWeb, no_sleep, public_resolver
+from tests.mockweb import TEXT_EN, MockWeb, html_page, no_sleep, paragraphs, public_resolver, text
 
 
 @pytest.fixture
@@ -81,6 +83,34 @@ def test_full_run_with_reports_and_exports(runner: CliRunner, tmp_path: Path) ->
     assert (tmp_path / "out" / "evidence.warc.gz").stat().st_size > 0
     report = json.loads(invoke(runner, "report", "--json").output)
     assert report
+
+
+def test_evidence_prune(runner: CliRunner, web: MockWeb, tmp_path: Path) -> None:
+    def change_page(label: str) -> None:
+        web.add("open.example.org", "/", text(html_page("Open Library", paragraphs(TEXT_EN, label=label))))
+
+    invoke(runner, "evaluate", "https://open.example.org/")
+    change_page("Changed")
+    invoke(runner, "evaluate", "https://open.example.org/")  # the first page is no longer cited
+    output = invoke(runner, "evidence", "prune", "--older-than", "0s", "--yes").output
+    assert re.fullmatch(r"pruned [1-9]\d* artifact\(s\), \d+\.\d MB freed\n", output), output
+    # A hundred days later the page has changed again: the run deletes the one it replaced.
+    with sqlite3.connect(tmp_path / "ws" / "evidence" / "evidence.sqlite") as db:
+        db.execute("UPDATE artifacts SET created_at = ?, seen_at = ?", ("2020-01-01T00:00:00Z",) * 2)
+    change_page("Changed again")
+    output = invoke(runner, "run", "--stages", "verify", "--source", "https://open.example.org/").output
+    assert re.search(r"prune: +[1-9]\d* old artifact\(s\) deleted, \d+\.\d MB freed", output), output
+    verify = invoke(runner, "evidence", "verify").output
+    pruned = re.search(r"artifacts: \d+ \(and (\d+) pruned\)", verify)
+    assert pruned, verify
+    assert int(pruned.group(1)) >= 2  # the two pages replaced
+    assert verify.endswith("OK\n")
+    again = json.loads(invoke(runner, "evidence", "prune", "--older-than", "0s", "--yes", "--json").output)
+    assert again == {"artifacts": 0, "bytes": 0}
+    # Kept for ever unless a limit is given; a limit that is not a duration.
+    refused = invoke(runner, "--set", "evidence.keep_artifacts_for=0", "evidence", "prune", "--yes", code=2)
+    assert "give --older-than" in refused.output
+    assert "invalid duration" in invoke(runner, "evidence", "prune", "--older-than", "soon", code=2).output
 
 
 def test_rescore_command(runner: CliRunner, web: MockWeb) -> None:

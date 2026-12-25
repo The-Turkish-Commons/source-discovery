@@ -472,6 +472,20 @@ class ReportingConfig(_Section):
 
 class EvidenceConfig(_Section):
     store: PluginInstance = Field(default_factory=lambda: PluginInstance(plugin="local"))
+    keep_artifacts_for: float = Field(
+        default=90 * 86400,
+        description=(
+            "Seconds (or '90d'). The raw artifacts (pages, files, API responses) whose content was "
+            "not stored again for this long are deleted after each run that discovers or verifies, "
+            "unless the latest evidence of a source or a discovery in the catalog cites them. The "
+            "evidence records, with the artifacts' SHA-256 digests, are kept. 0 keeps every artifact."
+        ),
+    )
+
+    @field_validator("keep_artifacts_for", mode="before")
+    @classmethod
+    def _duration(cls, value: Any) -> float:
+        return parse_duration(value)
 
 
 class Profile(_Section):

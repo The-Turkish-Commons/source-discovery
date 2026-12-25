@@ -212,7 +212,8 @@ configured reporter needs that data, rows carry evidence without it. The default
 Subclass `EvidenceStore` and implement artefact (`put_artifact`, `get_artifact`,
 `has_artifact`) and record operations (`add`, `get`, `latest`, `history`,
 `iter_evidence`, `seal_run`, `verify` …); see `source_discovery/evidence/store.py` for the
-reference implementation. Select it with `evidence.store.plugin`.
+reference implementation. Select it with `evidence.store.plugin`. `prune_artifacts` is
+optional: by default a store keeps every artefact.
 
 ## Testing
 

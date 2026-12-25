@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
+from source_discovery.core.errors import StorageError
 from source_discovery.core.models import PriorityResult
 from source_discovery.pipeline import Pipeline
 from source_discovery.plugins.prioritizers.weighted import WeightedPrioritizer
@@ -173,6 +174,44 @@ def test_ranks_are_those_of_the_prioritizer(
     assert outcome.run.status == "completed"
     saved = pipeline.catalog.priorities()
     assert [p.rank for _, p in sorted(saved.items(), reverse=True)] == list(range(1, len(saved) + 1))
+
+
+def test_old_artifacts_are_pruned_after_a_run(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    # Raw artifacts were kept for ever: about 290 KB for each source verified, 21 GB a year at
+    # 200 sources a day (and the discovery responses).
+    pipeline = make_pipeline("default")
+    run(pipeline, stages=["discover", "verify"])
+    source = pipeline.catalog.get_source("https://open.example.org/")
+    assert source is not None
+    first = pipeline.store.latest(source.id)
+    page, robots = first["page"].artifacts[0].sha256, first["robots"].artifacts[0].sha256
+    others = {
+        a.sha256
+        for s in pipeline.catalog.sources()
+        if s.id != source.id
+        for e in pipeline.store.latest(s.id).values()
+        for a in e.artifacts
+    }
+    # A hundred days later the page has changed, robots.txt has not.
+    old = "2020-01-01T00:00:00Z"
+    pipeline.store.db.execute("UPDATE artifacts SET created_at = ?, seen_at = ?", (old, old))
+    web.add("open.example.org", "/", text(html_page("Open Library", paragraphs(TEXT_EN, label="Changed"))))
+
+    outcome = run(pipeline, stages=["verify"], source_refs=[source.id])
+
+    assert outcome.stats["prune"]["artifacts"] >= 1
+    assert not pipeline.store.has_artifact(page)
+    assert pipeline.store.has_artifact(robots)  # stored again
+    assert others
+    assert all(pipeline.store.has_artifact(sha) for sha in others)  # their latest evidence cites them
+    integrity = pipeline.store.verify()
+    assert integrity.ok, integrity.problems
+    assert integrity.artifacts_pruned >= 1
+    with pytest.raises(StorageError, match="pruned"):
+        pipeline.store.get_artifact(page)
+    # Kept for ever: nothing is pruned.
+    keep = make_pipeline("default", ["evidence.keep_artifacts_for=0"], workspace=pipeline.workspace)
+    assert "prune" not in run(keep, stages=["verify"], source_refs=[source.id]).stats
 
 
 def test_older_reports_are_compressed(make_pipeline: Callable[..., Pipeline], web: MockWeb, tmp_path: Path) -> None:

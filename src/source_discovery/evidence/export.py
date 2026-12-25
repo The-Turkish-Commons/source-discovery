@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from source_discovery import __version__
+from source_discovery.core.errors import IntegrityError, StorageError
 from source_discovery.core.hashing import canonical_json
 from source_discovery.core.models import Evidence, isoformat, utcnow
 from source_discovery.evidence.store import LocalEvidenceStore
@@ -28,6 +29,16 @@ def _artifact_hashes(records: Iterable[Evidence]) -> list[str]:
     for record in records:
         hashes.update(a.sha256 for a in record.artifacts)
     return sorted(hashes)
+
+
+def _artifact(store: LocalEvidenceStore, sha: str) -> bytes | None:
+    """An artifact's content, or None if it is missing or was pruned (perhaps during the export)."""
+    try:
+        return store.get_artifact(sha)
+    except IntegrityError:  # a damaged blob is not left out without a word
+        raise
+    except StorageError:
+        return None
 
 
 def export_jsonl(store: LocalEvidenceStore, output: Path, run_id: str | None = None) -> int:
@@ -75,9 +86,9 @@ def export_bagit(store: LocalEvidenceStore, output: Path, run_id: str | None = N
     total_bytes += size
     artifact_index = []
     for sha in sorted(cited):
-        if not store.has_artifact(sha):
+        content = _artifact(store, sha)
+        if content is None:
             continue
-        content = store.get_artifact(sha)
         write_payload(f"data/artifacts/{sha}", content)
         info = store.artifact_info(sha) or {}
         artifact_index.append(
@@ -172,9 +183,9 @@ def export_warc(store: LocalEvidenceStore, output: Path, run_id: str | None = No
         # Two passes over the records, which are not all held in memory: the artifacts they
         # cite, then the records, which refer to them.
         for sha in _artifact_hashes(store.iter_evidence(run_id)):
-            if not store.has_artifact(sha):
+            content = _artifact(store, sha)
+            if content is None:
                 continue
-            content = store.get_artifact(sha)
             meta = store.artifact_info(sha) or {}
             record_id = f"<urn:uuid:{uuid.uuid5(_NAMESPACE, 'artifact:' + sha)}>"
             artifact_ids[sha] = record_id

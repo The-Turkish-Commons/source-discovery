@@ -175,6 +175,16 @@ All notable changes to this project are documented here. The format follows
   JSON Lines reports are compressed (`reporting.compress_older`, default true), to about
   7 KB per source. The `latest` copy links to the newest files instead of copying them.
   6,000 sources now take about 2 GB.
+* The evidence store filled the disk. Every verification archives the pages, files and
+  robots.txt it read, about 290 KB per source, and nothing was ever deleted: 21 GB a year
+  at 200 sources a day, and 1.5 GB more of discovery responses. Now an artefact whose
+  content was not stored again for `evidence.keep_artifacts_for` (90 days; 0 keeps all) is
+  deleted after a run that discovers or verifies, unless the latest evidence of a source or
+  a discovery in the catalog cites it. A daily run of 200 sources keeps about 5 GB of
+  artefacts. Evidence records are never deleted: they keep the artefacts' digests, and the
+  run manifests still verify. `evidence verify` counts pruned artefacts apart from
+  problems, `evidence artifact` says when one was pruned, and storing the same content again
+  restores it. `evidence prune` applies a lower limit right away.
 * `evidence verify` and the evidence exports read records a page at a time. They used to
   read every record at once, and a year of 200 sources a day is about 2 GB of JSON. The
   weekly integrity check is the main user: on 60,000 records, its peak fell from 146 MB
