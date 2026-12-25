@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 from source_discovery.classification.base import Classifier, ClassifierContext
@@ -59,13 +60,15 @@ class ClassificationEngine:
                 ctx.labels[label.name] = label
         return ctx.labels
 
-    def run(self, sources: list[Source], run_id: str) -> dict[str, Any]:
+    def run(self, sources: Iterable[Source], run_id: str) -> dict[str, Any]:
         counts: dict[str, dict[str, int]] = {}
+        classified = 0
         for source in sources:
+            classified += 1
             labels = self.classify_source(source)
             self.catalog.save_labels(source.id, labels.values(), run_id)
             for label in labels.values():
                 key = str(label.value) if not isinstance(label.value, (list, dict)) else "…"
                 bucket = counts.setdefault(label.name, {})
                 bucket[key] = bucket.get(key, 0) + 1
-        return {"classified": len(sources), "labels": counts}
+        return {"classified": classified, "labels": counts}

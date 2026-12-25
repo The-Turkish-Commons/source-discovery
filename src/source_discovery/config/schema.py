@@ -448,7 +448,17 @@ class ReportingConfig(_Section):
     include_excluded: bool = True
     include_unverified: bool = False
     top: int | None = None
-    latest_link: bool = Field(default=True, description="Maintain a 'reports/latest' copy.")
+    latest_link: bool = Field(
+        default=True,
+        description="Maintain a 'reports/latest' copy of the newest report (hard links where possible).",
+    )
+    compress_older: bool = Field(
+        default=True,
+        description=(
+            "Compress (gzip) the JSON and JSON Lines reports of the older report directories named "
+            "after their run, which hold every reported source."
+        ),
+    )
     keep: int = Field(
         default=30,
         ge=0,

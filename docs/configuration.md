@@ -355,8 +355,9 @@ prioritization:
 | `include_excluded` | `true` | list gated sources too |
 | `include_unverified` | `false` | list sources without results |
 | `top` | none | limit to the N best sources |
-| `latest_link` | `true` | keep a copy in `reports/latest` |
+| `latest_link` | `true` | keep a copy of the newest report in `reports/latest` (hard links to the files of a directory named after its run, where the file system has them) |
 | `keep` | `30` | report directories kept: when a report is written, the oldest of those named after their run (`reports/{run_id}`) beyond this number are deleted; other directories are never touched; `0` keeps all |
+| `compress_older` | `true` | when a report is written, the JSON and JSON Lines reports (which list every source) of the older directories named after their run are compressed: `report.json.gz`, `sources.jsonl.gz` |
 | `reporters` | json, jsonl, csv, markdown, html | reporter instances |
 
 ### `evidence`

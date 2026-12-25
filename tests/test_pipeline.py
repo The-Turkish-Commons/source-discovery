@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import gzip
 import json
 import logging
 import time
@@ -13,7 +15,11 @@ from typing import Any
 import httpx
 import pytest
 
+from source_discovery.core.models import PriorityResult
 from source_discovery.pipeline import Pipeline
+from source_discovery.plugins.prioritizers.weighted import WeightedPrioritizer
+from source_discovery.prioritization.base import Prioritizer
+from source_discovery.reporting.base import ReportRow, ReportRows
 from tests.conftest import EXAMPLE_PROFILE
 from tests.mockweb import TEXT_EN, MockWeb, html_page, paragraphs, text
 
@@ -76,6 +82,133 @@ def test_reports_hold_evidence_data_only_when_written(make_pipeline: Callable[..
     (with_data.workspace / "compact").mkdir()
     path = with_data.reporting_engine().reporters[0].write(report, with_data.workspace / "compact")[0]
     assert path.read_text() == json.dumps(report.to_dict(include_evidence_data=True), ensure_ascii=False) + "\n"
+
+
+def commons(make_pipeline: Callable[..., Pipeline], *overrides: str) -> Pipeline:
+    """The Turkish Commons profile on the simulated web, which excludes some of its sources."""
+    items = [f"discovery.discoverers.{name}.enabled=false" for name in EXTERNAL_DISCOVERERS]
+    items += ["discovery.discoverers.seeds.params.files=[]", *overrides]
+    return make_pipeline(str(EXAMPLE_PROFILE), items)
+
+
+def test_report_rows_are_read_as_they_are_used(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    # A report held all its rows: a catalog of a few thousand sources took a gigabyte. Rows
+    # are now read from the catalog a batch at a time, for each pass over them.
+    pipeline = commons(make_pipeline)
+    outcome = run(pipeline)
+    engine = pipeline.reporting_engine()
+    report = engine.build(outcome.run, profile="default", profile_digest="d")
+    assert isinstance(report.rows, ReportRows)
+    ids = [row.source.id for row in report.rows]
+    assert len(ids) == len(report.rows) >= 3
+    assert ids == pipeline.catalog.source_ids(status=["verified", "error"])
+
+    # What the reporters count, and the label columns, come from the catalog without the rows.
+    assert report.summary() == dataclasses.replace(report, counts=None).summary()
+    assert report.summary()["excluded"] >= 1
+    assert report.label_names() == dataclasses.replace(report, labels=None).label_names()
+
+    reads: list[int] = []
+
+    def load(chunk: list[str]) -> list[ReportRow]:
+        reads.append(len(chunk))
+        return engine.rows(chunk)
+
+    rows = ReportRows(ids, load, batch=2)
+    assert not reads  # nothing is read until it is used
+    assert [row.source.id for row in rows] == ids
+    assert reads == [2] * (len(ids) // 2) + [len(ids) % 2] * (len(ids) % 2)
+    assert rows[1].source.id == ids[1]
+    assert rows[-1].source.id == ids[-1]
+    assert isinstance(rows[1:3], ReportRows)
+    assert [row.source.id for row in rows[1:3]] == ids[1:3]
+    with pytest.raises(IndexError):
+        rows[len(ids)]
+    pipeline.catalog.delete_source(ids[0])  # a source removed while the report is written
+    assert [row.source.id for row in rows] == ids[1:]
+    with pytest.raises(LookupError):
+        rows[0]
+
+
+def test_report_without_excluded_sources_or_rows(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    pipeline = commons(make_pipeline, "reporting.include_excluded=false")
+    outcome = run(pipeline)
+    engine = pipeline.reporting_engine()
+    report = engine.build(outcome.run, profile="default", profile_digest="d")
+    assert report.rows
+    assert all(row.priority is None or not row.priority.excluded for row in report.rows)
+    assert report.summary()["excluded"] == 0
+    assert any(p.excluded for p in pipeline.catalog.priorities().values())
+
+    empty = engine.build(outcome.run, profile="default", profile_digest="d", top=0)
+    assert len(empty.rows) == 0
+    assert empty.summary() == {"total": 0, "ranked": 0, "excluded": 0, "unscored": 0, "tiers": {}}
+    out = pipeline.workspace / "empty"
+    out.mkdir()
+    for reporter in engine.reporters:
+        reporter.write(empty, out)
+    assert (out / "sources.csv").read_text().splitlines() == ["rank,score,tier,excluded,uri,title,kind,host,status"]
+    assert json.loads((out / "report.json").read_text())["rows"] == []
+    assert (out / "sources.jsonl").read_text() == ""
+
+
+def test_ranks_are_those_of_the_prioritizer(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Results are saved as they are scored and ranked afterwards: the ranks must be those of
+    # Prioritizer.rank. A prioritizer with a ranking of its own is given every result.
+    pipeline = commons(make_pipeline)
+    run(pipeline)
+    saved = pipeline.catalog.priorities()
+    assert any(p.excluded for p in saved.values())
+    ranked = pipeline.prioritization_engine().prioritizer.rank(list(saved.values()))
+    assert {p.source_id: p.rank for p in saved.values()} == {r.source_id: r.rank for r in ranked}
+
+    def by_id(self: Prioritizer, results: list[PriorityResult]) -> list[PriorityResult]:
+        ordered = sorted(results, key=lambda r: r.source_id, reverse=True)
+        return [r.model_copy(update={"rank": n}) for n, r in enumerate(ordered, start=1)]
+
+    monkeypatch.setattr(WeightedPrioritizer, "rank", by_id, raising=False)
+    outcome = run(pipeline, stages=["prioritize"])
+    assert outcome.run.status == "completed"
+    saved = pipeline.catalog.priorities()
+    assert [p.rank for _, p in sorted(saved.items(), reverse=True)] == list(range(1, len(saved) + 1))
+
+
+def test_older_reports_are_compressed(make_pipeline: Callable[..., Pipeline], web: MockWeb, tmp_path: Path) -> None:
+    # Each run's JSON reports hold every reported source (about 50 KB each), for every run kept.
+    pipeline = make_pipeline("default")
+    first = run(pipeline)
+    second = run(pipeline, stages=["report"])
+    reports = pipeline.workspace / "reports"
+    older, newest = reports / first.run.id, reports / second.run.id
+    assert sorted(p.name for p in older.iterdir()) == [
+        "report.html",
+        "report.json.gz",
+        "report.md",
+        "sources.csv",
+        "sources.jsonl.gz",
+    ]
+    assert json.loads(gzip.decompress((older / "report.json.gz").read_bytes()))["run"]["id"] == first.run.id
+    assert len(gzip.decompress((older / "sources.jsonl.gz").read_bytes()).splitlines()) == 3
+    assert {p.suffix for p in newest.iterdir()} == {".html", ".json", ".md", ".csv", ".jsonl"}
+    latest = reports / "latest" / "report.json"
+    assert latest.read_bytes() == (newest / "report.json").read_bytes()
+    assert latest.stat().st_ino == (newest / "report.json").stat().st_ino  # linked: no second copy
+
+    # A directory that is not named after its run may be written again in place: copied.
+    plain = make_pipeline(
+        "default",
+        overrides=["reporting.compress_older=false", "reporting.output_dir=out/{date}"],
+        workspace=tmp_path / "plain",
+    )
+    run(plain)
+    run(plain, stages=["report"])
+    (written,) = [p for p in (plain.workspace / "out").iterdir() if p.name != "latest"]
+    copy = plain.workspace / "out" / "latest" / "report.json"
+    assert copy.read_bytes() == (written / "report.json").read_bytes()
+    assert copy.stat().st_ino != (written / "report.json").stat().st_ino
+    assert not list((plain.workspace / "out").rglob("*.gz"))
 
 
 def test_default_profile(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

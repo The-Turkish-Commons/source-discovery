@@ -377,7 +377,66 @@ class Catalog:
         verified_before: datetime | None = None,
         retry_before: datetime | None = None,
         unverified_only: bool = False,
+        excluded: bool | None = None,
     ) -> list[Source]:
+        """Sources by status, verification time and priority, in ``order``.
+
+        ``excluded`` keeps only the sources whose priority excludes them (True) or the others
+        (False). Every source is held at once: for the whole of a large catalog, iterate
+        ``iter_sources(source_ids(...))`` instead.
+        """
+        query = self._select(
+            "s.*",
+            status=status,
+            ids=ids,
+            limit=limit,
+            order=order,
+            verified_before=verified_before,
+            retry_before=retry_before,
+            unverified_only=unverified_only,
+            excluded=excluded,
+        )
+        return [self._source(r) for r in self._query(*query)] if query else []
+
+    def source_ids(
+        self,
+        *,
+        status: str | Iterable[str] | None = None,
+        limit: int | None = None,
+        order: str = "priority",
+        excluded: bool | None = None,
+    ) -> list[str]:
+        """The ids of the sources ``sources()`` returns, in the same order."""
+        query = self._select("s.id", status=status, limit=limit, order=order, excluded=excluded)
+        return [r["id"] for r in self._query(*query)] if query else []
+
+    def iter_sources(self, ids: Sequence[str], *, batch: int = 500) -> Iterator[Source]:
+        """The sources of ``ids`` in that order, read ``batch`` at a time.
+
+        An id that is no longer in the catalog is skipped.
+        """
+        for start in range(0, len(ids), batch):
+            chunk = list(ids[start : start + batch])
+            rows = self._query(f"SELECT * FROM sources WHERE id IN ({', '.join('?' * len(chunk))})", chunk)
+            found = {r["id"]: r for r in rows}
+            for source_id in chunk:
+                if source_id in found:
+                    yield self._source(found[source_id])
+
+    def _select(
+        self,
+        columns: str,
+        *,
+        status: str | Iterable[str] | None = None,
+        ids: Iterable[str] | None = None,
+        limit: int | None = None,
+        order: str = "priority",
+        verified_before: datetime | None = None,
+        retry_before: datetime | None = None,
+        unverified_only: bool = False,
+        excluded: bool | None = None,
+    ) -> tuple[str, list[Any]] | None:
+        """The query of ``sources()`` for ``columns``, or None when it can return nothing."""
         clauses: list[str] = []
         params: list[Any] = []
         if status is not None:
@@ -387,7 +446,7 @@ class Catalog:
         if ids is not None:
             id_list = list(ids)
             if not id_list:
-                return []
+                return None
             clauses.append(f"s.id IN ({', '.join('?' * len(id_list))})")
             params.extend(id_list)
         if unverified_only:
@@ -401,6 +460,9 @@ class Catalog:
         elif verified_before is not None:
             clauses.append("(s.last_verified IS NULL OR s.last_verified < ?)")
             params.append(isoformat(verified_before))
+        if excluded is not None:
+            clauses.append("COALESCE(p.excluded, 0) = ?")
+            params.append(int(excluded))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         orders = {
             "priority": "COALESCE(p.excluded, 0) ASC, COALESCE(p.score, -1) DESC, "
@@ -411,13 +473,13 @@ class Catalog:
             "uri": "s.uri ASC",
         }
         sql = (
-            "SELECT s.* FROM sources s LEFT JOIN priorities p ON p.source_id = s.id "
+            f"SELECT {columns} FROM sources s LEFT JOIN priorities p ON p.source_id = s.id "
             f"{where} ORDER BY {orders.get(order, orders['priority'])}"
         )
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
-        return [self._source(r) for r in self._query(sql, params)]
+        return sql, params
 
     def count_sources(self, status: str | None = None) -> int:
         if status is None:
@@ -551,6 +613,15 @@ class Catalog:
             for r in rows
         }
 
+    def label_names(self, ids: Sequence[str]) -> list[str]:
+        """The names of the labels of the sources of ``ids``, sorted."""
+        names: set[str] = set()
+        for start in range(0, len(ids), 500):
+            chunk = list(ids[start : start + 500])
+            sql = f"SELECT DISTINCT name FROM labels WHERE source_id IN ({', '.join('?' * len(chunk))})"
+            names.update(r["name"] for r in self._query(sql, chunk))
+        return sorted(names)
+
     # -- priorities -----------------------------------------------------------------
     def save_priorities(self, priorities: Iterable[PriorityResult], run_id: str | None) -> None:
         with self.transaction() as db:
@@ -572,6 +643,20 @@ class Catalog:
                         isoformat(item.computed_at),
                     ),
                 )
+
+    def set_ranks(self, ranks: Iterable[tuple[str, int | None]]) -> None:
+        """Set the rank of each source of ``(source_id, rank)`` that has a priority."""
+        with self.transaction() as db:
+            db.executemany("UPDATE priorities SET rank = ? WHERE source_id = ?", ((r, i) for i, r in ranks))
+
+    def priority_states(self, ids: Sequence[str]) -> dict[str, tuple[bool, str | None]]:
+        """Whether each source of ``ids`` that has a priority is excluded, and its tier."""
+        states: dict[str, tuple[bool, str | None]] = {}
+        for start in range(0, len(ids), 500):
+            chunk = list(ids[start : start + 500])
+            sql = f"SELECT source_id, excluded, tier FROM priorities WHERE source_id IN ({', '.join('?' * len(chunk))})"
+            states.update((r["source_id"], (bool(r["excluded"]), r["tier"])) for r in self._query(sql, chunk))
+        return states
 
     def priority(self, source_id: str) -> PriorityResult | None:
         rows = self._query("SELECT * FROM priorities WHERE source_id = ?", (source_id,))

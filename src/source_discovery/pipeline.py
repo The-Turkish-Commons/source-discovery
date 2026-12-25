@@ -372,22 +372,24 @@ class Pipeline:
                             stats["render"] = dict(render_stats)
                         result.verified_ids = [s.id for s in targets]
                     stats["http"] = dict(fetcher.stats)
+            # The stages after verification go through every verified source, and the catalog
+            # grows with each run: they read the sources a page at a time.
             if "rescore" in ordered and self.profile.verification.enabled:
                 fresh = set(result.verified_ids)
-                candidates = (
+                candidates: Iterable[Source] = (
                     self.resolve_sources(source_refs)
                     if source_refs
-                    else self.catalog.sources(status=["verified"], order="uri")
+                    else self.catalog.iter_sources(self.catalog.source_ids(status=["verified"], order="uri"))
                 )
                 # The engine is only used for offline evaluation; the fetcher is never opened.
                 judge = self.verification_engine(self.fetcher())
-                rescored = judge.reevaluate([s for s in candidates if s.id not in fresh], run.id)
+                rescored = judge.reevaluate((s for s in candidates if s.id not in fresh), run.id)
                 stats["rescore"] = rescored.to_dict()
-            verified = self.catalog.sources(status=["verified"], order="uri")
+            verified = self.catalog.source_ids(status=["verified"], order="uri")
             if "classify" in ordered and self.profile.classification.enabled:
-                stats["classify"] = self.classification_engine().run(verified, run.id)
+                stats["classify"] = self.classification_engine().run(self.catalog.iter_sources(verified), run.id)
             if "prioritize" in ordered and self.profile.prioritization.enabled:
-                stats["prioritize"] = self.prioritization_engine().run(verified, run.id)
+                stats["prioritize"] = self.prioritization_engine().run(self.catalog.iter_sources(verified), run.id)
             stats["catalog"] = self.catalog.status_counts()
             root = self.store.seal_run(run.id)
             run.evidence_root = root if root != _NO_EVIDENCE else None  # a rescore or a report adds none
