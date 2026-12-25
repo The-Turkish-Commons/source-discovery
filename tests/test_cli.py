@@ -94,6 +94,27 @@ def test_full_run_with_reports_and_exports(runner: CliRunner, tmp_path: Path) ->
     assert report
 
 
+def test_clean_deletes_only_what_reports_made(runner: CliRunner, tmp_path: Path) -> None:
+    reports = tmp_path / "ws" / "reports"
+    assert "no report directories" in invoke(runner, "clean", "--reports", "--yes").output
+    invoke(runner, "report")
+    invoke(runner, "report")
+    kept = reports / "2025 by hand"
+    kept.mkdir()
+    (kept / "notes.txt").write_text("mine", encoding="utf-8")
+    refused = runner.invoke(cli.main, [*BASE, "clean", "--reports"], input="n\n")
+    assert refused.exit_code == 1
+    assert "delete 3 report directories" in refused.output
+    assert "deleted 3 report directories" in invoke(runner, "clean", "--reports", "--yes").output
+    assert [p.name for p in reports.iterdir()] == ["2025 by hand"]
+    (kept / "notes.txt").unlink()
+    kept.rmdir()
+    elsewhere = ["--set", "reporting.output_dir=published/{run_id}"]
+    invoke(runner, *elsewhere, "report")
+    assert "deleted 2 report directories" in invoke(runner, *elsewhere, "clean", "--reports", "--yes").output
+    assert not (tmp_path / "ws" / "published").exists()
+
+
 def test_reports_asked_for_are_written_with_reporting_off(runner: CliRunner, tmp_path: Path) -> None:
     off = [
         "--set",

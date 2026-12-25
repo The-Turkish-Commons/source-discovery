@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import json
 import logging
@@ -1044,15 +1045,21 @@ def version() -> None:
 @handle_errors
 def clean(ctx: click.Context, reports: bool, yes: bool) -> None:
     """Delete generated report directories (the catalog and evidence are never touched)."""
-    pipeline = _state(ctx).pipeline()
-    target = pipeline.workspace / "reports"
-    if not reports or not target.exists():
+    if not reports:
         click.echo("nothing to do (use --reports)")
         return
+    pipeline = _state(ctx).pipeline()
+    root, made = pipeline.reporting_engine().generated(pipeline.profile.name)
+    if not made:
+        click.echo(f"no report directories in {root}")
+        return
     if not yes:
-        click.confirm(f"delete {target}?", abort=True)
-    shutil.rmtree(target)
-    click.echo(f"deleted {target}")
+        click.confirm(f"delete {counted(len(made), 'report directory', 'report directories')} in {root}?", abort=True)
+    for path in made:
+        shutil.rmtree(path)
+    with contextlib.suppress(OSError):
+        root.rmdir()  # when nothing else is there
+    click.echo(f"deleted {counted(len(made), 'report directory', 'report directories')} in {root}")
 
 
 if __name__ == "__main__":  # pragma: no cover

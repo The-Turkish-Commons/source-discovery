@@ -53,8 +53,8 @@ sealed.
 
 `discover` takes `--discoverer`, `--limit`, `--json`; `verify` takes `--source`,
 `--limit`, `--reverify`, `--json`; `rescore` takes `--source`, `--report/--no-report`,
-`--top`, `--json`; `report` takes `--top`, `--json`; `evaluate` takes `--kind`,
-`--report/--no-report` and `--json`.
+`--top`, `--json`; `classify` and `prioritize` take `--json`; `report` takes `--top`,
+`--json`; `evaluate` takes `--kind`, `--report/--no-report` and `--json`.
 
 Examples:
 
@@ -109,7 +109,7 @@ sdisc -p ai-training evaluate https://example.org/ https://example.net/ --json
 
 | Command | Does |
 |---|---|
-| `clean --reports [--yes]` | delete generated report directories (catalog and evidence are never touched) |
+| `clean --reports [--yes]` | delete the report directories that reports made where they are written (`reporting.output_dir`): those named after a run, and `latest`; anything else there, the catalog and the evidence are never touched |
 | `version` | version, Python version and architecture |
 
 ## Using it from Python
