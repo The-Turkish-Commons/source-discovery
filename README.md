@@ -123,9 +123,9 @@ usage_rights  pass    1.00   ai_training: permitted by CC-BY-4.0 (conditions: at
 volume        pass    0.08   estimated 925,250 text_bytes
 ```
 
-The built-in profiles want English text. For another language, set it for sampling and
-for the `language` criterion:
-`--set vars.languages=[tr] --set verification.criteria.language.params.languages=[tr]`.
+The built-in profiles want English text. For another language set `vars.languages`
+(`--set vars.languages=[tr]`): pages are then read in it where a site offers a choice,
+and the `language` criterion wants it.
 
 Start a project of your own:
 

@@ -109,6 +109,10 @@ reports and run records.
 Free-form values available to rules as `vars.*` (for example `vars.languages`). Use them
 to keep a profile's thresholds in one place.
 
+`vars.languages` lists the languages wanted. Where a site offers a choice, its pages are
+read in them (`hreflang`, `/tr/…` sections, `Accept-Language`, OCR of scanned pages), and
+the `language` criterion wants them unless it lists its own `languages`.
+
 ### `workspace`
 
 Default workspace directory, relative to the current directory (the `--workspace` flag

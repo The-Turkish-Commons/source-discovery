@@ -212,7 +212,8 @@ works:
 ### language
 
 Passes when the wanted `languages` make up at least `min_share` of the sampled text
-(warning above `warn_share`). Detection uses a built-in stop-word / character model or,
+(warning above `warn_share`). Without a list of its own it wants the profile's
+`vars.languages`, the languages pages are read in (see below), and without them English. Detection uses a built-in stop-word / character model or,
 with the `lang` extra, [py3langid](https://github.com/adbar/py3langid); `candidates`
 restricts detection to plausible languages.
 
