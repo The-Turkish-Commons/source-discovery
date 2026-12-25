@@ -27,6 +27,7 @@ __all__ = ["CutShort", "LazyProbes", "VerificationEngine", "VerificationOutcome"
 logger = logging.getLogger(__name__)
 
 _DECIDED = (Status.PASS, Status.WARN, Status.FAIL)
+_UNREAD = frozenset({"robots", "page"})  # a pass made without them is not worth keeping
 
 
 @dataclass(frozen=True)
@@ -371,7 +372,8 @@ class VerificationEngine:
         verdict (pass, warn or fail) and not older than ``keep_verdicts_for``: a licence or a
         privacy problem found before is not forgotten because a page did not load this time.
         The results about the failure itself (availability, robots: marked ``transient``)
-        are this verification's.
+        are this verification's. A pass made without robots.txt or the landing page (its
+        ``unavailable`` detail names them) is not kept: it saw no more than this one.
         """
         if self.config.keep_verdicts_for <= 0:
             return results
@@ -387,6 +389,7 @@ class VerificationEngine:
                 and before.status in _DECIDED
                 and before.plugin == result.plugin
                 and before.evaluated_at >= oldest
+                and not (before.status is Status.PASS and _UNREAD & set(before.details.get("unavailable", ())))
             ):
                 merged[criterion] = _kept(before, short.reason)
         return merged

@@ -95,7 +95,7 @@ sdisc --set http.per_host_delay=3 \
 | `SD_WORKSPACE` | default for `--workspace` |
 | `SD_PROFILE_PATH` | extra directories to search for profile names |
 | `SD_CONTACT` | contact URL or e-mail the built-in profiles add to the User-Agent |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | honoured when `http.trust_env` is true, the lower-case names first (by the browser too); hosts that `NO_PROXY` sends past the proxy are checked for private addresses as without one |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | honoured when `http.trust_env` is true, the lower-case names first (by the browser too); hosts that `NO_PROXY` sends past the proxy are reached directly by the browser too, and checked for private addresses as without a proxy |
 
 ## Sections
 

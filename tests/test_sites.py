@@ -14,7 +14,7 @@ from source_discovery.config.loader import load_profile
 from source_discovery.config.schema import HttpConfig
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.langdetect import Detection, detect_language, prose_text
-from source_discovery.core.models import CriterionResult, Source, isoformat, utcnow
+from source_discovery.core.models import CriterionResult, Source, Status, isoformat, utcnow
 from source_discovery.core.text import HtmlDocument, strip_shared_lines
 from source_discovery.extract import pdf_supported
 from source_discovery.http.fetcher import Fetcher
@@ -452,6 +452,15 @@ def test_an_unreadable_robots_txt_does_not_lift_an_opt_out(
     assert optout.status.value == "fail"
     assert optout.details["kept"]["reason"] == "not fetched: robots.txt returned HTTP 503"
     assert is_excluded(pipeline, source.id)
+
+    # A pass made without robots.txt (as 0.1.0 gave them) saw no more: it is not kept.
+    legacy = optout.model_copy(
+        update={"status": Status.PASS, "message": "no opt-out signal found (6 signals checked)",
+                "details": {"signals": [], "checked": [], "unavailable": ["robots"]}}
+    )  # fmt: skip
+    pipeline.catalog.save_results(source.id, [legacy], None, replace=False)
+    asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
+    assert pipeline.catalog.results(source.id)["ai_optout"].status.value == "unknown"
 
     # With no earlier verdict to keep: unknown, not a pass.
     pipeline.profile.verification.keep_verdicts_for = 0
