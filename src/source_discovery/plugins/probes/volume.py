@@ -273,7 +273,10 @@ class VolumeProbe(Probe):
         content = await ctx.require("content")
         declared_data = declared.data if declared is not None and not declared.is_error else {}
         content_data = content.data if content is not None and not content.is_error else {}
-        text_bytes = content_data.get("text_bytes")
+        plain_text_bytes = content_data.get("text_bytes")
+        contained = content_data.get("contained_text_bytes")
+        # Text in plain-text files (counted) and in opened archives and documents (counted or extrapolated).
+        text_bytes = (plain_text_bytes or 0) + (contained or 0) if (plain_text_bytes or contained is not None) else None
         data_bytes = content_data.get("data_bytes")
         declared_bytes = declared_data.get("size_bytes")
         # When the content probe sorted the files, binary files (archives, PDFs, spreadsheets)
@@ -281,6 +284,11 @@ class VolumeProbe(Probe):
         fallback = None if content_data.get("files_classified") else declared_bytes
         best = text_bytes or data_bytes or fallback
         basis = "content" if text_bytes else "platform" if data_bytes else "declared" if fallback else None
+        if "unopened_bytes" in content_data:
+            unopened = content_data.get("unopened_bytes")
+        else:
+            unopened = sum(content_data.get(k) or 0 for k in ("archive_bytes", "document_bytes", "table_bytes"))
+        scanned = content_data.get("scanned_bytes")
         data: dict[str, Any] = {
             "scope": "record",
             "sitemaps_checked": [],
@@ -288,21 +296,28 @@ class VolumeProbe(Probe):
             "declared_records": declared_data.get("records") or content_data.get("records"),
             "declared_files": declared_data.get("files"),
             "text_bytes": text_bytes,
+            "plain_text_bytes": plain_text_bytes,
+            "contained_text_bytes": contained,
+            "text_estimated": bool(contained) and not content_data.get("text_exact", False),
             "data_bytes": data_bytes,
-            "unopened_bytes": sum(
-                content_data.get(key) or 0 for key in ("archive_bytes", "document_bytes", "table_bytes")
-            )
-            or None,
+            "unopened_bytes": unopened or None,
+            "unopened_formats": content_data.get("unopened_formats") or [],
+            "scanned_bytes": scanned or None,
+            "opened_files": len(content_data.get("opened") or []),
             "files_classified": bool(content_data.get("files_classified")),
-            # Sorted files of which none can hold text: audio, images, code …
+            # Sorted files of which none can hold text (audio, images, code …), archives
+            # included once opened: an archive of recordings holds no text either.
             "no_text": bool(
                 content_data.get("files_classified")
                 and content_data.get("files")
                 and not text_bytes
-                and not any(content_data.get(k) for k in ("archive_bytes", "document_bytes", "table_bytes"))
+                and not unopened
+                and not scanned
             ),
             "files": content_data.get("files"),
-            "other_formats": content_data.get("other_formats") or [],
+            "other_formats": list(
+                dict.fromkeys([*(content_data.get("other_formats") or []), *(content_data.get("inner_formats") or [])])
+            )[:5],
             "by_language": content_data.get("by_language") or {},
             "estimated_pages": None,
             "estimated_text_bytes": None,

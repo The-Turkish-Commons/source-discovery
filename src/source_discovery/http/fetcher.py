@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 Resolver = Callable[[str], Awaitable[list[str]]]
 
 _REDIRECTS = {301, 302, 303, 307, 308}
+_VARYING_HEADERS = frozenset({"accept", "accept-language", "range"})
 #: Error kinds that say nothing about the source itself (the network, the server or its
 #: robots.txt were temporarily unavailable): such sources are verified again sooner.
 TRANSIENT_ERROR_KINDS = frozenset({"timeout", "connect", "protocol", "robots_unavailable", "http"})
@@ -188,7 +189,7 @@ class Fetcher:
         self._robots: dict[str, RobotsFetch] = {}
         self._robots_locks: dict[str, asyncio.Lock] = {}
         self._host_checks: dict[str, str | None] = {}
-        self._cache: dict[tuple[str, str], tuple[FetchResult, int]] = {}
+        self._cache: dict[tuple[str, str, tuple[tuple[str, str], ...]], tuple[FetchResult, int]] = {}
         self.stats: dict[str, int] = {"requests": 0, "errors": 0, "cache_hits": 0, "robots_blocked": 0}
 
     # -- lifecycle ------------------------------------------------------------
@@ -374,7 +375,11 @@ class Fetcher:
         headers: Mapping[str, str] | None = None,
         use_cache: bool = True,
     ) -> FetchResult:
-        cache_key = (method, url)
+        # Headers that change the response are part of the key; a range is never cached.
+        varying = tuple(sorted((k.lower(), v) for k, v in (headers or {}).items() if k.lower() in _VARYING_HEADERS))
+        if any(name == "range" for name, _ in varying):
+            use_cache = False
+        cache_key = (method, url, varying)
         if use_cache and cache_key in self._cache:
             cached, cached_limit = self._cache[cache_key]
             if not cached.truncated or cached_limit >= max_bytes:

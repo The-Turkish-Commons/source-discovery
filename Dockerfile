@@ -12,7 +12,7 @@ ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
-# Optional dependencies to include: all (default), lang, extract, or none.
+# Optional dependencies to include: all (default), lang, extract, pdf, zstd, or none.
 ARG EXTRAS=all
 RUN if [ "$EXTRAS" = none ] || [ -z "$EXTRAS" ]; then spec=.; else spec=".[$EXTRAS]"; fi \
     && pip wheel --wheel-dir /wheels "$spec"

@@ -14,6 +14,11 @@ from source_discovery.core.plugin import Params
 from source_discovery.verification.base import Criterion, CriterionContext
 
 
+def _formats(data: dict[str, Any]) -> str:
+    formats = data.get("unopened_formats") or []
+    return f" ({', '.join(formats)})" if formats else ""
+
+
 class VolumeParams(Params):
     metric: Literal["text_bytes", "pages", "tokens"] = "text_bytes"
     languages: list[str] = Field(
@@ -95,22 +100,31 @@ class VolumeCriterion(Criterion):
                 evidence=cite,
                 message=f"no text: none of the record's {files:,} {plural} holds text ({formats})",
             )
+        record = data.get("scope") == "record"
+        contained = data.get("contained_text_bytes") if record else None
+        scanned = data.get("scanned_bytes") if record else None
+        for key in ("plain_text_bytes", "contained_text_bytes", "scanned_bytes", "unopened_bytes"):
+            if record and data.get(key) is not None:
+                details[key] = data[key]
+        if record and data.get("text_estimated"):
+            details["estimated"] = True
         if not value:
             unopened = data.get("unopened_bytes")
-            if unopened:
-                details["unopened_bytes"] = unopened
+            if scanned and not unopened:
+                message = f"no text layer: {float(scanned):,.0f} bytes of scanned documents (text needs OCR)"
+            elif unopened:
+                opened = "no text found; " if contained is not None else "no plain-text files; "
+                message = f"{opened}{float(unopened):,.0f} bytes in archives, documents and tables were not opened"
+                message += _formats(data)
+            else:
+                message = "volume could not be estimated"
             return self.result(
                 self.params.on_unknown,
                 score=0.5 if self.params.on_unknown != "unknown" else None,
                 confidence=0.2,
                 details=details,
                 evidence=cite,
-                message=(
-                    f"no plain-text files; {float(unopened):,.0f} bytes in archives, documents and tables "
-                    "were not opened"
-                    if unopened
-                    else "volume could not be estimated"
-                ),
+                message=message,
             )
         value = float(value)
         low, high = math.log10(max(minimum, 1.0)), math.log10(max(target, minimum + 1.0))
@@ -118,6 +132,9 @@ class VolumeCriterion(Criterion):
         score = max(0.0, min(1.0, score))
         confidence = 0.8 if (data.get("declared_bytes") or data.get("scope") == "record") else 0.5
         pretty = f"{value:,.0f} {self.params.metric}{suffix}"
+        if contained and self.params.metric != "pages":
+            how = "extrapolated from the opened ones" if data.get("text_estimated") else "counted"
+            pretty += f" ({float(contained):,.0f} of them in archives and documents, {how})"
         listed = data.get("sitemap_estimated_urls")
         if value < minimum and data.get("incomplete"):
             # News sitemaps and very short sitemaps usually list only part of a site.
@@ -141,8 +158,8 @@ class VolumeCriterion(Criterion):
                 details=details,
                 evidence=cite,
                 message=(
-                    f"at least {pretty} in plain-text files; {float(unopened):,.0f} bytes in archives, "
-                    "documents and tables were not opened"
+                    f"at least {pretty}; {float(unopened):,.0f} bytes in archives, documents and tables "
+                    f"were not opened{_formats(data)}"
                 ),
             )
         if value < minimum:

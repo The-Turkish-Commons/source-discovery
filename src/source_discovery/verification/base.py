@@ -99,6 +99,45 @@ def _skip_link(url: str) -> bool:
     return False
 
 
+_DOCUMENT_PATH = re.compile(r"\.(?:pdf|docx|odt|epub|rtf)$", re.IGNORECASE)
+
+
+def select_document_links(document: HtmlDocument, count: int, within: list[str] | None = None) -> list[tuple[str, str]]:
+    """``(url, file name)`` of documents (PDF, Word, OpenDocument, EPUB, RTF) a page offers.
+
+    First the documents declared in the page's metadata (``citation_pdf_url`` of scholarly
+    pages, ``<link rel="alternate" type="application/pdf">``), then links whose path ends
+    with a document extension, on the page's site. *within* keeps a record's links only.
+    """
+    if count <= 0 or not document.base_url:
+        return []
+    site = host_of(document.base_url).removeprefix("www.")
+    found: dict[str, str] = {}
+    declared = document.meta_values("citation_pdf_url") + [
+        link.get("href", "") for link in document.links_with_rel("alternate") if "pdf" in link.get("type", "").lower()
+    ]
+    for href in declared:
+        url = document.absolute(href)
+        if url and url not in found:
+            name = urlsplit(url).path.rsplit("/", 1)[-1] or "document"
+            found[url] = name if _DOCUMENT_PATH.search(name) else f"{name}.pdf"
+    for anchor in document.anchors:
+        url = anchor.url
+        if not url or url in found:
+            continue
+        try:
+            host = host_of(url).removeprefix("www.")
+        except ValueError:
+            continue
+        path = urlsplit(url).path
+        if not _DOCUMENT_PATH.search(path) or not (host == site or host.endswith("." + site)):
+            continue
+        if within is not None and not _within(path, within):
+            continue
+        found[url] = unquote(path.rsplit("/", 1)[-1])
+    return list(found.items())[:count]
+
+
 class ProbeCycleError(SourceDiscoveryError):
     """Raised when probes require each other in a cycle."""
 
@@ -328,8 +367,11 @@ class ProbeContext:
         archive: bool = True,
         headers: Mapping[str, str] | None = None,
         method: str = "GET",
+        use_cache: bool = True,
     ) -> tuple[FetchResult, ArtifactRef | None]:
-        result = await self.fetcher.fetch(url, purpose=purpose, max_bytes=max_bytes, headers=headers, method=method)
+        result = await self.fetcher.fetch(
+            url, purpose=purpose, max_bytes=max_bytes, headers=headers, method=method, use_cache=use_cache
+        )
         ref = None
         if archive and result.content and result.error is None:
             ref = self.archive(result.content, media_type=result.media_type, url=result.final_url)
@@ -425,9 +467,53 @@ class ProbeContext:
                 # What every page repeats (menus, sidebars, footers) is not content.
                 for sample, stripped in zip(samples, strip_shared_lines([s.text for s in samples]), strict=True):
                     sample.text = stripped
+            if document is not None:
+                within = record_segments(self.source.uri) if record else None
+                samples += await self._document_samples([s.document for s in samples if s.document], within)
             self.scratch["samples"] = samples
             self.scratch["samples_count"] = wanted
             return samples
+
+    async def _document_samples(self, pages: list[HtmlDocument], within: list[str] | None) -> list[Sample]:
+        """The text of documents (PDF, Word …) the sampled pages link to: often the content itself."""
+        count = self.config.document_samples
+        extraction = self.config.extraction
+        if count <= 0 or not extraction.enabled:
+            return []
+        from source_discovery.extract.opener import OpenLimits, open_remote
+        from source_discovery.extract.runner import extract_isolated
+
+        links: dict[str, str] = {}
+        for page in pages:
+            for url, name in select_document_links(page, count, within=within):
+                links.setdefault(url, name)
+        samples: list[Sample] = []
+
+        async def fetch(url: str, headers: Mapping[str, str], max_bytes: int) -> FetchResult:
+            result, _ref = await self.fetch(url, headers=headers, max_bytes=max_bytes, archive=False, use_cache=False)
+            return result
+
+        async def extract(name: str, body: bytes) -> Any:
+            return await extract_isolated(
+                name,
+                body,
+                max_pages=extraction.max_pages,
+                timeout=extraction.timeout,
+                memory_mb=extraction.memory_mb,
+                isolate=extraction.isolate,
+                concurrency=extraction.concurrency,
+            )
+
+        limits = OpenLimits(max_requests=extraction.max_requests_per_file, max_download=extraction.max_download_bytes)
+        for url, name in list(links.items())[:count]:
+            opened = await open_remote(name, url, None, fetch=fetch, extract=extract, limits=limits)
+            self.scratch.setdefault("documents", []).append(opened.summary() | {"url": url})
+            for inner in opened.samples[:1]:
+                ref = None
+                if self.config.store_bodies:
+                    ref = self.archive(inner.text.encode("utf-8"), media_type="text/plain; charset=utf-8", url=url)
+                samples.append(Sample(url, None, None, inner.text, ref, kind="document"))
+        return samples
 
     @staticmethod
     def excerpt(ref: ArtifactRef | None, text: str, start: int, end: int, context: int = 120) -> dict[str, Any]:

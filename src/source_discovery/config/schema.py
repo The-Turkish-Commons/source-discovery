@@ -243,6 +243,44 @@ class CriterionConfig(PluginInstance):
     description: str = ""
 
 
+class ExtractionConfig(_Section):
+    """Opening the archives and documents of records (zip, gzip, tar, PDF, Word, EPUB …)."""
+
+    enabled: bool = True
+    isolate: bool = Field(
+        default=True,
+        description="Parse documents in a separate process limited in memory and CPU time (POSIX).",
+    )
+    timeout: float = Field(default=60.0, description="Seconds one document may take to parse.")
+    memory_mb: int = Field(default=1024, ge=64, description="Address space of the parsing process.")
+    concurrency: int = Field(default=2, ge=1, description="Documents parsed at the same time.")
+    max_files: int = Field(default=3, ge=0, description="Archives and documents opened per record.")
+    max_download_bytes: int = Field(
+        default=50_000_000, description="Largest document (or archive member) downloaded whole to read it."
+    )
+    max_requests_per_file: int = Field(default=16, ge=1, description="Range requests per archive or document.")
+    max_member_bytes: int = Field(
+        default=4_000_000, description="Decompressed bytes sampled from one member of an archive."
+    )
+    max_stream_bytes: int = Field(
+        default=8_000_000, description="Compressed bytes read from the start of a gzip, bzip2 or xz file."
+    )
+    max_output_bytes: int = Field(
+        default=16_000_000, description="Decompressed bytes from one stream: the decompression bomb guard."
+    )
+    max_pages: int = Field(default=30, ge=1, description="PDF pages read; the others are extrapolated.")
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _duration(cls, value: Any) -> float:
+        return parse_duration(value)
+
+    @field_validator("max_download_bytes", "max_member_bytes", "max_stream_bytes", "max_output_bytes", mode="before")
+    @classmethod
+    def _size(cls, value: Any) -> int:
+        return parse_size(value)
+
+
 class VerificationConfig(_Section):
     enabled: bool = True
     concurrency: int = 4
@@ -271,8 +309,17 @@ class VerificationConfig(_Section):
     record_sample_pages: int = Field(
         default=2, description="Extra pages of a record sampled when no content sample is available."
     )
+    document_samples: int = Field(
+        default=1,
+        ge=0,
+        description=(
+            "Documents (PDF, Word, OpenDocument, EPUB, RTF) linked from the sampled pages that are "
+            "opened and sampled as well (see verification.extraction); 0 to sample pages only."
+        ),
+    )
     store_bodies: bool = True
     max_artifact_bytes: int = 5_000_000
+    extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
     probes: list[PluginInstance] = Field(default_factory=list)
     criteria: list[CriterionConfig] = Field(default_factory=list)
 

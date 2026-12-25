@@ -15,12 +15,15 @@ from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.langdetect import Detection, detect_language, prose_text
 from source_discovery.core.models import CriterionResult, Source
 from source_discovery.core.text import HtmlDocument, strip_shared_lines
+from source_discovery.extract import pdf_supported
 from source_discovery.http.fetcher import Fetcher
 from source_discovery.pipeline import Pipeline
 from source_discovery.plugins.probes.access import _PAYWALL
 from source_discovery.verification.base import select_sample_links
+from tests import docfiles
 from tests.conftest import EXAMPLE_PROFILE
-from tests.mockweb import TEXT_TR, MockWeb, html_page, no_sleep, paragraphs, public_resolver, text
+from tests.docfiles import RangeServer
+from tests.mockweb import TEXT_EN, TEXT_TR, MockWeb, html_page, no_sleep, paragraphs, public_resolver, text
 from tests.test_pipeline import EXTERNAL_DISCOVERERS
 
 KB = KnowledgeBase.builtin()
@@ -433,3 +436,19 @@ def test_more_licence_identifiers(value: str, expected: str) -> None:
     found = KB.licenses.resolve(value)
     assert found is not None
     assert found.id == expected
+
+
+@pytest.mark.skipif(not pdf_supported(), reason="pypdf is not installed")
+def test_documents_linked_from_a_site_are_sampled(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "gazete.example.tr"
+    robots(web, host)
+    body = paragraphs(TEXT_EN, 2) + '<p><a href="/sayilar/2026-12-25.pdf">Bugünkü sayı (PDF)</a></p>'
+    web.add(host, "/", text(html_page("Gazete", body, lang="tr")))
+    issue = docfiles.pdf([TEXT_TR[i : i + 90] for i in range(0, len(TEXT_TR), 90)] * 3)
+    web.add(host, "/sayilar/2026-12-25.pdf", RangeServer(issue))
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    results_for(pipeline, f"https://{host}/")
+    language = pipeline.store.latest(source_of(pipeline, f"https://{host}/").id)["language"].data
+    (document,) = [page for page in language["per_page"] if page["url"].endswith(".pdf")]
+    assert document["language"] == "tr"
+    assert "tr" in language["shares"]

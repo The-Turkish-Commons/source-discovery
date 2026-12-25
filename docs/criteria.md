@@ -43,7 +43,7 @@ The parameter tables of every probe and criterion are in
 | `language` | `language` | Language shares of the landing page and sampled internal pages (lines that read as running text; lists of names in many languages are ignored), declared languages |
 | `quality` | `quality` | Text metrics of sampled pages (word counts, symbol ratio, duplicate lines, stop-word ratio …) |
 | `volume` | `volume` | Sites: sitemap URL counts (sampling nested sitemaps), MediaWiki / WordPress statistics when sitemaps are missing or incomplete, declared sizes, average text size, estimated pages / text bytes / tokens. Records: the size of the record's content (text files, dataset sizes, per language) |
-| `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows, Zenodo text files (plain text, CSV, JSON Lines, XML …, read through the files API; archives, documents and tables are sized but not opened) |
+| `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows, Zenodo text files (plain text, CSV, JSON Lines, XML, linked data …, read through the files API) and its archives and documents, opened (see below) |
 | `access` | `access` | APIs, OAI-PMH, CKAN, bulk downloads, git repositories, feeds, sitemaps; login walls, paywalls, CAPTCHAs/bot challenges, JavaScript-only pages, HTTPS |
 | `privacy` | `privacy` | Counts and density of personal-data matches (validated where possible), masked examples, privacy policy link, user-generated content signals |
 | `terms` | `terms` | Terms / legal pages and the sentences that restrict or permit AI use, scraping, reproduction or commercial use, and attribution requirements |
@@ -264,12 +264,27 @@ than `min_sitemap_urls` pages, the probe asks the site's platform
 post and page counts. A site whose sitemaps may be incomplete is never called too small:
 the criterion reports `on_unknown` ("at least …") instead of `fail`. A record: the size of its own content — text files of an archived item,
 the data size of a dataset (from the platform), or declared sizes; never the hosting
-platform's sitemaps. Once the `content` probe has sorted a record's files, only plain
-text files count: the declared size of all files would count archives, PDFs and
-spreadsheets as text. A record whose text files are too small but whose archives,
-documents or tables could hold the rest is reported as `on_unknown` ("at least …"); a
-record none of whose files can hold text (audio, images, code) fails with "no text"
-and `details.no_text` (the Turkish Commons profile excludes such records). With `languages`, only the part of a record in those languages
+platform's sitemaps. Once the `content` probe has sorted a record's files, text counts,
+never the declared size of all files (that would count audio and images as text):
+
+* plain-text files (text, CSV, JSON Lines, XML, HTML, linked data …) by their size;
+* archives and documents, opened (`verification.extraction`, the largest
+  `max_files` of a record): a **zip** archive by the sizes of its text members, listed
+  from its central directory by range requests, and one PDF or Word member read and
+  extrapolated to the others; a **gzip, bzip2, xz or zstd** file by the compression
+  ratio of its first megabytes (a `.tar.gz` by the members found there); a **Parquet**
+  file by the sizes of its prose columns in its footer (exact when the writer recorded
+  `SizeStatistics`); a **PDF** by its first `max_pages` pages, extrapolated to the
+  others; Word, OpenDocument, EPUB, RTF, Excel and PowerPoint files whole. Files not
+  opened are extrapolated from the opened files of the same format;
+* a PDF without a text layer (scanned pages) is reported as such: its text needs OCR.
+
+`details` say which part was counted and which extrapolated (`plain_text_bytes`,
+`contained_text_bytes`, `estimated`, `scanned_bytes`, `unopened_bytes`). A record whose
+text is too small but whose unopened files (old binary Office formats, 7z, rar …) could
+hold the rest is reported as `on_unknown` ("at least …", with the formats); a record
+none of whose files holds text (audio, images, code, archives of those) fails with "no
+text" and `details.no_text` (the Turkish Commons profile excludes such records). With `languages`, only the part of a record in those languages
 counts when its size is known per language. `metric` selects `text_bytes`, `pages` or
 `tokens`; the score grows logarithmically from `min` (below: `fail`) to `target`
 (score 1).

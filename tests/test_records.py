@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import httpx
@@ -14,6 +14,7 @@ import pytest
 from source_discovery.core.languages import config_languages
 from source_discovery.core.models import Source
 from source_discovery.core.text import HtmlDocument
+from source_discovery.extract import pdf_supported
 from source_discovery.pipeline import Pipeline
 from source_discovery.plugins.probes.content import (
     claimed_sizes,
@@ -25,7 +26,9 @@ from source_discovery.plugins.probes.content import (
     viewer_props,
 )
 from source_discovery.verification.base import record_segments, select_sample_links
+from tests import docfiles
 from tests.conftest import EXAMPLE_PROFILE
+from tests.docfiles import RangeServer
 from tests.mockweb import TEXT_EN, TEXT_TR, MockWeb, html_page, paragraphs, text
 from tests.test_pipeline import EXTERNAL_DISCOVERERS
 
@@ -359,7 +362,7 @@ def refuse_bots(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[
     return respond
 
 
-def zenodo_site(web: MockWeb, record: dict[str, Any], contents: dict[str, str]) -> None:
+def zenodo_site(web: MockWeb, record: dict[str, Any], contents: Mapping[str, str | bytes]) -> None:
     record_id = record["id"]
     found = {"hits": {"hits": [record]}}
     empty: dict[str, Any] = {"hits": {"hits": []}}
@@ -382,6 +385,9 @@ def zenodo_site(web: MockWeb, record: dict[str, Any], contents: dict[str, str]) 
         refuse_bots(lambda r: httpx.Response(200, text=page, headers={"content-type": "text/html"})),
     )
     for key, body in contents.items():
+        if isinstance(body, bytes):  # binary files are served with range support, as Zenodo does
+            web.add("zenodo.org", f"/api/records/{record_id}/files/{key}/content", refuse_bots(RangeServer(body)))
+            continue
         web.add(
             "zenodo.org",
             f"/api/records/{record_id}/files/{key}/content",
@@ -503,8 +509,10 @@ def test_zenodo_record_with_small_text_files_and_large_archives(
     pipeline = records_pipeline(make_pipeline, "zenodo_turkish")
     run(pipeline)
     volume = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/46").id)["volume"]
-    assert volume.status.value != "fail", volume.message  # not "too small": the archive was not opened
-    assert volume.message.startswith("at least 120,000 text_bytes in plain-text files")
+    assert volume.status.value != "fail", volume.message  # not "too small": the archive could not be opened
+    assert volume.message == (
+        "at least 120,000 text_bytes; 400,000,000 bytes in archives, documents and tables were not opened (zip)"
+    )
 
 
 def test_zenodo_record_of_audio_files_holds_no_text(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
@@ -520,3 +528,71 @@ def test_zenodo_record_of_audio_files_holds_no_text(make_pipeline: Callable[...,
     assert priority is not None
     assert priority.excluded
     assert any("holds no text" in reason for reason in priority.reasons)
+
+
+SMALL_RECORDS = ["discovery.discoverers.zenodo_turkish.params.min_size_bytes=0"]
+
+
+def test_zenodo_record_with_a_zipped_corpus(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    members = {f"derlem/haber{i:03d}.txt": TEXT_TR * 40 for i in range(30)}
+    members["derlem/ses.wav"] = "RIFF" * 100
+    archive = docfiles.zipped(members)
+    record = zenodo_record(48, [("derlem.zip", len(archive)), ("README.md", 2_000)])
+    zenodo_site(web, record, {"derlem.zip": archive})
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish", SMALL_RECORDS)
+    run(pipeline)
+    source = only_source(pipeline, "https://zenodo.org/records/48")
+    results = pipeline.catalog.results(source.id)
+    text_bytes = 30 * len((TEXT_TR * 40).encode())
+    volume = results["volume"]
+    assert volume.details["value"] == text_bytes  # the uncompressed size of the text members
+    assert volume.details["contained_text_bytes"] == text_bytes
+    assert "estimated" not in volume.details  # counted from the archive's directory
+    assert f"({text_bytes:,} of them in archives and documents, counted)" in volume.message
+    assert results["language"].status.value == "pass", results["language"].message
+    content = pipeline.store.latest(source.id, ["content"])["content"]
+    (opened,) = content.data["opened"]
+    assert opened["kind"] == "zip"
+    assert opened["members"] == 31
+    assert opened["samples"] == ["derlem/haber000.txt", "derlem/haber001.txt"]
+    assert opened["formats"] == {"wav": 1}
+
+
+def test_zenodo_record_with_a_zip_of_recordings(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    archive = docfiles.zipped({f"kayit{i}.wav": b"RIFF" * 3000 for i in range(8)})
+    record = zenodo_record(49, [("kayitlar.zip", len(archive))])
+    zenodo_site(web, record, {"kayitlar.zip": archive})
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish", SMALL_RECORDS)
+    run(pipeline)
+    volume = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/49").id)["volume"]
+    assert volume.status.value == "fail"
+    assert volume.message == "no text: none of the record's 1 file holds text (wav)"
+
+
+@pytest.mark.skipif(not pdf_supported(), reason="pypdf is not installed")
+def test_zenodo_record_of_documents(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    line = "Bu tutanak, gorusmelerin tam metnidir ve kamuya aciktir."
+    report = docfiles.pdf([f"{line}\n{line}"] * 3)
+    scanned = docfiles.image_pdf(4)
+    record = zenodo_record(50, [("tutanak.pdf", len(report))])
+    zenodo_site(web, record, {"tutanak.pdf": report})
+    scanned_record = zenodo_record(51, [("tarama.pdf", len(scanned))])
+    zenodo_site(web, scanned_record, {"tarama.pdf": scanned})
+    found = {"hits": {"hits": [record, scanned_record]}}
+    web.add(
+        "zenodo.org",
+        "/api/records",
+        refuse_bots(
+            lambda r: httpx.Response(200, json=found if r.url.params["page"] == "1" else {"hits": {"hits": []}})
+        ),
+    )
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish", SMALL_RECORDS)
+    run(pipeline)
+    source = only_source(pipeline, "https://zenodo.org/records/50")
+    volume = pipeline.catalog.results(source.id)["volume"]
+    assert volume.details["contained_text_bytes"] == len("\n\n".join([f"{line}\n{line}"] * 3).encode())
+    content = pipeline.store.latest(source.id, ["content"])["content"]
+    assert content.data["opened"][0]["pages"] == 3
+    scanned_volume = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/51").id)["volume"]
+    assert scanned_volume.status.value == "unknown"
+    assert scanned_volume.message == (f"no text layer: {len(scanned):,} bytes of scanned documents (text needs OCR)")

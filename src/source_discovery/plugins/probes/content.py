@@ -28,11 +28,10 @@ with ``kind='content'`` into ``ctx.scratch['content_samples']``.
 
 from __future__ import annotations
 
-import csv
 import html
-import io
 import json
 import re
+from collections.abc import Mapping
 from typing import Any, ClassVar
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -42,107 +41,30 @@ from source_discovery.core.languages import config_languages, normalize_language
 from source_discovery.core.models import ArtifactRef, EvidenceDraft
 from source_discovery.core.plugin import Params
 from source_discovery.core.urls import host_matches
+from source_discovery.extract.documents import Extracted
+from source_discovery.extract.formats import (  # noqa: F401 - re-exported
+    ARCHIVE_EXTENSIONS,
+    DOCUMENT_EXTENSIONS,
+    TABLE_EXTENSIONS,
+    TEXT_EXTENSIONS,
+    file_role,
+    file_text,
+    row_text,
+)
+from source_discovery.extract.opener import OpenedFile, OpenLimits, container_kind, open_remote
+from source_discovery.extract.runner import extract_isolated
+from source_discovery.http.fetcher import FetchResult
 from source_discovery.verification.base import Probe, ProbeContext, Sample
 
 _PRE = re.compile(r"<pre[^>]*>(.*?)(?:</pre>|$)", re.IGNORECASE | re.DOTALL)
 _TEXT_FORMATS = {"djvutxt", "text", "plain text"}
 
-# File extensions by what a record's file can say about its text.
-TEXT_EXTENSIONS = frozenset(
-    {"txt", "text", "csv", "tsv", "tab", "json", "jsonl", "ndjson", "xml", "tei", "html", "htm", "xhtml", "md",
-     "markdown", "rst", "srt", "vtt", "conllu", "conll", "tex", "sgml"}
-)  # fmt: skip
-ARCHIVE_EXTENSIONS = frozenset({"zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar"})
-DOCUMENT_EXTENSIONS = frozenset({"pdf", "doc", "docx", "odt", "rtf", "epub"})
-# Spreadsheets and tabular data: they may hold text (answers, word lists, Parquet text columns).
-TABLE_EXTENSIONS = frozenset(
-    {"xlsx", "xls", "ods", "parquet", "arrow", "feather", "avro", "orc", "sqlite", "sqlite3", "db", "sav", "dta",
-     "rdata", "rda", "rds"}
-)  # fmt: skip
-# Documentation, not content: README.md, LICENSE.txt, CITATION.cff …
-_META_FILE = re.compile(
-    r"^(?:readme|license|licence|copying|citation|changelog|codemeta|metadata|notice|authors)\b", re.IGNORECASE
-)
-_JSON_STRING = re.compile(r'"((?:[^"\\]|\\.){20,})"')
-_TAG = re.compile(r"<[^>]+>")
 _ZENODO_RECORD = re.compile(r"^/(?:records?|api/records)/(\d+)/?$")
 
 
-def file_role(name: str) -> str:
-    """``text``, ``archive``, ``document``, ``table``, ``meta`` or ``other`` (audio, images, code …)."""
+def _extension(name: str) -> str:
     base = name.rsplit("/", 1)[-1]
-    extension = base.rsplit(".", 1)[-1].lower() if "." in base else ""
-    if _META_FILE.match(base):
-        return "meta"
-    if extension in TEXT_EXTENSIONS:
-        return "text"
-    if extension in ARCHIVE_EXTENSIONS:
-        return "archive"
-    if extension in DOCUMENT_EXTENSIONS:
-        return "document"
-    if extension in TABLE_EXTENSIONS:
-        return "table"
-    return "other"
-
-
-def file_text(name: str, body: str, *, max_chars: int, complete: bool = True) -> str:
-    """The natural-language text of a file, by format (tabular cells, JSON strings, markup-free text)."""
-    extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    if extension in ("json", "jsonl", "ndjson"):
-        rows: list[Any] = []
-        if extension == "json" and complete:
-            try:
-                rows = [json.loads(body)]
-            except ValueError:
-                rows = []
-        else:
-            for line in body.splitlines()[:5000]:
-                try:
-                    rows.append(json.loads(line))
-                except ValueError:
-                    continue
-        text = row_text(rows, max_chars)
-        if not text:  # truncated or malformed JSON: its long string literals
-            strings = []
-            for match in _JSON_STRING.finditer(body[: max_chars * 4]):
-                try:
-                    strings.append(json.loads(f'"{match.group(1)}"'))
-                except ValueError:
-                    continue
-            text = row_text(strings, max_chars)
-        return text
-    if extension in ("csv", "tsv", "tab"):
-        sample = body[:4096]
-        delimiter = "\t" if extension in ("tsv", "tab") or sample.count("\t") > sample.count(",") else ","
-        if extension == "csv" and sample.count(";") > max(sample.count(","), sample.count("\t")):
-            delimiter = ";"
-        reader = csv.reader(io.StringIO(body), delimiter=delimiter)
-        long_cells: list[str] = []
-        all_cells: list[str] = []
-        try:
-            for row in reader:
-                for cell in row:
-                    cell = cell.strip()
-                    if any(ch.isalpha() for ch in cell):
-                        all_cells.append(cell)
-                        if len(cell) >= 20 and not cell.startswith(("http://", "https://")):
-                            long_cells.append(cell)
-                if sum(map(len, all_cells)) > max_chars * 2:
-                    break
-        except csv.Error:
-            pass
-        text = "\n".join(long_cells)
-        return (text if len(text) >= 200 else " ".join(all_cells))[:max_chars]
-    if extension in ("html", "htm", "xhtml"):
-        from source_discovery.core.text import HtmlDocument
-
-        return HtmlDocument(body).main_text()[:max_chars]
-    if extension in ("xml", "tei", "sgml"):
-        text = html.unescape(_TAG.sub(" ", body))
-    else:
-        text = body
-    text = re.sub(r"[ \t]+", " ", text)
-    return re.sub(r"\n\s*\n+", "\n\n", text).strip()[:max_chars]
+    return base.rsplit(".", 1)[-1].lower() if "." in base else "(none)"
 
 
 def viewer_props(page: str) -> dict[str, Any]:
@@ -219,34 +141,6 @@ def languages_by_config(sizes: dict[str, dict[str, int]]) -> dict[str, dict[str,
             if len(languages) == 1 and len(part["separate"]) < 10:
                 part["separate"].append(name)
     return by_language
-
-
-def row_text(rows: list[Any], max_chars: int, min_length: int = 20) -> str:
-    """Join the string values of dataset rows (dicts) into one text sample."""
-    parts: list[str] = []
-    total = 0
-
-    def collect(value: Any) -> None:
-        nonlocal total
-        if total >= max_chars:
-            return
-        if isinstance(value, str):
-            value = value.strip()
-            if len(value) >= min_length and not value.startswith(("http://", "https://", "data:")):
-                parts.append(value)
-                total += len(value) + 2
-        elif isinstance(value, dict):
-            for item in value.values():
-                collect(item)
-        elif isinstance(value, list):
-            for item in value[:50]:
-                collect(item)
-
-    for row in rows:
-        collect(row.get("row", row) if isinstance(row, dict) else row)
-        if total >= max_chars:
-            break
-    return "\n\n".join(parts)[:max_chars]
 
 
 class ContentParams(Params):
@@ -388,7 +282,7 @@ class ContentProbe(Probe):
             }
         )
         texts.sort(key=lambda f: -int(f.get("size") or 0))  # the largest files say most about the content
-        samples: list[Sample] = []
+        weighted: list[tuple[int, Sample]] = []
         for item in texts[: self.params.max_samples]:
             name = str(item["key"])
             link = (item.get("links") or {}).get("self") or f"{url}/files/{quote(name)}/content"
@@ -400,13 +294,135 @@ class ContentProbe(Probe):
                 text = file_text(name, result.text(), max_chars=self.params.max_chars, complete=not result.truncated)
                 entry.update({"chars": len(text), "truncated": result.truncated})
                 if text:
-                    samples.append(Sample(str(link), result, None, text, ref, kind="content"))
+                    weighted.append(
+                        (int(item.get("size") or 0), Sample(str(link), result, None, text, ref, kind="content"))
+                    )
                     artifacts.append(ref)
             else:
                 entry["error"] = result.error or f"HTTP {result.status}"
             data["samples"].append(entry)
+        containers = [
+            (str(f["key"]), str((f.get("links") or {}).get("self") or f"{url}/files/{quote(str(f['key']))}/content"),
+             int(f.get("size") or 0))
+            for f in files
+            if file_role(str(f["key"])) in ("archive", "document", "table")
+        ]  # fmt: skip
+        weighted += await self._open_containers(ctx, containers, data, artifacts, purpose="api")
+        weighted.sort(key=lambda pair: -pair[0])
+        samples = [sample for _weight, sample in weighted]
         ctx.scratch["content_samples"] = samples
         return self.draft(ctx, data, artifacts=artifacts, confidence=0.9 if samples else 0.6)
+
+    # -- archives and documents ------------------------------------------------------
+    async def _open_containers(
+        self,
+        ctx: ProbeContext,
+        containers: list[tuple[str, str, int]],
+        data: dict[str, Any],
+        artifacts: list[ArtifactRef | None],
+        *,
+        purpose: str,
+    ) -> list[tuple[int, Sample]]:
+        """Open the largest archives and documents of a record (``(name, url, size)``).
+
+        Adds to *data*: ``opened`` (what each opened file holds), ``contained_text_bytes``
+        (text in the archives and documents, opened or extrapolated by format from the
+        opened ones), ``scanned_bytes`` (documents without a text layer), ``unopened_bytes``
+        and ``text_exact``. Returns the text samples found, weighted by their file's size.
+        """
+        config = ctx.config.extraction
+        if not containers:
+            return []
+        if not config.enabled or not config.max_files:
+            data["unopened_bytes"] = sum(size for _name, _url, size in containers) or None
+            data["unopened_formats"] = sorted({_extension(name) for name, _url, _size in containers})[:5]
+            return []
+
+        async def fetch(url: str, headers: Mapping[str, str], max_bytes: int) -> FetchResult:
+            result, _ref = await ctx.fetch(
+                url, purpose=purpose, headers=headers, max_bytes=max_bytes, archive=False, use_cache=False
+            )
+            return result
+
+        async def extract(name: str, body: bytes) -> Extracted:
+            return await extract_isolated(
+                name,
+                body,
+                max_chars=self.params.max_chars,
+                max_pages=config.max_pages,
+                timeout=config.timeout,
+                memory_mb=config.memory_mb,
+                isolate=config.isolate,
+                concurrency=config.concurrency,
+            )
+
+        limits = OpenLimits(
+            max_requests=config.max_requests_per_file,
+            max_download=config.max_download_bytes,
+            max_member_bytes=config.max_member_bytes,
+            max_stream_input=config.max_stream_bytes,
+            max_output=config.max_output_bytes,
+            max_chars=self.params.max_chars,
+        )
+        openable = sorted((c for c in containers if container_kind(c[0])), key=lambda c: -c[2])
+        chosen = openable[: config.max_files]
+        opened: list[OpenedFile] = []
+        for name, link, size in chosen:
+            opened.append(await open_remote(name, link, size or None, fetch=fetch, extract=extract, limits=limits))
+        # The files not opened hold as much text, by size, as the opened files of their format.
+        shares: dict[str, list[int]] = {}  # extension: [size, text, scanned, unopened]
+        for item in opened:
+            if item.size and item.text_bytes is not None:
+                total = shares.setdefault(_extension(item.name), [0, 0, 0, 0])
+                for index, value in enumerate((item.size, item.text_bytes, item.scanned_bytes, item.unopened_bytes)):
+                    total[index] += value
+        contained = sum(item.text_bytes or 0 for item in opened)
+        scanned = sum(item.scanned_bytes for item in opened)
+        unopened = sum(item.unopened_bytes for item in opened)
+        extrapolated = 0
+        unopened_formats: dict[str, int] = {}
+        for item in opened:
+            for extension, count in item.unopened_formats.items():
+                unopened_formats[extension] = unopened_formats.get(extension, 0) + count
+        chosen_names = {name for name, _link, _size in chosen}
+        for name, _link, size in containers:
+            if name in chosen_names:
+                continue
+            share = shares.get(_extension(name))
+            if share and share[0]:
+                extrapolated += round(size * share[1] / share[0])
+                scanned += round(size * share[2] / share[0])
+                unopened += round(size * share[3] / share[0])
+            else:
+                unopened += size
+                unopened_formats[_extension(name)] = unopened_formats.get(_extension(name), 0) + 1
+        inner_formats: dict[str, int] = {}
+        for item in opened:
+            for extension, count in item.formats.items():
+                inner_formats[extension] = inner_formats.get(extension, 0) + count
+        any_opened = any(item.text_bytes is not None for item in opened)
+        data.update(
+            {
+                "opened": [item.summary() for item in opened],
+                "contained_text_bytes": (contained + extrapolated) if any_opened else None,
+                "extrapolated_text_bytes": extrapolated or None,
+                "scanned_bytes": scanned or None,
+                "unopened_bytes": unopened or None,
+                "text_exact": all(item.exact for item in opened if item.text_bytes) and not extrapolated,
+                "inner_formats": sorted(inner_formats, key=lambda e: -inner_formats[e])[:5],
+                "unopened_formats": sorted(unopened_formats, key=lambda e: -unopened_formats[e])[:5],
+            }
+        )
+        weighted: list[tuple[int, Sample]] = []
+        for item in opened:
+            for inner in item.samples:
+                url = f"{item.url}#{quote(inner.name)}" if inner.name else item.url
+                ref = None
+                if ctx.config.store_bodies:
+                    ref = ctx.archive(inner.text.encode("utf-8"), media_type="text/plain; charset=utf-8", url=url)
+                    artifacts.append(ref)
+                weighted.append((item.size or 0, Sample(url, None, None, inner.text, ref, kind="content")))
+        return weighted
 
     # -- Hugging Face --------------------------------------------------------------
     async def _huggingface(self, ctx: ProbeContext) -> EvidenceDraft | None:

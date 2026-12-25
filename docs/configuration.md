@@ -208,6 +208,8 @@ provenance and the metadata claims of each.
 | `sample_pages` | `3` | internal pages sampled besides the landing page (language, quality, privacy) |
 | `scope` | `auto` | `site`: a source stands for its whole host; `record`: for one page or catalogue record (a dataset, an archived item); `auto`: a URL with a path is a record; a site root, or a single home or language segment (`/tr`, `/en-us`, `/index.php`, `/anasayfa`), is a site |
 | `record_sample_pages` | `2` | pages of a record sampled when its content cannot be sampled directly |
+| `document_samples` | `1` | documents (PDF, Word, OpenDocument, EPUB, RTF) linked from the sampled pages that are opened and sampled too (`0`: pages only) |
+| `extraction` | | opening archives and documents, see below |
 | `store_bodies` | `true` | store fetched bodies as artefacts |
 | `max_artifact_bytes` | `5MB` | larger bodies are not archived |
 | `probes` | all built-ins | probe instances; configure parameters or disable probes here |
@@ -215,6 +217,31 @@ provenance and the metadata claims of each.
 
 Only the probes required by enabled criteria run; a probe that is not listed is created
 with default parameters when needed.
+
+**`verification.extraction`** — how the archives and documents of records, and the
+documents linked from pages, are opened:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false`: archives and documents are reported by size only |
+| `isolate` | `true` | parse documents in a separate process with memory and CPU limits (POSIX) |
+| `timeout` | `60` | seconds one document may take to parse |
+| `memory_mb` | `1024` | address space of the parsing process |
+| `concurrency` | `2` | documents parsed at the same time (all sources of a run) |
+| `max_files` | `3` | archives and documents opened per record (the largest first); the others are extrapolated by format from the opened ones |
+| `max_download_bytes` | `50MB` | largest document, or document inside a zip archive, downloaded to read it |
+| `max_requests_per_file` | `16` | range requests per archive or document |
+| `max_member_bytes` | `4MB` | decompressed bytes sampled from one member of an archive |
+| `max_stream_bytes` | `8MB` | compressed bytes read from the start of a gzip, bzip2, xz or zstd file |
+| `max_output_bytes` | `16MB` | decompressed bytes from one stream or Parquet page: the guard against decompression bombs |
+| `max_pages` | `30` | PDF pages read; the text of the others is extrapolated |
+
+Zip archives and Parquet files are read by HTTP range requests: their directory or footer
+gives the exact size of the text inside, and only the members or pages sampled are
+transferred, so a multi-gigabyte corpus is judged after a few megabytes. Servers without
+range support are read whole when the file is under `max_download_bytes`. PDF needs the
+`pdf` extra (`pypdf`); zstd-compressed files and Parquet pages need the `zstd` extra (or
+Python 3.14); both are part of `all`.
 
 **Sites and records.** A site is sampled across its host and its volume is estimated
 from its sitemaps. A record — a dataset on Hugging Face, an item on the Internet

@@ -8,6 +8,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+* Archives and documents are opened (`source_discovery.extract`,
+  `verification.extraction`). Zip archives and Parquet files are read by HTTP range
+  requests: their central directory or footer gives the exact size of the text inside,
+  and only sampled members or pages are transferred. gzip, bzip2, xz and zstd files are
+  read from their start (`.tar.gz` members included) and extrapolated by their
+  compression ratio. PDF (`pdf` extra: pypdf), Word, OpenDocument, EPUB, RTF, Excel and
+  PowerPoint files are parsed in a separate process limited in memory and CPU time;
+  long PDFs are extrapolated from their first pages, and PDFs without a text layer are
+  reported as scanned. Every decompression is capped (`max_output_bytes`). Snappy and
+  LZ4 are decoded in pure Python; zstd needs the `zstd` extra or Python 3.14.
+* Zenodo records: the largest archives and documents are opened (`max_files`), the
+  others extrapolated by format; their text joins the content samples, so language,
+  quality and privacy judge what is inside. The `volume` criterion reports the counted
+  and the extrapolated part, scanned documents (OCR needed) and the formats it could
+  not open.
+* Documents linked from sampled pages (`verification.document_samples`, default 1):
+  a site's PDF issues or a scholarly record's `citation_pdf_url` are opened and sampled
+  with its pages.
+* Linked data files (Turtle, N-Triples, RDF/XML, JSON-LD) count as text; their literals
+  are sampled.
+
 * Sites and records (`verification.scope`): a dataset, an archived item or a page below
   a site is judged by its own content. The new `content` probe reads Internet Archive
   text files and Hugging Face configuration sizes per language (from the dataset viewer
