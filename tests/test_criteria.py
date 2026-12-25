@@ -356,6 +356,8 @@ class TestFreshness:
         now = dt.datetime.now(dt.timezone.utc)
         recent = {"headers": {"last-modified": (now - dt.timedelta(days=10)).strftime("%a, %d %b %Y %H:%M:%S GMT")}}
         assert evaluate("freshness", page=recent).status == Status.PASS
+        yesterday = {"headers": {"last-modified": (now - dt.timedelta(days=1)).strftime("%a, %d %b %Y %H:%M:%S GMT")}}
+        assert evaluate("freshness", page=yesterday).message == "updated 1 day ago (last-modified header)"
         stale = evaluate("freshness", volume={"latest_lastmod": "2015-01-01"})
         assert stale.status == Status.WARN
         assert stale.score < 0.1

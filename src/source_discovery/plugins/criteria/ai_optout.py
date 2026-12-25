@@ -12,6 +12,7 @@ from pydantic import Field
 
 from source_discovery.core.models import CriterionResult, Status
 from source_discovery.core.plugin import Params
+from source_discovery.core.text import counted
 from source_discovery.http.fetcher import TRANSIENT_STATUSES
 from source_discovery.http.signals import ALLOW, DISALLOW, parse_aipref
 from source_discovery.verification.base import Criterion, CriterionContext
@@ -245,7 +246,7 @@ class AiOptOutCriterion(Criterion):
             confidence=confidence,
             details=details,
             evidence=ctx.ids(*sorted({k for s in checked for k in SIGNAL_EVIDENCE[s]})),
-            message=f"no opt-out signal found ({len(checked)} signals checked)",
+            message=f"no opt-out signal found ({counted(len(checked), 'signal')} checked)",
         )
 
 
