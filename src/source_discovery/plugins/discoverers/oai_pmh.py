@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any, ClassVar, Literal
 
-from defusedxml import ElementTree
+from defusedxml import DefusedXmlException, ElementTree
 from pydantic import Field
 
 from source_discovery.core.errors import FetchError
@@ -53,33 +53,47 @@ class OaiPmhDiscoverer(Discoverer):
     async def _xml(self, ctx: DiscoveryContext, endpoint: str, params: dict[str, Any]) -> Any:
         text = await ctx.get_text(endpoint, params=params, headers={"Accept": "text/xml, application/xml"})
         root = ElementTree.fromstring(text.encode("utf-8"))
+        if str(root.tag).rsplit("}", 1)[-1] != "OAI-PMH":  # an error or maintenance page, not the protocol
+            raise FetchError(f"not an OAI-PMH response (root element {str(root.tag)[:60]!r})")
         error = next(iter(_children(root, "error")), None)
         if error is not None and error.get("code") != "noRecordsMatch":
             raise FetchError(f"OAI-PMH error {error.get('code')}: {(error.text or '').strip()}")
         return root
 
     async def discover(self, ctx: DiscoveryContext) -> AsyncIterator[Candidate]:
-        for endpoint in self.params.endpoints:
-            if self.params.mode == "repository":
-                root = await self._xml(ctx, endpoint, {"verb": "Identify"})
-                name = _text(root, "repositoryName")
-                metadata = {
-                    "protocol": "oai_pmh",
-                    "oai_base_url": _text(root, "baseURL") or endpoint,
-                    "earliest_datestamp": _text(root, "earliestDatestamp"),
-                    "granularity": _text(root, "granularity"),
-                }
-                yield ctx.candidate(
-                    endpoint,
-                    kind=SourceKind.REPOSITORY,
-                    title=name,
-                    metadata=metadata,
-                    query="Identify",
-                    priority_hint=0.5,
-                )
-                continue
-            async for candidate in self._records(ctx, endpoint):
-                yield candidate
+        endpoints = list(self.params.endpoints)
+        for index, endpoint in enumerate(endpoints):
+            if ctx.unavailable(endpoints[index:]):
+                return
+            try:
+                async for candidate in self._endpoint(ctx, endpoint):
+                    yield candidate
+            except (FetchError, ElementTree.ParseError, DefusedXmlException) as exc:  # the others are still read
+                ctx.failed(endpoint, exc)
+            else:
+                ctx.succeeded()
+
+    async def _endpoint(self, ctx: DiscoveryContext, endpoint: str) -> AsyncIterator[Candidate]:
+        if self.params.mode == "repository":
+            root = await self._xml(ctx, endpoint, {"verb": "Identify"})
+            name = _text(root, "repositoryName")
+            metadata = {
+                "protocol": "oai_pmh",
+                "oai_base_url": _text(root, "baseURL") or endpoint,
+                "earliest_datestamp": _text(root, "earliestDatestamp"),
+                "granularity": _text(root, "granularity"),
+            }
+            yield ctx.candidate(
+                endpoint,
+                kind=SourceKind.REPOSITORY,
+                title=name,
+                metadata=metadata,
+                query="Identify",
+                priority_hint=0.5,
+            )
+            return
+        async for candidate in self._records(ctx, endpoint):
+            yield candidate
 
     async def _records(self, ctx: DiscoveryContext, endpoint: str) -> AsyncIterator[Candidate]:
         params: dict[str, Any] = {"verb": "ListRecords", "metadataPrefix": self.params.metadata_prefix}

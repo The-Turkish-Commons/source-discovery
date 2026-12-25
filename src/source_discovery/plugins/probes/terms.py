@@ -253,7 +253,14 @@ class TermsProbe(Probe):
         if self.params.scan_llms_txt:
             wanted.append(("llms.txt", "/llms.txt"))
         for kind, path in wanted:
-            result, ref = await ctx.fetch(origin + path, max_bytes=500_000)
+            if path == "/robots.txt":  # the fetcher's copy, fetched once per run
+                found_robots = (await ctx.fetcher.robots(ctx.source.uri)).result
+                if found_robots is None or not found_robots.ok or not found_robots.content:
+                    continue
+                result = found_robots
+                ref = ctx.archive(result.content, media_type=result.media_type or "text/plain", url=result.final_url)
+            else:
+                result, ref = await ctx.fetch(origin + path, max_bytes=500_000)
             if not result.ok or result.is_html:  # some sites answer unknown paths with their home page
                 continue
             body = result.text()

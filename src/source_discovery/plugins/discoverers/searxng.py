@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
+from source_discovery.core.errors import FetchError
 from source_discovery.core.models import Candidate, SourceKind
 from source_discovery.core.plugin import Params
 from source_discovery.core.urls import is_http_url, site_root
@@ -38,7 +39,10 @@ class SearxngDiscoverer(Discoverer):
     async def discover(self, ctx: DiscoveryContext) -> AsyncIterator[Candidate]:
         endpoint = f"{self.params.base_url.rstrip('/')}/search"
         rank = 0
-        for query in self.params.queries:
+        queries = list(self.params.queries)
+        for index, query in enumerate(queries):
+            if ctx.unavailable(queries[index:]):
+                return
             for page in range(1, self.params.pages + 1):
                 params: dict[str, Any] = {
                     "q": query,
@@ -50,7 +54,12 @@ class SearxngDiscoverer(Discoverer):
                     params["language"] = self.params.language
                 if self.params.time_range:
                     params["time_range"] = self.params.time_range
-                data = await ctx.get_json(endpoint, params=params)
+                try:
+                    data = await ctx.get_json(endpoint, params=params)
+                except FetchError as exc:  # one query refused (rate limit, engine error): the others go on
+                    ctx.failed(repr(query), exc)
+                    break
+                ctx.succeeded()
                 results = (data or {}).get("results") or []
                 if not results:
                     break

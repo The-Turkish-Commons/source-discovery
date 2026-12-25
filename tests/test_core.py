@@ -40,6 +40,12 @@ class TestUrls:
         with pytest.raises(ValueError, match="scheme"):
             normalize_url("example.org")
         assert normalize_url("example.org", default_scheme="https") == "https://example.org/"
+        assert normalize_url("example.org:8080/a", default_scheme="https") == "https://example.org:8080/a"
+        assert normalize_url("localhost:8080", default_scheme="https") == "https://localhost:8080/"
+        # Another scheme is not a host name: "mailto:x@example.org" is not https://example.org/.
+        for other in ("mailto:someone@example.org", "javascript:alert(1)", "urn:isbn:0451450523", "http:example.org"):
+            with pytest.raises(ValueError, match="unsupported URL scheme"):
+                normalize_url(other, default_scheme="https")
 
     def test_registrable_domain(self) -> None:
         assert registrable_domain("www.mevzuat.gov.tr") == "mevzuat.gov.tr"

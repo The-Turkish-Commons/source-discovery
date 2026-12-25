@@ -351,7 +351,8 @@ class ProbeContext:
                 draft = await probe.collect(self)
             except ProbeCycleError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # a fault in a probe: recorded as error evidence, the others go on
+                logger.warning("probe %s failed for %s: %s: %s", kind, self.source.uri, type(exc).__name__, exc)
                 logger.debug("probe %s failed for %s", kind, self.source.uri, exc_info=True)
                 draft = EvidenceDraft(
                     kind=kind,

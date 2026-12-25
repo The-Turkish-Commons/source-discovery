@@ -7,12 +7,34 @@ them against first-hand observations.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from typing import Any, ClassVar
+
+from pydantic import Field
 
 from source_discovery.core.languages import normalize_languages
 from source_discovery.core.models import EvidenceDraft
-from source_discovery.core.plugin import EmptyParams
+from source_discovery.core.plugin import Params
+from source_discovery.plugins.discoverers.huggingface import item_claims
+from source_discovery.plugins.discoverers.internet_archive import metadata_claims
+from source_discovery.plugins.discoverers.zenodo import record_claims
 from source_discovery.verification.base import Probe, ProbeContext
+
+# Records whose platform describes them through an API: (URI, API URL template, claims of the answer).
+_RECORD_APIS: list[tuple[re.Pattern[str], str, Callable[[dict[str, Any]], dict[str, Any]]]] = [
+    (
+        re.compile(r"^https?://(?:www\.)?zenodo\.org/records?/(\d+)/?$"),
+        "https://zenodo.org/api/records/{}",
+        record_claims,
+    ),
+    (
+        re.compile(r"^https?://huggingface\.co/datasets/([^/?#]+/[^/?#]+)/?$"),
+        "https://huggingface.co/api/datasets/{}",
+        item_claims,
+    ),
+    (re.compile(r"^https?://archive\.org/details/([^/?#]+)/?$"), "https://archive.org/metadata/{}", metadata_claims),
+]
 
 _LICENSE_KEYS = ("license", "license_id", "license_url", "license_title", "licenses", "rights")
 _LANGUAGE_KEYS = ("languages", "language")
@@ -34,16 +56,45 @@ def _first_number(claim: dict[str, Any], keys: tuple[str, ...]) -> float | None:
     return None
 
 
+class DeclaredParams(Params):
+    record_apis: bool = Field(
+        default=True,
+        description=(
+            "When no discoverer described a record (it was added by hand or evaluated directly), "
+            "read its licence, languages and size from its platform's API: Zenodo, Hugging Face "
+            "and the Internet Archive."
+        ),
+    )
+
+
 class DeclaredProbe(Probe):
     """Collects licence, language, size and update claims from discovery metadata."""
 
     name: ClassVar[str] = "declared"
     provides: ClassVar[str] = "declared"
-    version: ClassVar[str] = "1.0.0"
-    Params = EmptyParams
+    version: ClassVar[str] = "1.1.0"
+    Params = DeclaredParams
+    params: DeclaredParams
+
+    async def _record_api(self, ctx: ProbeContext) -> dict[str, dict[str, Any]]:
+        """Claims from the record's own API, for a record that no discoverer described."""
+        for pattern, template, claims_of in _RECORD_APIS:
+            match = pattern.match(ctx.source.uri)
+            if match is None:
+                continue
+            result, _ref = await ctx.fetch(template.format(match.group(1)), purpose="api", max_bytes=20_000_000)
+            try:
+                answer = result.json() if result.ok else None
+            except ValueError:
+                answer = None
+            return {"record_api": claims_of(answer)} if isinstance(answer, dict) and answer else {}
+        return {}
 
     async def collect(self, ctx: ProbeContext) -> EvidenceDraft:
-        claims = ctx.source.claims() or {}
+        claims = {key: claim for key, claim in (ctx.source.claims() or {}).items() if isinstance(claim, dict) and claim}
+        described = any(claim.get(key) for claim in claims.values() for key in (*_LICENSE_KEYS, *_LANGUAGE_KEYS))
+        if not described and self.params.record_apis:  # added by hand, or found by a crawl of links
+            claims.update(await self._record_api(ctx))
         if not claims and ctx.source.metadata:
             claims = {"metadata": {k: v for k, v in ctx.source.metadata.items() if k != "claims"}}
         kb = ctx.knowledge.licenses
