@@ -14,6 +14,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from source_discovery import __version__, cli
@@ -275,6 +276,20 @@ def test_init_creates_a_valid_profile(runner: CliRunner, tmp_path: Path) -> None
     assert profile.exists()
     assert (tmp_path / "myproject" / "seeds.txt").exists()
     assert "valid" in invoke(runner, "--profile", str(profile), "config", "validate").output
+
+
+@pytest.mark.parametrize("base", ["default", "open-data", "ai-training"])
+def test_a_started_profile_sets_its_languages_in_one_place(runner: CliRunner, tmp_path: Path, base: str) -> None:
+    invoke(runner, "init", base, "--extends", base, "--name", "demo")
+    profile = tmp_path / base / "profile.yaml"
+    text = profile.read_text(encoding="utf-8").replace("languages: [en]", "languages: [tr]")
+    assert text.count("languages: [tr]") == 1
+    profile.write_text(text, encoding="utf-8")
+    shown = yaml.safe_load(invoke(runner, "--profile", str(profile), "config", "show").output)
+    assert shown["vars"]["languages"] == ["tr"]
+    (language,) = [c for c in shown["verification"]["criteria"] if c["id"] == "language"]
+    assert (language.get("params") or {}).get("languages") is None  # so it wants vars.languages
+    assert language["enabled"] is (base == "ai-training")
 
 
 def test_config_validate_does_not_create_the_workspace(runner: CliRunner, tmp_path: Path) -> None:

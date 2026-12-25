@@ -67,10 +67,8 @@ verification:
     - id: license
       description: An open licence is declared.
     - id: language
-      enabled: false   # set params.languages and enable in your profile
+      enabled: false   # enable in your profile; wants vars.languages (English without them)
       description: Content is in one of the wanted languages.
-      params:
-        languages: [en]
     - id: quality
       description: Sampled text looks like natural prose.
     - id: volume

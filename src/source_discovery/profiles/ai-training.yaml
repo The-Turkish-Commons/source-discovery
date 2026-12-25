@@ -48,8 +48,7 @@ verification:
     - id: language
       enabled: true
       params:
-        languages: [en]
-        min_share: 0.5
+        min_share: 0.5   # of the profile's vars.languages; English without them
     - id: quality
       params:
         pass_score: 0.75

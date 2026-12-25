@@ -118,9 +118,9 @@ availability  pass    1.00   HTTP 200 in 210 ms
 ...
 ```
 
-Yerleşik profiller İngilizce metin arar. Başka bir dil için onu örnekleme ve `language`
-kriteri için ayarlayın:
-`--set vars.languages=[tr] --set verification.criteria.language.params.languages=[tr]`.
+Yerleşik profiller İngilizce metin arar. Başka bir dil için `vars.languages` ayarlayın
+(`--set vars.languages=[tr]`): sayfalar, site bir seçenek sunduğunda o dilde okunur ve
+`language` kriteri o dili arar.
 
 Kendi projenizi başlatın:
 

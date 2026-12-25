@@ -134,6 +134,15 @@ All notable changes to this project are documented here. The format follows
 * Turkish licence names "Atıf-BenzerPaylaşım" (CC BY-SA, as on Wikimedia sites) and
   "Türev Yasak" (ND) are recognised.
 
+### Changed
+
+* The `language` criterion wants the profile's `vars.languages` unless it lists its own
+  `languages`. Before, the languages pages are read in (`vars.languages`) and those the
+  criterion wanted were set apart: a profile that set only one read pages in Turkish and
+  judged them by English, or the reverse. The built-in profiles no longer list `[en]`
+  (without `vars.languages` they still want English), and `init` writes the languages
+  once, in `vars`.
+
 ### Fixed
 
 * A verification cut short could let in a source that was excluded. When the landing page

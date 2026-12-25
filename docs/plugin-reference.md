@@ -490,7 +490,7 @@ Passes when the wanted languages make up at least `min_share` of sampled text.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `languages` | list[str] | `["en"]` |  |
+| `languages` | list[str] \| null | `null` | The wanted languages. Default: the profile's vars.languages, the languages pages are read in where a site offers a choice; without them, en. |
 | `min_share` | float | `0.5` |  |
 | `warn_share` | float | `0.2` | Between warn_share and min_share the result is a warning. |
 | `min_chars` | int | `200` |  |
