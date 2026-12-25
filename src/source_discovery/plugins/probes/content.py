@@ -58,6 +58,7 @@ from source_discovery.extract.formats import (  # noqa: F401 - re-exported
     row_text,
 )
 from source_discovery.extract.opener import ExtractFn, OpenedFile, OpenLimits, container_kind, open_remote
+from source_discovery.extract.runner import large_file_slots
 from source_discovery.http.fetcher import FetchResult
 from source_discovery.verification.base import Probe, ProbeContext, Sample
 
@@ -632,6 +633,7 @@ class ContentProbe(Probe):
             max_output=config.max_output_bytes,
             max_chars=self.params.max_chars,
             prefer_languages=tuple(self._preferred(ctx)),
+            slots=large_file_slots(config.concurrency),
         )
         return fetch, extract, limits
 

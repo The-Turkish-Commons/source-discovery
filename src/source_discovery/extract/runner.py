@@ -18,16 +18,28 @@ from source_discovery.extract.ocr import OcrPlan
 # The worker is started from the directory that holds the package, so that the module
 # search path starts with trusted code, never with the caller's working directory.
 _PACKAGE_ROOT = str(Path(source_discovery.__file__).resolve().parent.parent)
-_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+_Slots = weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]
+_SLOTS: _Slots = weakref.WeakKeyDictionary()
+_LARGE_FILE_SLOTS: _Slots = weakref.WeakKeyDictionary()
 
 
-def _slots(concurrency: int) -> asyncio.Semaphore:
+def _slots(concurrency: int, table: _Slots = _SLOTS) -> asyncio.Semaphore:
     """One limit on parallel extractions per event loop (shared by all sources of a run)."""
     loop = asyncio.get_running_loop()
-    slots = _SLOTS.get(loop)
+    slots = table.get(loop)
     if slots is None:
-        slots = _SLOTS[loop] = asyncio.Semaphore(max(1, concurrency))
+        slots = table[loop] = asyncio.Semaphore(max(1, concurrency))
     return slots
+
+
+def large_file_slots(concurrency: int) -> asyncio.Semaphore:
+    """One limit per event loop on the large files held in memory at once, to be read whole.
+
+    A large document is downloaded and parsed while one of these is held, so the memory
+    such files take at once stays within *concurrency* times the download limit, however
+    many sources are verified in parallel.
+    """
+    return _slots(concurrency, _LARGE_FILE_SLOTS)
 
 
 async def extract_isolated(
@@ -87,10 +99,10 @@ async def _extract(
         )
     except OSError as exc:
         return Extracted(error=f"could not start the extraction worker: {exc}")
-    payload = json.dumps(request).encode("utf-8") + b"\n" + data
+    header = json.dumps(request).encode("utf-8") + b"\n"
     limit = timeout + (ocr.timeout if ocr else 0.0)
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(payload), timeout=limit)
+        stdout, stderr = await asyncio.wait_for(_exchange(process, header, data), timeout=limit)
     except asyncio.TimeoutError:
         _kill_group(process)
         await process.wait()
@@ -111,6 +123,39 @@ async def _extract(
         return Extracted.from_dict(json.loads(stdout.decode("utf-8")))
     except ValueError as exc:
         return Extracted(error=f"extraction failed: {exc}")
+
+
+async def _exchange(process: asyncio.subprocess.Process, header: bytes, data: bytes) -> tuple[bytes, bytes]:
+    """Send the request and the document, read the worker's answer and wait for it to end.
+
+    The document goes in pieces of :data:`_PIECE` bytes, each once the pipe has taken
+    the one before: a large document is then not copied whole on its way out (as
+    ``communicate(header + data)`` would, twice).
+    """
+    stdin, stdout, stderr = process.stdin, process.stdout, process.stderr
+    assert stdin is not None  # the worker was started with pipes for all three
+    assert stdout is not None
+    assert stderr is not None
+
+    async def feed() -> None:
+        try:
+            stdin.write(header)
+            view = memoryview(data)
+            for start in range(0, len(view), _PIECE):
+                stdin.write(view[start : start + _PIECE])
+                await stdin.drain()
+            await stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the worker ended before reading it all (a limit): its exit status says why
+        finally:
+            stdin.close()
+
+    _fed, out, err = await asyncio.gather(feed(), stdout.read(), stderr.read())
+    await process.wait()
+    return out, err
+
+
+_PIECE = 1 << 20
 
 
 def _kill_group(process: asyncio.subprocess.Process) -> None:

@@ -685,6 +685,7 @@ class ProbeContext:
         if count <= 0 or not extraction.enabled:
             return []
         from source_discovery.extract.opener import OpenLimits, open_remote
+        from source_discovery.extract.runner import large_file_slots
 
         links: dict[str, str] = {}
         for page in pages:
@@ -699,7 +700,11 @@ class ProbeContext:
             return result
 
         extract = await self.extractor()
-        limits = OpenLimits(max_requests=extraction.max_requests_per_file, max_download=extraction.max_download_bytes)
+        limits = OpenLimits(
+            max_requests=extraction.max_requests_per_file,
+            max_download=extraction.max_download_bytes,
+            slots=large_file_slots(extraction.concurrency),
+        )
         for url, name in list(links.items())[:count]:
             opened = await open_remote(name, url, None, fetch=fetch, extract=extract, limits=limits)
             self.scratch.setdefault("documents", []).append(opened.summary() | {"url": url})

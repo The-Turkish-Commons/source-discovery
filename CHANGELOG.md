@@ -166,6 +166,12 @@ All notable changes to this project are documented here. The format follows
   recorded as a failed run (after discovery had run), the second silently ran nothing.
 * A run that records no evidence (`rescore`, `report`) has no evidence root; it showed
   the root of an empty set (`e3b0c442…`).
+* Less memory while documents are read. A document went to the extraction worker as one
+  payload, which was buffered once more when the pipe was full (77 MB more in the engine
+  for a 40 MB document); it now goes in pieces. A file read whole that is larger than
+  8 MB is downloaded and parsed while holding one of `verification.extraction.concurrency`
+  slots, so the engine holds that many large documents at most. And the extraction
+  worker is the first process the kernel ends when memory runs out, not the engine.
 * A source over its time limit (`verification.source_timeout`) no longer leaves its
   probes running: they are cancelled with it. They went on fetching and extracting after
   the source was marked as timed out, beyond `verification.concurrency`.
