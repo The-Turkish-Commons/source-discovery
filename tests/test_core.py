@@ -9,7 +9,7 @@ from source_discovery.core.hashing import canonical_json, digest_json, manifest_
 from source_discovery.core.knowledge import KnowledgeBase, product_token
 from source_discovery.core.langdetect import detect_language
 from source_discovery.core.languages import normalize_language, normalize_languages, to_iso639_3
-from source_discovery.core.text import decode_bytes
+from source_discovery.core.text import counted, decode_bytes
 from source_discovery.core.urls import (
     host_matches,
     ip_is_public,
@@ -210,6 +210,12 @@ TURKISH = "Türkiye'nin başkenti Ankara'dır. Işık, ağaç, çiçek, öğrenc
 def test_decode_undeclared_turkish(encoding: str) -> None:
     text, _ = decode_bytes(TURKISH.encode(encoding))
     assert text == TURKISH
+
+
+def test_counted() -> None:
+    assert [counted(n, "source") for n in (0, 1, 2)] == ["0 sources", "1 source", "2 sources"]
+    assert counted(1, "discoverer error") == "1 discoverer error"
+    assert counted(3, "entry", "entries") == "3 entries"
 
 
 def test_decode_respects_declared_charsets_and_other_languages() -> None:

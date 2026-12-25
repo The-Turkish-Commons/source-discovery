@@ -18,6 +18,7 @@ __all__ = [
     "Anchor",
     "HtmlDocument",
     "charset_from_content_type",
+    "counted",
     "decode_bytes",
     "extract_main_text",
     "normalize_token",
@@ -59,6 +60,11 @@ def sniff_meta_charset(content: bytes) -> str | None:
     """Find a ``<meta charset>`` declaration in the first 4 KiB of an HTML document."""
     match = _META_CHARSET.search(content[:4096])
     return _codec(match.group(1).decode("ascii", "ignore")) if match else None
+
+
+def counted(count: int, noun: str, plural: str | None = None) -> str:
+    """``1 source``, ``3 sources``: *count* and *noun*, plural unless the count is one."""
+    return f"{count} {noun if count == 1 else plural or noun + 's'}"
 
 
 def strip_tags(markup: str, replacement: str = " ") -> str:

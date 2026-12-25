@@ -37,6 +37,12 @@ birkaç satır Python ile de kendi eklentilerinizi ekleyebilirsiniz.
   sunucu başına hız sınırlıdır, `Crawl-delay` ve `Retry-After` dikkate alınır; özel
   ağlara erişim engellenir, yanıt boyutları sınırlanır, XML varlık genişletmesi
   kapalıdır.
+* **Bir okurun okuduğunu okur.** Betiklerin doldurduğu sayfalar, isteğe bağlı başsız
+  (headless) bir tarayıcıda aynı robots.txt ve ağ kurallarıyla görüntülenir. PDF, Word,
+  OpenDocument ve EPUB dosyaları ile arşivler (zip, gzip, tar, Parquet) açılıp örneklenir;
+  taranmış PDF'ler Tesseract OCR ile okunur. Çok dilli bir sitede istenen dildeki sürüm
+  (`hreflang`, `/tr/…`) örneklenir. Geçici olarak erişilemeyen bir sayfa yüzünden yarıda
+  kalan bir denetim, önceki kararı geri almaz.
 * **Sıfır maliyet.** Yalnızca ücretsiz ve anahtarsız açık API'ler (Common Crawl,
   Wikidata, Zenodo, Hugging Face, DOAJ, Internet Archive, CKAN, OAI-PMH, kendi
   SearXNG'niz). Oracle Cloud *Always Free* gibi tek bir küçük ARM64 veya x86-64 sanal
@@ -89,7 +95,10 @@ pipx install "git+https://github.com/The-Turkish-Commons/source-discovery"
 pipx install "source-discovery[all] @ git+https://github.com/The-Turkish-Commons/source-discovery"
 ```
 
-Komut `source-discovery`'dir (kısa adı: `sdisc`).
+Komut `source-discovery`'dir (kısa adı: `sdisc`). JavaScript ile yazılan sayfalar için
+bir tarayıcı (`render` eki ve Chromium), taranmış PDF'ler için Tesseract gerekir; ikisi de
+isteğe bağlıdır, bkz. [JavaScript sayfaları](docs/deployment.md#javascript-pages) ve
+[taranmış belgeler](docs/deployment.md#scanned-documents-ocr).
 
 Yerleşik bir profille birkaç siteyi hemen değerlendirin:
 
@@ -108,6 +117,10 @@ ai_optout     pass    0.80   no opt-out signal found (10 signals checked)
 availability  pass    1.00   HTTP 200 in 210 ms
 ...
 ```
+
+Yerleşik profiller İngilizce metin arar. Başka bir dil için onu örnekleme ve `language`
+kriteri için ayarlayın:
+`--set vars.languages=[tr] --set verification.criteria.language.params.languages=[tr]`.
 
 Kendi projenizi başlatın:
 
@@ -246,7 +259,9 @@ anlatır.
   (`SD_CONTACT`) belirtin, varsayılan hız sınırlarını koruyun.
 * Saklanan sayfa gövdeleri kişisel veri içerebilir. Artefaktlara ihtiyacınız yoksa
   `verification.store_bodies: false` ayarlayın, çalışma alanına erişimi kısıtlayın ve
-  yargı bölgenizin saklama kurallarını (ör. KVKK, GDPR) uygulayın. Gizlilik prob'u
+  yargı bölgenizin saklama kurallarını (ör. KVKK, GDPR) uygulayın. Sayfa gövdeleri en son
+  saklandıklarından 90 gün sonra silinir (`evidence.keep_artifacts_for`); her kaynağın en
+  sonuncusu hariç ([kişisel veriler](docs/evidence.md#personal-data)). Gizlilik prob'u
   yalnızca maskelenmiş örnekler saklar.
 
 ## Belgeler
