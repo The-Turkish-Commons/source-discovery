@@ -169,6 +169,10 @@ All notable changes to this project are documented here. The format follows
   recorded as a failed run (after discovery had run), the second silently ran nothing.
 * A run that records no evidence (`rescore`, `report`) has no evidence root; it showed
   the root of an empty set (`e3b0c442…`).
+* The headless browser is closed after a minute without a page to render
+  (`verification.render.close_after`) and started again when one needs it. It stayed
+  open until verification ended: in a live run, the one page rendered kept six browser
+  processes (about 250 MB) alive for the remaining twelve minutes.
 * Less memory while documents are read. A document went to the extraction worker as one
   payload, which was buffered once more when the pipe was full (77 MB more in the engine
   for a 40 MB document); it now goes in pieces. A file read whole that is larger than

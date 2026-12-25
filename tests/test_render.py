@@ -352,6 +352,103 @@ def test_real_browser_obeys_robots_and_the_network_guard(local_app: str) -> None
     assert renderer._proxy is None  # closed
 
 
+class _FakeBrowser:
+    closed = False
+
+    async def close(self) -> None:
+        await asyncio.sleep(0.05)
+        self.closed = True
+
+
+def _idle_renderer(close_after: float) -> Any:
+    from source_discovery.render import RenderedPage
+    from source_discovery.render.browser import BrowserRenderer
+
+    class Renderer(BrowserRenderer):
+        """The real bookkeeping, a stand-in browser."""
+
+        async def _ensure_browser(self) -> Any:
+            async with self._start_lock:
+                if self._browser is None:
+                    self._browser = _FakeBrowser()
+                    self.stats["starts"] += 1
+                return self._browser
+
+        async def _render(self, browser: Any, url: str) -> Any:
+            await asyncio.sleep(0.05)
+            assert not browser.closed  # never closed under a page being rendered
+            return RenderedPage(url, url, 200, "<p>metin</p>")
+
+    return Renderer(None, RenderConfig(close_after=close_after))  # type: ignore[arg-type]
+
+
+def test_idle_browser_is_closed_and_started_again() -> None:
+    async def scenario() -> list[Any]:
+        renderer = _idle_renderer(close_after=0.2)
+        seen = []
+        await asyncio.gather(renderer.render("https://a.example/"), renderer.render("https://b.example/"))
+        seen.append(renderer._browser is not None)  # just used: open
+        await asyncio.sleep(0.5)
+        seen.append(renderer._browser is not None)  # idle for longer than close_after: closed
+        await renderer.render("https://c.example/")  # started again
+        seen.append(renderer.stats["starts"])
+        # A page asked for while the idle browser is being closed waits for a new one.
+        await asyncio.sleep(0.21)
+        await renderer.render("https://d.example/")
+        seen.append(renderer.stats["starts"])
+        await renderer.close()
+        seen.append(renderer._browser is None and renderer._idle is None)
+        return seen
+
+    assert asyncio.run(scenario()) == [True, False, 2, 3, True]
+
+
+def test_browser_kept_open_with_close_after_zero() -> None:
+    async def scenario() -> tuple[bool, int]:
+        renderer = _idle_renderer(close_after=0)
+        await renderer.render("https://a.example/")
+        await asyncio.sleep(0.2)
+        still_open = renderer._browser is not None
+        await renderer.render("https://b.example/")
+        await renderer.close()
+        return still_open, renderer.stats["starts"]
+
+    assert asyncio.run(scenario()) == (True, 1)
+
+
+def test_real_browser_is_closed_when_idle(local_app: str) -> None:
+    _browser_or_skip()
+    from source_discovery.render import RenderUnavailable
+    from source_discovery.render.browser import BrowserRenderer
+
+    async def scenario() -> tuple[list[bool], dict[str, int], list[Any]]:
+        config = HttpConfig(per_host_delay=0, retries=0, allow_private_hosts=["127.0.0.1"])
+        async with Fetcher(config) as fetcher:
+            renderer = BrowserRenderer(fetcher, RenderConfig(timeout=20, idle_timeout=1, close_after=0.5))
+            seen: list[bool] = []
+            pages = []
+            try:
+                pages.append(await renderer.render(local_app))
+                seen.append(renderer._browser is not None)
+                for _ in range(100):  # closed half a second after the page, give it time
+                    if renderer._browser is None:
+                        break
+                    await asyncio.sleep(0.1)
+                seen.append(renderer._browser is not None)
+                pages.append(await renderer.render(local_app))
+                seen.append(renderer._browser is not None)
+            except RenderUnavailable as exc:
+                pytest.skip(f"no browser: {exc}")
+            finally:
+                await renderer.close()
+            return seen, renderer.stats, pages
+
+    seen, stats, pages = asyncio.run(scenario())
+    assert [page.error for page in pages] == [None, None]
+    assert seen == [True, False, True]
+    assert stats["starts"] == 2
+
+
 def test_unavailable_browser_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     _browser_or_skip()
     from source_discovery.render import RenderUnavailable

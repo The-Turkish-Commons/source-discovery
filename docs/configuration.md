@@ -290,6 +290,7 @@ Chromium and judged by what the browser shows:
 | `max_pages` | `6` | pages rendered per source: the landing page, its version in a wanted language and the sampled pages |
 | `max_requests` | `80` | requests one rendered page may make |
 | `concurrency` | `2` | pages rendered at the same time (all sources of a run) |
+| `close_after` | `60` | seconds without a page to render after which the browser is closed, freeing its memory; it starts again when a page needs it (`0`: open until verification ends) |
 | `block_resources` | `[image, media, font, stylesheet]` | resource types not loaded: they hold no text |
 | `executable_path` | | a Chromium binary other than Playwright's |
 

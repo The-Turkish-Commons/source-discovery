@@ -287,6 +287,14 @@ class RenderConfig(_Section):
     )
     max_requests: int = Field(default=80, ge=1, description="Requests one rendered page may make.")
     concurrency: int = Field(default=2, ge=1, description="Pages rendered at the same time (all sources).")
+    close_after: float = Field(
+        default=60.0,
+        ge=0,
+        description=(
+            "Seconds without a page to render after which the browser is closed, freeing its memory; "
+            "it starts again when a page needs it. 0 keeps it open until verification ends."
+        ),
+    )
     block_resources: list[str] = Field(
         default_factory=lambda: ["image", "media", "font", "stylesheet"],
         description="Resource types not loaded: they hold no text.",
