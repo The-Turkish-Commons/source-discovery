@@ -711,6 +711,25 @@ def test_gated_dataset_files_are_not_fetched(make_pipeline: Callable[..., Pipeli
     assert not any("/resolve/" in path for path in web.paths_requested("huggingface.co"))  # no downloads
 
 
+def test_refused_downloads_are_not_repeated(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    repo = "org/blocked"
+    items = [{"id": repo, "tags": ["language:tr", "language:en", "license:cc-by-4.0"], "mainSize": 900_000}]
+    web.add("huggingface.co", "/api/datasets", json_handler(items))
+    platform_robots(web, "huggingface.co")
+    web.add("huggingface.co", f"/datasets/{repo}", text(html_page(f"{repo} · Datasets", paragraphs(TEXT_EN, 4))))
+    web.add("datasets-server.huggingface.co", "/splits", lambda r: httpx.Response(501, json={"error": "No config"}))
+    folder = lambda name: {"type": "directory", "path": name, "size": 0}  # noqa: E731
+    shard = lambda name, size: {"type": "file", "path": name, "size": size}  # noqa: E731
+    shards = [shard(f"tr/part-{i}.jsonl.gz", 300_000) for i in range(3)]
+    hf_tree_site(web, repo, {"": [folder("tr"), folder("en")], "tr": shards}, {})
+    for i in range(3):  # the download host refuses us
+        web.add("huggingface.co", f"/datasets/{repo}/resolve/main/tr/part-{i}.jsonl.gz", lambda r: httpx.Response(403))
+    pipeline = records_pipeline(make_pipeline, "hf_turkish")
+    run(pipeline)
+    downloads = [p for p in web.paths_requested("huggingface.co") if "/resolve/" in p]
+    assert len(downloads) == 1  # not every file of the folder, nor again from the repository listing
+
+
 def test_dataset_configurations_from_the_viewer_api(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
     repo = "org/multi"
     items = [{"id": repo, "tags": ["language:tr", "language:en", "license:cc-by-4.0"], "mainSize": 400_000}]

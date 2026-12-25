@@ -234,7 +234,10 @@ class VerificationEngine:
             renderer=self.renderer,
         )
         kinds = sorted(self.required_kinds(active))
-        outcomes = await asyncio.gather(*(ctx.require(k) for k in kinds), return_exceptions=True)
+        try:
+            outcomes = await asyncio.gather(*(ctx.require(k) for k in kinds), return_exceptions=True)
+        finally:  # over the time limit (cancelled): the probes still running are stopped too
+            await ctx.aclose()
         for kind, outcome in zip(kinds, outcomes, strict=True):
             if isinstance(outcome, BaseException):
                 logger.warning("probe %s raised for %s: %s", kind, source.uri, outcome)

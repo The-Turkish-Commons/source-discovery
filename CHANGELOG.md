@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+* Old reports are deleted: `reporting.keep` (30) report directories are kept, the newest
+  of those named after their run. A daily run wrote 11 MB of reports for a catalog of 900
+  sources, more as it grows, and none were ever removed.
 * Archives and documents are opened (`source_discovery.extract`,
   `verification.extraction`). Zip archives and Parquet files are read by HTTP range
   requests: their central directory or footer gives the exact size of the text inside,
@@ -149,7 +152,8 @@ All notable changes to this project are documented here. The format follows
   named on the page, a configuration without rows) are sampled from a data file of their
   repository (`content.hf_files`): one in a wanted language first; documentation,
   metadata files and other languages' files are left out, and the files of gated
-  datasets are not requested. The viewer's reason for refusing is recorded. In a
+  datasets are not requested; after a refused download (401/403) no other file of the
+  dataset is tried. The viewer's reason for refusing is recorded. In a
   Turkish Commons run, 60 of 152 datasets had no content sample, so their quality was
   not judged.
 * Records added by hand or evaluated directly, which no discoverer described, are
@@ -165,6 +169,19 @@ All notable changes to this project are documented here. The format follows
   recorded as a failed run (after discovery had run), the second silently ran nothing.
 * A run that records no evidence (`rescore`, `report`) has no evidence root; it showed
   the root of an empty set (`e3b0c442…`).
+* The headless browser is closed after a minute without a page to render
+  (`verification.render.close_after`) and started again when one needs it. It stayed
+  open until verification ended: in a live run, the one page rendered kept six browser
+  processes (about 250 MB) alive for the remaining twelve minutes.
+* Less memory while documents are read. A document went to the extraction worker as one
+  payload, which was buffered once more when the pipe was full (77 MB more in the engine
+  for a 40 MB document); it now goes in pieces. A file read whole that is larger than
+  8 MB is downloaded and parsed while holding one of `verification.extraction.concurrency`
+  slots, so the engine holds that many large documents at most. And the extraction
+  worker is the first process the kernel ends when memory runs out, not the engine.
+* A source over its time limit (`verification.source_timeout`) no longer leaves its
+  probes running: they are cancelled with it. They went on fetching and extracting after
+  the source was marked as timed out, beyond `verification.concurrency`.
 * A cancelled document extraction (a source over its time limit) no longer leaves its
   worker process running: the worker and the programs it started are killed together.
 * Temporary failures (timeouts, connection errors, 429 and 5xx answers, an unavailable

@@ -163,7 +163,7 @@ class DiscoveryEngine:
                     logger.exception("discoverer crashed: %s", message)
                     stats.errors.append(message)
                 finally:  # parts that failed while the rest went on (a query, a pattern, an endpoint)
-                    stats.errors[len(stats.errors) :] = [f"{item.instance_id}: {error}" for error in ctx.errors]
+                    stats.errors.extend(f"{item.instance_id}: {error}" for error in ctx.errors)
 
         await asyncio.gather(*(run_one(item, plugin) for item, plugin in instances))
         return stats

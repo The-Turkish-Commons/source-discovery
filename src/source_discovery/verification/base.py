@@ -320,6 +320,19 @@ class ProbeContext:
             stack.extend(self._edges.get(node, ()))
         return False
 
+    async def aclose(self) -> None:
+        """Cancel the probes still running and wait for them to end.
+
+        Probes run as tasks of their own (``require`` shields them, so that one caller giving
+        up does not stop a probe others wait for): when the source runs over its time limit,
+        they are cancelled here, else they would go on fetching and extracting unbounded.
+        """
+        pending = [task for task in self._tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     async def require(self, kind: str) -> Evidence | None:
         """Return evidence of *kind* for this source, running its probe once."""
         caller = _current_probe.get()
@@ -672,6 +685,7 @@ class ProbeContext:
         if count <= 0 or not extraction.enabled:
             return []
         from source_discovery.extract.opener import OpenLimits, open_remote
+        from source_discovery.extract.runner import large_file_slots
 
         links: dict[str, str] = {}
         for page in pages:
@@ -686,7 +700,11 @@ class ProbeContext:
             return result
 
         extract = await self.extractor()
-        limits = OpenLimits(max_requests=extraction.max_requests_per_file, max_download=extraction.max_download_bytes)
+        limits = OpenLimits(
+            max_requests=extraction.max_requests_per_file,
+            max_download=extraction.max_download_bytes,
+            slots=large_file_slots(extraction.concurrency),
+        )
         for url, name in list(links.items())[:count]:
             opened = await open_remote(name, url, None, fetch=fetch, extract=extract, limits=limits)
             self.scratch.setdefault("documents", []).append(opened.summary() | {"url": url})

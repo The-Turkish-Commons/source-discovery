@@ -58,6 +58,7 @@ from source_discovery.extract.formats import (  # noqa: F401 - re-exported
     row_text,
 )
 from source_discovery.extract.opener import ExtractFn, OpenedFile, OpenLimits, container_kind, open_remote
+from source_discovery.extract.runner import large_file_slots
 from source_discovery.http.fetcher import FetchResult
 from source_discovery.verification.base import Probe, ProbeContext, Sample
 
@@ -207,6 +208,15 @@ def _api_error(result: FetchResult) -> str:
         found = None
     message = found.get("error") if isinstance(found, dict) else None
     return f"HTTP {result.status}: {str(message)[:200]}" if message else f"HTTP {result.status}"
+
+
+_REFUSAL = re.compile(r"\b(?:HTTP|http error:) 40[13]\b")
+
+
+def _refused(entry: dict[str, Any]) -> bool:
+    """Whether a sample attempt was refused (401/403): a login is needed, or the host refuses us."""
+    error = entry.get("error") or (entry.get("opened") or {}).get("error") or ""
+    return entry.get("status") in (401, 403) or bool(_REFUSAL.search(str(error)))
 
 
 def _next_link(header: str | None) -> str | None:
@@ -552,6 +562,8 @@ class ContentProbe(Probe):
             if found:
                 samples.extend(found)
                 break
+            if _refused(entry):
+                break  # the other files are refused alike (a gated dataset, a blocked download host)
 
     async def _sample_file(
         self,
@@ -621,6 +633,7 @@ class ContentProbe(Probe):
             max_output=config.max_output_bytes,
             max_chars=self.params.max_chars,
             prefer_languages=tuple(self._preferred(ctx)),
+            slots=large_file_slots(config.concurrency),
         )
         return fetch, extract, limits
 
@@ -853,8 +866,8 @@ class ContentProbe(Probe):
         of another language is not sampled when languages are wanted (its text would say nothing
         about the wanted part). Files tried before (by the language-folder reader) are left out.
         """
-        if any(entry.get("status") == 401 for entry in data["samples"]):
-            return  # private or gated: its files need a login too
+        if any(_refused(entry) for entry in data["samples"]):
+            return  # private or gated, or downloads refused: the other files would be too
         listing = await self._hf_list(ctx, repo, "", artifacts, recursive=True) or []
         tried = {entry.get("file") for entry in data["samples"]}
         wanted = set(preferred)
@@ -877,5 +890,5 @@ class ContentProbe(Probe):
             if found:
                 samples.extend(found[: self.params.max_samples])
                 return
-            if entry.get("status") in (401, 403):
-                return  # the repository's files need a login
+            if _refused(entry):
+                return  # the repository's files need a login, or their host is refused
