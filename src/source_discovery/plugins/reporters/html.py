@@ -50,11 +50,6 @@ class HtmlReporter(Reporter):
         environment, name = self._environment()
         template = environment.get_template(name)
         rows: list[dict[str, Any]] = []
-        tiers: dict[str, int] = {}
-        for row in report.rows:
-            priority = row.priority
-            if priority and not priority.excluded and priority.tier:
-                tiers[priority.tier] = tiers.get(priority.tier, 0) + 1
         for row in report.rows[: self.params.max_rows]:
             priority = row.priority
             results = [
@@ -81,12 +76,8 @@ class HtmlReporter(Reporter):
                     "source_id": row.source.id,
                 }
             )
-        counts = {
-            "total": len(report.rows),
-            "ranked": sum(1 for r in report.rows if r.priority and not r.priority.excluded),
-            "excluded": sum(1 for r in report.rows if r.priority and r.priority.excluded),
-            "tiers": dict(sorted(tiers.items())),
-        }
+        summary = report.summary()
+        counts = {key: summary[key] for key in ("total", "ranked", "excluded", "tiers")}
         html = template.render(
             header=report.header(),
             rows=rows,

@@ -10,6 +10,7 @@ from source_discovery.core.plugin import Params
 from source_discovery.reporting.base import ReportData, Reporter
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_NO_ROWS = ["rank", "score", "tier", "excluded", "uri", "title", "kind", "host", "status"]
 
 
 def _safe(value: Any) -> Any:
@@ -40,19 +41,16 @@ class CsvReporter(Reporter):
     def write(self, report: ReportData, output_dir: Path) -> list[Path]:
         path = output_dir / self.params.filename
         labels = report.label_names() if self.params.include_labels else []
-        records = [row.flat(report.criteria, labels) for row in report.rows]
-        fields: list[str] = []
-        for record in records:
-            for key in record:
-                if key not in fields:
-                    fields.append(key)
-        if not fields:
-            fields = ["rank", "score", "tier", "excluded", "uri", "title", "kind", "host", "status"]
         with path.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=fields, delimiter=self.params.delimiter, extrasaction="ignore")
-            writer.writeheader()
-            for record in records:
+            writer: csv.DictWriter[str] | None = None
+            for row in report.rows:  # a row at a time: the rows of a report may not fit in memory
+                record = row.flat(report.criteria, labels)
+                if writer is None:  # every record has the same fields
+                    writer = csv.DictWriter(handle, fieldnames=list(record), delimiter=self.params.delimiter)
+                    writer.writeheader()
                 if self.params.sanitize_formulas:
                     record = {k: _safe(v) for k, v in record.items()}
                 writer.writerow(record)
+            if writer is None:
+                csv.DictWriter(handle, fieldnames=_NO_ROWS, delimiter=self.params.delimiter).writeheader()
         return [path]

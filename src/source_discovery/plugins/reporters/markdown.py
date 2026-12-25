@@ -57,12 +57,10 @@ class MarkdownReporter(Reporter):
             lines.append(f"- Run: `{report.run.id}` ({report.run.status})")
             if report.run.evidence_root:
                 lines.append(f"- Evidence root: `{report.run.evidence_root}`")
-        ranked = [r for r in report.rows if r.priority and not r.priority.excluded]
-        excluded = [r for r in report.rows if r.priority and r.priority.excluded]
-        unscored = [r for r in report.rows if not r.priority]
+        counts = report.summary()
         lines.append(
-            f"- Sources: {len(report.rows)} ({len(ranked)} ranked, {len(excluded)} excluded, "
-            f"{len(unscored)} not prioritised)"
+            f"- Sources: {counts['total']} ({counts['ranked']} ranked, {counts['excluded']} excluded, "
+            f"{counts['unscored']} not prioritised)"
         )
         lines += [
             "",

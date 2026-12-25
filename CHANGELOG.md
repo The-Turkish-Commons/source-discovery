@@ -136,16 +136,41 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-* A report needs less memory. It used to take 113 MB for 287 sources, and the catalog
-  keeps growing (about 6,000 verified sources after a month of daily runs). The same
-  report now takes 47 MB:
+* The stages after verification no longer need memory in proportion to the catalog. The
+  catalog grows by up to 6,000 verified sources a month at the default 200 verifications
+  a day, and each of these stages held every verified source at once, the report several
+  times over. On a catalog of 6,027 verified sources, a run of classification,
+  prioritisation and the report peaked at 2 GB, more than the service may use. It now
+  peaks at 86 MB, and grows only by the ids of the sources:
+  * Rescoring, classification and prioritisation read the sources a page at a time.
+    Prioritisation saves each result as it is scored, then ranks the sources from their
+    scores. A prioritizer that overrides `rank()` is still given every result at once.
+  * A report holds the ids of its sources, and the reporters read the rows as they write
+    them (`ReportRows`). The counts and label columns come from the catalog
+    (`report.summary()`, `report.label_names()`).
   * Rows carried the data of each source's evidence. Only a JSON reporter with
-    `include_evidence_data` writes that data, so rows now leave it out unless a reporter
-    needs it (`Reporter.needs_evidence_data()`).
-  * The JSON report was built as one string. It is now written row by row; the document
-    is the same.
+    `include_evidence_data` writes that data. Rows now leave it out unless a reporter
+    needs it (`Reporter.needs_evidence_data()`), and the evidence store leaves it unread
+    (`EvidenceStore.latest_without_data()`).
+  * The JSON report was built as one string. It is now written row by row.
   * `reporting.top` built every row and then dropped the ones past the limit. It now
-    stops at the limit, and `install.sh` sets it to 1,000 on machines with less than 2 GB.
+    stops at the limit.
+  * Each discovery added a provenance row for every source it found again, and reports
+    list them all: after a year of daily runs, 365 per source and discoverer. A source
+    now keeps its first and its latest discovery by each discoverer.
+  * The `outlinks` discoverer, at each discovery, and `sources list` read every priority,
+    each with a contribution per criterion: 108 MB for 6,027 sources. They now read the
+    priorities they use (`Catalog.best_priorities()`).
+
+  The labels, priorities, ranks and report files are the same as before, checked on
+  catalogs of 287 and 6,027 sources. A report of 6,027 sources takes 20 s instead of
+  13 s, because each reporter reads the rows again.
+* Reports filled the disk as the catalog grew. Each run's JSON and JSON Lines reports list
+  every source, about 50 KB each. With the 30 runs kept and the `latest` copy, 6,000
+  sources took 10 GB, and a year of daily runs about 100 GB. Now the older runs' JSON and
+  JSON Lines reports are compressed (`reporting.compress_older`, default true), to about
+  7 KB per source. The `latest` copy links to the newest files instead of copying them.
+  6,000 sources now take about 2 GB.
 * `evidence verify` and the evidence exports read records a page at a time. They used to
   read every record at once, and a year of 200 sources a day is about 2 GB of JSON. The
   weekly integrity check is the main user: on 60,000 records, its peak fell from 146 MB

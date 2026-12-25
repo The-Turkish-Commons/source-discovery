@@ -248,6 +248,6 @@ Sources are verified again once their evidence is older than
   catalog.sqlite          sources, discoveries, runs, criterion results, labels, priorities
   evidence/evidence.sqlite evidence records, artefact index, run manifests
   evidence/blobs/sha256/…  content-addressed artefacts (gzip)
-  reports/<run-id>/        reporter output
-  reports/latest/          copy of the newest report
+  reports/<run-id>/        reporter output (older runs: JSON reports gzip-compressed)
+  reports/latest/          copy of the newest report (hard links)
 ```
