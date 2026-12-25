@@ -93,6 +93,9 @@ pipx install "git+https://github.com/The-Turkish-Commons/source-discovery"
 pipx install "source-discovery[all] @ git+https://github.com/The-Turkish-Commons/source-discovery"
 ```
 
+These install the latest code. To install a [release](https://github.com/The-Turkish-Commons/source-discovery/releases) instead, add its tag
+to the address: `…/source-discovery@v0.2.0`.
+
 The command is `source-discovery` (short alias: `sdisc`). Pages written by JavaScript
 need a browser (the `render` extra and Chromium) and scanned PDFs need Tesseract: both are
 optional, see [JavaScript pages](docs/deployment.md#javascript-pages) and

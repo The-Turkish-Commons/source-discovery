@@ -145,6 +145,9 @@ sudo ./deploy/install.sh --python /usr/bin/python3.12     # Oracle Linux 9
 sudo ./deploy/install.sh --source "$PWD"                   # install this checkout instead of the latest main
 ```
 
+To install a [release](https://github.com/The-Turkish-Commons/source-discovery/releases) rather than the latest main, clone its tag
+(`git clone --branch v0.2.0 …`) and install the checkout with `--source "$PWD"`.
+
 Options: `--extras all|none` (default `all`), `--render` (a browser for JavaScript pages,
 see [below](#javascript-pages)), `--ocr` and `--ocr-models "tur eng"` (Tesseract to read
 scanned PDFs, see [below](#scanned-documents-ocr)), `--no-packages` (do not use apt/dnf),

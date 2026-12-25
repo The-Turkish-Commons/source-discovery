@@ -95,6 +95,9 @@ pipx install "git+https://github.com/The-Turkish-Commons/source-discovery"
 pipx install "source-discovery[all] @ git+https://github.com/The-Turkish-Commons/source-discovery"
 ```
 
+Bunlar en son kodu kurar. Bunun yerine bir [sürüm](https://github.com/The-Turkish-Commons/source-discovery/releases) kurmak için etiketini
+adrese ekleyin: `…/source-discovery@v0.2.0`.
+
 Komut `source-discovery`'dir (kısa adı: `sdisc`). JavaScript ile yazılan sayfalar için
 bir tarayıcı (`render` eki ve Chromium), taranmış PDF'ler için Tesseract gerekir; ikisi de
 isteğe bağlıdır, bkz. [JavaScript sayfaları](docs/deployment.md#javascript-pages) ve
