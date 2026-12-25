@@ -5,7 +5,9 @@ of connection: a page could send the browser to ``http://169.254.169.254/`` (a c
 metadata service) or to a service on the crawler's own machine. All the browser's
 traffic therefore goes through this proxy, which refuses any target the fetcher refuses
 (private and local addresses, unless allowed) and connects to the address it checked,
-so that a second DNS answer cannot point elsewhere. When the environment has an HTTP
+so that a second DNS answer cannot point elsewhere. It answers only clients that know
+its credentials, so that other programs on the machine cannot use it (nor the
+credentials of the environment's proxy). When the environment has an HTTP
 proxy of its own (``HTTPS_PROXY``), connections are passed on to it, except to the hosts
 ``NO_PROXY`` sends past it.
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hmac
 import ipaddress
 import re
 import urllib.request
@@ -119,10 +122,20 @@ def _split_target(target: str, default_port: int) -> tuple[str, int]:
 class GuardProxy:
     """Forward proxy on 127.0.0.1 for one browser; start with :meth:`start`."""
 
-    def __init__(self, fetcher: Fetcher, *, connect_timeout: float = 15.0, use_env: bool | None = None) -> None:
+    def __init__(
+        self,
+        fetcher: Fetcher,
+        *,
+        connect_timeout: float = 15.0,
+        use_env: bool | None = None,
+        credentials: tuple[str, str] | None = None,
+    ) -> None:
         self.fetcher = fetcher
         self.connect_timeout = connect_timeout
         self.use_env = fetcher.config.trust_env if use_env is None else use_env
+        self._auth = (
+            "Basic " + base64.b64encode(f"{credentials[0]}:{credentials[1]}".encode()).decode() if credentials else None
+        )
         self._server: asyncio.Server | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self.refused: list[str] = []
@@ -162,6 +175,15 @@ class GuardProxy:
         head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30)
         request_line, *header_lines = head.decode("latin-1").split("\r\n")
         method, target, version = ([*request_line.split(" ", 2), "", ""])[:3]
+        if self._auth is not None and not self._authorized(header_lines):
+            writer.write(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                b'Proxy-Authenticate: Basic realm="source-discovery"\r\n'
+                b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            with contextlib.suppress(Exception):
+                await writer.drain()
+            return
         if method.upper() == "CONNECT":
             host, port = _split_target(target, 443)
             upstream = await self._open(host, port, tunnel=True, writer=writer)
@@ -197,6 +219,13 @@ class GuardProxy:
             await self._relay(reader, writer, up_reader, up_writer, either=False)
         finally:
             _close(up_writer)  # also when cancelled: the relay's own clean-up awaits
+
+    def _authorized(self, header_lines: list[str]) -> bool:
+        for line in header_lines:
+            name, _, value = line.partition(":")
+            if name.strip().lower() == "proxy-authorization" and self._auth is not None:
+                return hmac.compare_digest(value.strip().encode(), self._auth.encode())
+        return False
 
     def _upstream_info(self, host: str, port: int) -> tuple[bool, str | None]:
         if self.fetcher.private_host_allowed(host) or not self.use_env or _skips_proxy("http", host, port):

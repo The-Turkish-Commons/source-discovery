@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import secrets
 import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -71,13 +72,15 @@ class BrowserRenderer:
                 self._failed = "Playwright is not installed: pip install 'source-discovery[render]'"
                 raise RenderUnavailable(self._failed) from exc
             try:
-                # Every connection of the browser, redirects included, goes through the guard.
-                self._proxy = GuardProxy(self.fetcher)
+                # Every connection of the browser, redirects included, goes through the guard,
+                # which answers only this browser (credentials made for this start).
+                password = secrets.token_urlsafe(24)
+                self._proxy = GuardProxy(self.fetcher, credentials=("browser", password))
                 server = await self._proxy.start()
                 self._playwright = await async_playwright().start()
                 options: dict[str, Any] = {
                     "headless": True,
-                    "proxy": {"server": server, "bypass": "<-loopback>"},
+                    "proxy": {"server": server, "bypass": "<-loopback>", "username": "browser", "password": password},
                     "args": [
                         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                         "--disable-quic",

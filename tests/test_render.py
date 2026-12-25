@@ -325,6 +325,27 @@ def test_guard_proxy_connects_only_to_checked_addresses(local_app: str) -> None:
     assert unknown == (403, "cannot resolve nowhere.example.test")
 
 
+def test_the_browser_proxy_answers_only_its_browser(local_app: str) -> None:
+    # Other programs on the machine could send requests through it (and through the
+    # credentials of the environment's proxy).
+    async def run() -> list[int]:
+        config = HttpConfig(per_host_delay=0, retries=0, allow_private_hosts=["127.0.0.1"])
+        async with Fetcher(config) as fetcher:
+            proxy = GuardProxy(fetcher, use_env=False, credentials=("browser", "s3cret"))
+            url = await proxy.start()
+            try:
+                answers = []
+                for userinfo in ("", "browser:wrong@", "browser:s3cret@"):
+                    address = url.replace("http://", f"http://{userinfo}")
+                    async with httpx.AsyncClient(proxy=address, trust_env=False) as client:
+                        answers.append((await client.get(f"http://127.0.0.1:{_Handler.port}/robots.txt")).status_code)
+                return answers
+            finally:
+                await proxy.close()
+
+    assert asyncio.run(run()) == [407, 407, 200]
+
+
 def _browser_or_skip() -> None:
     pytest.importorskip("playwright.async_api")
 
