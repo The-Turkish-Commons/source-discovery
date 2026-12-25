@@ -22,6 +22,7 @@ from source_discovery.pipeline import Pipeline, accept_language
 from source_discovery.plugins.probes.access import _PAYWALL
 from source_discovery.plugins.probes.volume import _language_shares, parse_sitemap_languages
 from source_discovery.verification.base import select_sample_links
+from source_discovery.verification.engine import _made_unread
 from tests import docfiles
 from tests.conftest import EXAMPLE_PROFILE
 from tests.docfiles import RangeServer
@@ -468,6 +469,17 @@ def test_an_unreadable_robots_txt_does_not_lift_an_opt_out(
     optout = pipeline.catalog.results(source.id)["ai_optout"]
     assert optout.status.value == "unknown"
     assert optout.message == "no opt-out signal found, but robots.txt and the landing page could not be read"
+
+
+@pytest.mark.parametrize(
+    ("unavailable", "unread"),
+    [(["robots"], True), (["page", "ai_txt"], True), (["ai_txt"], False), ([], False), (True, False), (None, False),
+     ("robots", False)],
+)  # fmt: skip
+def test_what_a_pass_was_made_without(unavailable: Any, unread: bool) -> None:
+    # Criteria are plugins: the detail may hold anything, and must not break verification.
+    result = CriterionResult(criterion="c", plugin="c", status=Status.PASS, details={"unavailable": unavailable})
+    assert _made_unread(result) is unread
 
 
 def test_official_works_go_to_review_not_exclusion(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

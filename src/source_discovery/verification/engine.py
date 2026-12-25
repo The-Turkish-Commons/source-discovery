@@ -38,6 +38,12 @@ class CutShort:
     retry: bool  # a temporary failure: verified again after ``retry_errors_after``
 
 
+def _made_unread(result: CriterionResult) -> bool:
+    """Whether *result* says it was made without robots.txt or the landing page."""
+    unread = result.details.get("unavailable")  # a list from ai_optout; plugins may store anything
+    return isinstance(unread, list) and not _UNREAD.isdisjoint(unread)
+
+
 def cut_short(evidence: Mapping[str, Evidence]) -> CutShort | None:
     """Whether the verification of this evidence was cut short, and why.
 
@@ -389,7 +395,7 @@ class VerificationEngine:
                 and before.status in _DECIDED
                 and before.plugin == result.plugin
                 and before.evaluated_at >= oldest
-                and not (before.status is Status.PASS and _UNREAD & set(before.details.get("unavailable", ())))
+                and not (before.status is Status.PASS and _made_unread(before))
             ):
                 merged[criterion] = _kept(before, short.reason)
         return merged
