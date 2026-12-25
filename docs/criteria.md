@@ -128,7 +128,9 @@ becomes `on_optout` (`fail` or `warn`), a payment condition `on_conditional`. Wh
 robots.txt or the landing page could not be read (robots.txt unavailable, the page not
 fetched, HTTP 5xx, a maintenance notice), finding no refusal is `unknown`, not a pass:
 that is where sites say no. A [verification cut short](#verifications-cut-short) keeps
-the earlier verdict instead. The `unavailable` detail lists what could not be checked.
+the earlier verdict instead. The `unavailable` detail lists what could not be checked:
+also a well-known file that timed out or answered HTTP 5xx (a 4xx means there is none),
+and an RSL licence declared but not read.
 
 The default profile reports opt-outs as warnings; `ai-training` makes them gates.
 
@@ -391,7 +393,8 @@ Its message ends with when it was made and why it was not made again (`verdict o
 2026-12-01, not checked again: HTTP 503`), its details hold the reason (`kept`), and it
 cites the evidence it was made on. `rescore` does the same, so the next run does not undo
 it. The results about the failure itself, `availability` and `robots`, are the new
-ones. The source is verified again after `verification.retry_errors_after`, unless the
+ones. A pass is only as good as what was read: one whose `unavailable` detail names
+robots.txt or the landing page is not kept. The source is verified again after `verification.retry_errors_after`, unless the
 browser could not start: that is not the source's doing.
 
 ## Prioritisation

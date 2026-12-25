@@ -199,8 +199,8 @@ verification:
             status: warn
             applies_to: [fail, unknown]
             message: >-
-              Official works (FSEK art. 31) behind a site-wide rights notice: the texts themselves
-              may be free to reproduce; legal review required.
+              Official works (FSEK art. 31): the texts themselves may be free to reproduce, whatever
+              the site's rights notice says; legal review required.
     - id: usage_rights
       params:
         exceptions:

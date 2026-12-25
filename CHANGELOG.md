@@ -149,7 +149,10 @@ All notable changes to this project are documented here. The format follows
   then found no refusal in the other signals, checked on nothing (the page is not
   fetched without robots.txt), and passed, so an opted-out source got in. When
   robots.txt or the landing page cannot be read, finding no refusal is now `unknown`, and
-  a verification cut short keeps the earlier verdict.
+  a verification cut short keeps the earlier verdict. A pass that 0.1.0 gave this way is
+  not kept: a pass made without robots.txt or the landing page saw no more. ai.txt,
+  tdmrep.json and RSL files that could not be read (a timeout, HTTP 5xx) are listed as
+  unavailable, no longer as checked.
 * The private-network guard could be got round by DNS rebinding. It checked a name's
   addresses, and the HTTP client looked the name up again to connect, so a name could
   answer a public address first and then 169.254.169.254, the cloud metadata service.
@@ -162,7 +165,11 @@ All notable changes to this project are documented here. The format follows
   checked, as without a proxy.
 * The browser could use a different proxy from the other requests. With both
   `HTTPS_PROXY` and `https_proxy` set, it used the first and httpx the second. It now
-  reads them as httpx does: the lower-case name first, then `ALL_PROXY`.
+  reads them as httpx does: the lower-case name first, then `ALL_PROXY`. It also went
+  through the proxy to hosts that `NO_PROXY` sends past it; it now connects to them
+  directly, as httpx does.
+* The Turkish Commons profile said an official work's licence was "behind a site-wide
+  rights notice" also when no licence had been found, or the page not read.
 * A page served at a sitemap's address was reported as an unparseable sitemap, as if the
   site's sitemap were broken. Resmî Gazete and Mevzuat answer `/sitemap.xml` with a page.
   It is now reported as "not a sitemap: an HTML page". A sitemap served as `text/html`

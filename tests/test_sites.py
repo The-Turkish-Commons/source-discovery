@@ -14,7 +14,7 @@ from source_discovery.config.loader import load_profile
 from source_discovery.config.schema import HttpConfig
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.langdetect import Detection, detect_language, prose_text
-from source_discovery.core.models import CriterionResult, Source, isoformat, utcnow
+from source_discovery.core.models import CriterionResult, Source, Status, isoformat, utcnow
 from source_discovery.core.text import HtmlDocument, strip_shared_lines
 from source_discovery.extract import pdf_supported
 from source_discovery.http.fetcher import Fetcher
@@ -22,6 +22,7 @@ from source_discovery.pipeline import Pipeline, accept_language
 from source_discovery.plugins.probes.access import _PAYWALL
 from source_discovery.plugins.probes.volume import _language_shares, parse_sitemap_languages
 from source_discovery.verification.base import select_sample_links
+from source_discovery.verification.engine import _made_unread
 from tests import docfiles
 from tests.conftest import EXAMPLE_PROFILE
 from tests.docfiles import RangeServer
@@ -453,12 +454,32 @@ def test_an_unreadable_robots_txt_does_not_lift_an_opt_out(
     assert optout.details["kept"]["reason"] == "not fetched: robots.txt returned HTTP 503"
     assert is_excluded(pipeline, source.id)
 
+    # A pass made without robots.txt (as 0.1.0 gave them) saw no more: it is not kept.
+    legacy = optout.model_copy(
+        update={"status": Status.PASS, "message": "no opt-out signal found (6 signals checked)",
+                "details": {"signals": [], "checked": [], "unavailable": ["robots"]}}
+    )  # fmt: skip
+    pipeline.catalog.save_results(source.id, [legacy], None, replace=False)
+    asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
+    assert pipeline.catalog.results(source.id)["ai_optout"].status.value == "unknown"
+
     # With no earlier verdict to keep: unknown, not a pass.
     pipeline.profile.verification.keep_verdicts_for = 0
     asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
     optout = pipeline.catalog.results(source.id)["ai_optout"]
     assert optout.status.value == "unknown"
     assert optout.message == "no opt-out signal found, but robots.txt and the landing page could not be read"
+
+
+@pytest.mark.parametrize(
+    ("unavailable", "unread"),
+    [(["robots"], True), (["page", "ai_txt"], True), (["ai_txt"], False), ([], False), (True, False), (None, False),
+     ("robots", False)],
+)  # fmt: skip
+def test_what_a_pass_was_made_without(unavailable: Any, unread: bool) -> None:
+    # Criteria are plugins: the detail may hold anything, and must not break verification.
+    result = CriterionResult(criterion="c", plugin="c", status=Status.PASS, details={"unavailable": unavailable})
+    assert _made_unread(result) is unread
 
 
 def test_official_works_go_to_review_not_exclusion(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
