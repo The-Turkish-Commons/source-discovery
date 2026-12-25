@@ -12,7 +12,9 @@ ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
-# Optional dependencies to include: all (default), lang, extract, pdf, zstd, or none.
+# Optional dependencies to include: all (default), lang, extract, pdf, zstd, render, or none.
+# For JavaScript pages build with --build-arg EXTRAS=all,render: Chromium is then
+# installed too (about 400 MB more).
 ARG EXTRAS=all
 RUN if [ "$EXTRAS" = none ] || [ -z "$EXTRAS" ]; then spec=.; else spec=".[$EXTRAS]"; fi \
     && pip wheel --wheel-dir /wheels "$spec"
@@ -25,10 +27,14 @@ LABEL org.opencontainers.image.title="Source Discovery" \
       org.opencontainers.image.licenses="Apache-2.0"
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
-    SD_WORKSPACE=/data/workspace SD_PROFILE_PATH=/data/profiles
+    SD_WORKSPACE=/data/workspace SD_PROFILE_PATH=/data/profiles \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
 RUN --mount=type=bind,from=build,source=/wheels,target=/wheels \
     if [ "$EXTRAS" = none ] || [ -z "$EXTRAS" ]; then spec=source-discovery; else spec="source-discovery[$EXTRAS]"; fi \
     && pip install --no-index --find-links /wheels "$spec" \
+    && if python -c "import playwright" 2>/dev/null; then \
+         python -m playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*; \
+       fi \
     && useradd --uid 10001 --create-home --home-dir /home/sdisc --shell /usr/sbin/nologin sdisc \
     && mkdir -p /data && chown sdisc:sdisc /data
 USER 10001:10001

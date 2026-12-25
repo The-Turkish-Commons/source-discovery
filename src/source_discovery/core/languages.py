@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from source_discovery.core.text import normalize_token
 
@@ -475,3 +476,12 @@ def path_languages(paths: list[str]) -> dict[str, list[str]]:
             codes = named.get(entry) or codes
         found[path] = codes
     return found
+
+
+_LANGUAGE_SEGMENT = re.compile(r"^/([A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})?)(?:/|$)")
+
+
+def path_language(url: str) -> str | None:
+    """The language of a URL's first path segment (``/tr/…``, ``/en-us/…``), if it names one."""
+    match = _LANGUAGE_SEGMENT.match(urlsplit(url).path)
+    return tag_language(match.group(1)) if match else None

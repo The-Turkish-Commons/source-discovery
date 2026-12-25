@@ -55,9 +55,24 @@ The parameter tables of every probe and criterion are in
 A probe only runs when an enabled criterion (or a rule) needs its evidence kind. Probes
 that need the landing page reuse the `page` evidence and its artefact, so a source is
 fetched once per run; internal pages for sampling (`verification.sample_pages`) are
-picked from same-site links and fetched once for all probes. For a record
-(`verification.scope`), the samples are the record's content from the `content` probe,
-or else pages whose path belongs to the record (`record_sample_pages`).
+picked from same-site links and fetched once for all probes. When the landing page
+links to fewer pages than that — an application whose menus are scripts, a search box —
+the rest are taken from the site's sitemap, spread over it (a sitemap in alphabetical
+order is not sampled at its first entries only) and in a wanted language where the
+sitemap says. For a record (`verification.scope`), the samples are the record's content
+from the `content` probe, or else pages whose path belongs to the record
+(`record_sample_pages`).
+
+**JavaScript pages.** A page whose text is written by scripts (an application shell:
+little text, scripts and an empty mount point or a "please enable JavaScript" notice)
+is rendered in a headless browser when one is installed (`verification.render`), for
+the landing page and for each sampled page that needs it; the probes then judge the
+rendered page. The browser obeys robots.txt for every request for content and the
+private-network guard for every connection. The `language` and `quality` verdicts say
+when text was rendered (`text rendered with a browser`), when a rendered page's own
+requests were refused (`its requests to api.example.org were refused: robots.txt …`:
+its data may be what robots.txt keeps out) and when a page needed rendering but no
+browser was available, so that an empty result is not taken for an empty site.
 
 ## Criteria
 
@@ -326,7 +341,9 @@ stored in evidence. Add detectors in a profile with `extra_detectors`:
 
 Scores the best access method (`method_scores`: bulk download 1.0, API/OAI-PMH/CKAN/git
 0.9, sitemap 0.7, feed/file 0.6, HTML 0.5) minus `penalties` for barriers (login,
-paywall, CAPTCHA, JavaScript-only, gated, no HTTPS). Methods inferred only from the
+paywall, CAPTCHA, JavaScript-only, gated, no HTTPS). A page whose text is written by
+scripts counts as JavaScript-only even when it was rendered (`rendered` in the evidence):
+harvesting it takes a browser. Methods inferred only from the
 platform (e.g. "WordPress sites usually have a REST API") count with `probable_factor`.
 Barriers in `fail_on` fail the criterion.
 

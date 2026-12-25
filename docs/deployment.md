@@ -143,7 +143,53 @@ docker run --rm -v "$PWD/sd-data:/data" source-discovery --profile my-profile ru
 Inside the container the workspace is `/data/workspace` and profile names are also
 searched in `/data/profiles`. Schedule runs with the host's systemd timer or cron
 calling `docker run`. The image is about 235 MB; build with `--build-arg EXTRAS=none`
-for a 140 MB image without the optional language and extraction libraries.
+for a 140 MB image without the optional language and extraction libraries, or with
+`--build-arg EXTRAS=all,render` for one that renders JavaScript pages (Chromium and its
+libraries add about 400 MB).
+
+## JavaScript pages
+
+Some sites send an empty page that scripts fill in (a single-page application: the TDK
+dictionary, many portals and catalogues). The engine recognises such a page and, when a
+browser is installed, renders it in headless Chromium before judging its language and
+quality (see [`verification.render`](configuration.md#verification)); without a browser
+it says so in the verdicts instead of judging an empty page. The browser is optional:
+
+```bash
+sudo ./deploy/install.sh --render        # Ubuntu / Debian: the render extra, Chromium and its libraries
+```
+
+`--render` installs the `render` extra (Playwright), downloads Chromium for the
+machine's architecture (ARM64 and x86-64 are both supported) to
+`/opt/source-discovery/browsers` and adds `PLAYWRIGHT_BROWSERS_PATH` to
+`/etc/source-discovery/env` so the service finds it. On Oracle Linux and other dnf-based
+systems Playwright cannot install Chromium's system libraries itself: install them
+yourself (roughly `sudo dnf install nss atk at-spi2-atk cups-libs libdrm libxkbcommon
+libXcomposite libXdamage libXrandr mesa-libgbm pango alsa-lib`; `ldd` on the browser
+binary under `/opt/source-discovery/browsers` lists any still missing) or use Ubuntu,
+which Playwright supports directly. By hand:
+
+```bash
+sudo /opt/source-discovery/venv/bin/pip install "source-discovery[all,render] @ git+https://github.com/The-Turkish-Commons/source-discovery"
+sudo PLAYWRIGHT_BROWSERS_PATH=/opt/source-discovery/browsers \
+  /opt/source-discovery/venv/bin/python -m playwright install --with-deps chromium
+echo PLAYWRIGHT_BROWSERS_PATH=/opt/source-discovery/browsers | sudo tee -a /etc/source-discovery/env
+```
+
+A rendered page takes a few seconds (up to `render.timeout` plus `render.idle_timeout`),
+and the browser runs only while sources are being verified. Verifying the TDK
+dictionary (five pages rendered, one at a time) peaked at about 480 MB for the engine
+and the browser together, against about 165 MB without rendering; at most
+`render.concurrency` pages (2) are open at once, and only pages that need it are
+rendered. On a 1 GB machine (`VM.Standard.E2.1.Micro`) set `verification.render.concurrency: 1`
+or leave rendering off; on an A1 shape raise the service's memory limit
+(`sudo systemctl edit source-discovery.service`, then `MemoryHigh=1500M` and
+`MemoryMax=2G` under `[Service]`). Chromium runs inside the service's sandbox without
+a sandbox of its own (Playwright's default), as the unprivileged service user. If it
+cannot start there, the verdicts and the log say "rendering unavailable: the browser
+could not start (…)" with the cause; running `source-discovery evaluate <url>` as that
+user outside the service (`sudo -u sdisc env PLAYWRIGHT_BROWSERS_PATH=… …`) tells a
+missing library from a restriction of the unit.
 
 ## Operations
 

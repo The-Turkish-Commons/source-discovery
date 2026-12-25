@@ -14,6 +14,7 @@ from source_discovery.core.models import CriterionResult, Evidence, Source, Stat
 from source_discovery.core.plugin import PluginEnv, PluginKind, PluginRegistry
 from source_discovery.evidence.base import EvidenceStore
 from source_discovery.http.fetcher import TRANSIENT_ERROR_KINDS, TRANSIENT_STATUSES, Fetcher
+from source_discovery.render import Renderer
 from source_discovery.rules.conditions import Condition, compile_condition
 from source_discovery.rules.context import VERIFICATION_NAMES, build_context
 from source_discovery.rules.expr import UNKNOWN
@@ -116,9 +117,11 @@ class VerificationEngine:
         fetcher: Fetcher,
         store: EvidenceStore,
         catalog: Catalog,
+        renderer: Renderer | None = None,
     ) -> None:
         self.config = config
         self.http = http
+        self.renderer = renderer
         self.registry = registry
         self.env = env
         self.fetcher = fetcher
@@ -228,6 +231,7 @@ class VerificationEngine:
             run_id=run_id,
             probes=self.probes,
             variables=self.env.vars,
+            renderer=self.renderer,
         )
         kinds = sorted(self.required_kinds(active))
         outcomes = await asyncio.gather(*(ctx.require(k) for k in kinds), return_exceptions=True)

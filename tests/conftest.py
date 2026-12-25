@@ -37,6 +37,8 @@ def make_pipeline(tmp_path: Path, web: MockWeb) -> Iterator[Callable[..., Pipeli
         workspace: Path | None = None,
         **kwargs: Any,
     ) -> Pipeline:
+        # No browser unless a test brings its own renderer, whether or not Playwright is installed.
+        kwargs.setdefault("renderer_factory", lambda fetcher, config: None)
         items = ["http.per_host_delay=0", "http.retries=0"]
         if seeds:
             items.append(f"discovery.discoverers.seeds.params.urls={SEED_URLS}")

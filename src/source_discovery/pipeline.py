@@ -22,7 +22,7 @@ import httpx
 from source_discovery import __version__
 from source_discovery.classification.engine import ClassificationEngine
 from source_discovery.config.loader import LoadedProfile
-from source_discovery.config.schema import HttpConfig
+from source_discovery.config.schema import HttpConfig, RenderConfig
 from source_discovery.core.errors import ConfigError
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.languages import normalize_languages
@@ -32,6 +32,7 @@ from source_discovery.discovery.engine import DiscoveryEngine, candidate_to_sour
 from source_discovery.evidence.base import EvidenceStore
 from source_discovery.http.fetcher import Fetcher, Resolver
 from source_discovery.prioritization.engine import PrioritizationEngine
+from source_discovery.render import Renderer
 from source_discovery.reporting.engine import ReportingEngine
 from source_discovery.storage.catalog import Catalog
 from source_discovery.storage.lock import workspace_lock
@@ -85,8 +86,10 @@ class Pipeline:
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Resolver | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
+        renderer_factory: Callable[[Fetcher, RenderConfig], Renderer | None] | None = None,
     ) -> None:
         self.loaded = loaded
+        self._renderer_factory = renderer_factory
         self.profile = loaded.profile
         self.workspace = resolve_workspace(workspace, self.profile.workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -167,7 +170,7 @@ class Pipeline:
             store=self.store,
         )
 
-    def verification_engine(self, fetcher: Fetcher) -> VerificationEngine:
+    def verification_engine(self, fetcher: Fetcher, renderer: Renderer | None = None) -> VerificationEngine:
         return VerificationEngine(
             self.profile.verification,
             http=self.profile.http,
@@ -176,7 +179,21 @@ class Pipeline:
             fetcher=fetcher,
             store=self.store,
             catalog=self.catalog,
+            renderer=renderer,
         )
+
+    def renderer(self, fetcher: Fetcher) -> Renderer | None:
+        """The browser for JavaScript pages, or ``None`` when off or not installed."""
+        config = self.profile.verification.render
+        if not config.enabled or config.mode == "never":
+            return None
+        if self._renderer_factory is not None:
+            return self._renderer_factory(fetcher, config)
+        from source_discovery.render.browser import BrowserRenderer, playwright_available
+
+        if not playwright_available():
+            return None
+        return BrowserRenderer(fetcher, config)
 
     def classification_engine(self) -> ClassificationEngine:
         return ClassificationEngine(
@@ -320,8 +337,16 @@ class Pipeline:
                             targets = self.resolve_sources(source_refs)
                         else:
                             targets = self.select_for_verification(limit=limit, reverify=reverify)
-                        verification = await self.verification_engine(fetcher).run(targets, run.id)
+                        renderer = self.renderer(fetcher)
+                        try:
+                            verification = await self.verification_engine(fetcher, renderer).run(targets, run.id)
+                        finally:
+                            if renderer is not None:
+                                await renderer.close()
                         stats["verify"] = verification.to_dict()
+                        render_stats = getattr(renderer, "stats", None)
+                        if render_stats and render_stats.get("pages"):
+                            stats["render"] = dict(render_stats)
                         result.verified_ids = [s.id for s in targets]
                     stats["http"] = dict(fetcher.stats)
             if "rescore" in ordered and self.profile.verification.enabled:

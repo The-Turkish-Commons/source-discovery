@@ -2,71 +2,24 @@
 
 from __future__ import annotations
 
-import zlib
 from typing import Any, ClassVar
 
-from defusedxml import ElementTree
 from pydantic import Field
 
-from source_discovery.core.languages import sibling_languages, tag_language
+from source_discovery.core.languages import sibling_languages
 from source_discovery.core.models import EvidenceDraft
 from source_discovery.core.plugin import Params
+from source_discovery.core.sitemaps import (
+    SITEMAP_MAX_BYTES,
+    parse_sitemap,
+    parse_sitemap_details,
+    parse_sitemap_languages,
+)
+from source_discovery.core.sitemaps import gunzip as _gunzip
 from source_discovery.core.urls import origin_of
 from source_discovery.verification.base import Probe, ProbeContext, path_language
 
-
-def _local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1].lower()
-
-
-def _gunzip(content: bytes, limit: int) -> bytes:
-    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-    return decompressor.decompress(content, limit)
-
-
-def parse_sitemap(content: bytes) -> tuple[str, list[str], list[str]]:
-    """Return ``(type, locations, lastmods)``; type is ``urlset`` or ``sitemapindex``."""
-    kind, locations, lastmods, _ = parse_sitemap_details(content)
-    return kind, locations, lastmods
-
-
-def parse_sitemap_details(content: bytes) -> tuple[str, list[str], list[str], bool]:
-    """Like :func:`parse_sitemap`, plus whether it is a news sitemap (recent articles only)."""
-    kind, locations, lastmods, news, _languages = parse_sitemap_languages(content)
-    return kind, locations, lastmods, news
-
-
-def parse_sitemap_languages(content: bytes) -> tuple[str, list[str], list[str], bool, list[str | None]]:
-    """Like :func:`parse_sitemap_details`, plus the language of each location.
-
-    The language is the ``hreflang`` of the location's own ``xhtml:link`` alternate, or the
-    language its path starts with (``/tr/…``), else ``None``.
-    """
-    root = ElementTree.fromstring(content)
-    kind = _local(root.tag)
-    locations: list[str] = []
-    lastmods: list[str] = []
-    languages: list[str | None] = []
-    news = False
-    for child in root:
-        location: str | None = None
-        alternates: dict[str, str] = {}
-        for element in child:
-            name = _local(element.tag)
-            if name == "loc" and element.text:
-                location = element.text.strip()
-            elif name == "lastmod" and element.text:
-                lastmods.append(element.text.strip())
-            elif name == "news":
-                news = True
-            elif name == "link" and element.get("hreflang") and element.get("href"):
-                alternates[str(element.get("href")).strip()] = str(element.get("hreflang"))
-        if location is None:
-            continue
-        locations.append(location)
-        tag = alternates.get(location)
-        languages.append(tag_language(tag) if tag else path_language(location))
-    return kind, locations, lastmods, news, languages
+__all__ = ["VolumeProbe", "parse_sitemap", "parse_sitemap_details", "parse_sitemap_languages"]
 
 
 def _language_shares(
@@ -95,7 +48,7 @@ def _int_header(value: str | None) -> int | None:
 
 class VolumeParams(Params):
     max_sitemaps: int = 5
-    max_sitemap_bytes: int = 20_000_000
+    max_sitemap_bytes: int = SITEMAP_MAX_BYTES
     default_sitemaps: list[str] = Field(
         default_factory=lambda: ["/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml"]
     )

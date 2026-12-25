@@ -211,6 +211,7 @@ provenance and the metadata claims of each.
 | `record_sample_pages` | `2` | pages of a record sampled when its content cannot be sampled directly |
 | `document_samples` | `1` | documents (PDF, Word, OpenDocument, EPUB, RTF) linked from the sampled pages that are opened and sampled too (`0`: pages only) |
 | `extraction` | | opening archives and documents, see below |
+| `render` | | rendering JavaScript pages in a headless browser, see below |
 | `store_bodies` | `true` | store fetched bodies as artefacts |
 | `max_artifact_bytes` | `5MB` | larger bodies are not archived |
 | `probes` | all built-ins | probe instances; configure parameters or disable probes here |
@@ -243,6 +244,41 @@ transferred, so a multi-gigabyte corpus is judged after a few megabytes. Servers
 range support are read whole when the file is under `max_download_bytes`. PDF needs the
 `pdf` extra (`pypdf`); zstd-compressed files and Parquet pages need the `zstd` extra (or
 Python 3.14); both are part of `all`.
+
+**`verification.render`** — pages whose text is written by scripts (an empty
+`<div id="root">`, an Angular `<app-root>`, a "please enable JavaScript" notice) hold no
+text until a browser runs them. With the `render` extra and a browser installed
+(`pip install 'source-discovery[render]'`, then `playwright install --with-deps chromium`;
+see [deployment](deployment.md#javascript-pages)) such pages are opened in headless
+Chromium and judged by what the browser shows:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | render when the browser is installed; without it such pages are reported as unrendered |
+| `mode` | `auto` | `auto`: pages that look like an application shell (less than `min_text_chars` of text, scripts, and an empty mount point or a JavaScript notice); `always`: every HTML page; `never` |
+| `hosts` | `[]` | host patterns whose pages are always rendered |
+| `min_text_chars` | `300` | a page with more visible text is never taken for a shell |
+| `timeout` | `30` | seconds to load a page |
+| `idle_timeout` | `6` | seconds to wait for the page's network to fall quiet once loaded |
+| `max_pages` | `6` | pages rendered per source: the landing page, its version in a wanted language and the sampled pages |
+| `max_requests` | `80` | requests one rendered page may make |
+| `concurrency` | `2` | pages rendered at the same time (all sources of a run) |
+| `block_resources` | `[image, media, font, stylesheet]` | resource types not loaded: they hold no text |
+| `executable_path` | | a Chromium binary other than Playwright's |
+
+The browser follows the crawler's rules. It sends the crawler's user agent and
+`Accept-Language`; the page's own requests for content (documents, XHR and `fetch`,
+everything from the page's own site) are refused when robots.txt disallows them, so an
+API the site keeps out of reach of robots stays out of reach; scripts and styles from
+other hosts (CDNs) are loaded without consulting their robots.txt, as they are code, not
+content. All the browser's connections, redirects included, pass through a guard on
+`127.0.0.1` that refuses private and local addresses like the fetcher does (see
+`http.block_private_networks`) and connects to the address it checked; service workers,
+downloads and QUIC are off and TLS errors are never ignored. The rendered page is
+archived next to the page as served, and the `page` evidence lists the requests each
+rendered page made and the ones refused (`render`). A page that needed rendering but
+could not be rendered is named in the `language` and `quality` verdicts, so an empty
+result is not mistaken for an empty site.
 
 **Sites and records.** A site is sampled across its host and its volume is estimated
 from its sitemaps. A record — a dataset on Hugging Face, an item on the Internet

@@ -9,6 +9,7 @@ from pydantic import Field
 from source_discovery.core.models import CriterionResult, Status
 from source_discovery.core.plugin import Params
 from source_discovery.plugins.probes.quality import DEFAULT_THRESHOLDS, evaluate_thresholds
+from source_discovery.render import render_note
 from source_discovery.verification.base import Criterion, CriterionContext
 
 
@@ -59,7 +60,9 @@ class QualityCriterion(Criterion):
             )
         metrics = data.get("metrics") or {}
         if not metrics.get("words"):
-            return self.result(Status.UNKNOWN, confidence=0.0, evidence=cite, message="no text to assess")
+            rendering = render_note(data.get("render"))
+            message = "no text to assess" + (f" ({rendering})" if rendering else "")
+            return self.result(Status.UNKNOWN, confidence=0.0, evidence=cite, message=message)
         if self.params.thresholds is not None:
             thresholds = {**DEFAULT_THRESHOLDS, **self.params.thresholds}
             score, failed = evaluate_thresholds(metrics, thresholds)

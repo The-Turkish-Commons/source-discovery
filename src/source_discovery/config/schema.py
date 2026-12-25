@@ -250,6 +250,40 @@ class CriterionConfig(PluginInstance):
     description: str = ""
 
 
+class RenderConfig(_Section):
+    """Rendering JavaScript pages in a headless browser (the ``render`` extra)."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Render pages whose text is written by scripts. Needs the 'render' extra and a browser "
+            "('playwright install chromium'); without them such pages are reported as unrendered."
+        ),
+    )
+    mode: Literal["auto", "always", "never"] = Field(
+        default="auto",
+        description="auto: only pages that look like an application shell; always: every HTML page; never.",
+    )
+    hosts: list[str] = Field(default_factory=list, description="Host patterns whose pages are always rendered.")
+    min_text_chars: int = Field(
+        default=300, ge=0, description="A page with less visible text, and scripts, may be an application shell."
+    )
+    timeout: float = Field(default=30.0, gt=0, description="Seconds to load a page.")
+    idle_timeout: float = Field(
+        default=6.0, ge=0, description="Seconds to wait for the page's network to fall quiet once loaded."
+    )
+    max_pages: int = Field(
+        default=6, ge=0, description="Pages rendered per source: the landing page, its language version and samples."
+    )
+    max_requests: int = Field(default=80, ge=1, description="Requests one rendered page may make.")
+    concurrency: int = Field(default=2, ge=1, description="Pages rendered at the same time (all sources).")
+    block_resources: list[str] = Field(
+        default_factory=lambda: ["image", "media", "font", "stylesheet"],
+        description="Resource types not loaded: they hold no text.",
+    )
+    executable_path: str | None = Field(default=None, description="A Chromium binary other than Playwright's.")
+
+
 class ExtractionConfig(_Section):
     """Opening the archives and documents of records (zip, gzip, tar, PDF, Word, EPUB …)."""
 
@@ -316,6 +350,7 @@ class VerificationConfig(_Section):
     record_sample_pages: int = Field(
         default=2, description="Extra pages of a record sampled when no content sample is available."
     )
+    render: RenderConfig = Field(default_factory=RenderConfig)
     document_samples: int = Field(
         default=1,
         ge=0,

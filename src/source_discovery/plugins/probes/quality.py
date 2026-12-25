@@ -143,6 +143,7 @@ class QualityProbe(Probe):
             "metrics": metrics,
             "failed_checks": failed,
             "score": score if texts else None,
+            "render": ctx.render_state(),
         }
         derived = [language.id] if language else []
         return self.draft(

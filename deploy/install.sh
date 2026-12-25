@@ -4,12 +4,13 @@
 # to upgrade. See docs/deployment.md.
 #
 #   sudo ./deploy/install.sh [--python /usr/bin/python3.12] [--source PATH|URL]
-#                            [--extras all|none] [--no-packages] [--no-timer]
+#                            [--extras all|none] [--render] [--no-packages] [--no-timer]
 set -euo pipefail
 
 PYTHON=python3
 SOURCE="git+https://github.com/The-Turkish-Commons/source-discovery"
 EXTRAS=all
+RENDER=0
 INSTALL_PACKAGES=1
 ENABLE_TIMER=1
 APP_DIR=/opt/source-discovery
@@ -25,6 +26,7 @@ while [ $# -gt 0 ]; do
     --python) PYTHON="$2"; shift 2 ;;
     --source) SOURCE="$2"; shift 2 ;;
     --extras) EXTRAS="$2"; shift 2 ;;
+    --render) RENDER=1; shift ;;
     --no-packages) INSTALL_PACKAGES=0; shift ;;
     --no-timer) ENABLE_TIMER=0; shift ;;
     -h|--help) usage 0 ;;
@@ -64,6 +66,9 @@ if [ ! -x "$APP_DIR/venv/bin/python" ]; then
   "$PYTHON" -m venv "$APP_DIR/venv"
 fi
 "$APP_DIR/venv/bin/python" -m pip install -q --upgrade pip
+if [ "$RENDER" -eq 1 ]; then
+  if [ "$EXTRAS" = "none" ]; then EXTRAS=render; else EXTRAS="$EXTRAS,render"; fi
+fi
 if [ "$EXTRAS" = "none" ]; then
   SPEC="$SOURCE"
 elif [ -d "$SOURCE" ]; then
@@ -72,6 +77,16 @@ else
   SPEC="source-discovery[$EXTRAS] @ $SOURCE"
 fi
 "$APP_DIR/venv/bin/python" -m pip install -q --upgrade "$SPEC"
+# Headless Chromium for JavaScript pages, where the service user can read it.
+if [ "$RENDER" -eq 1 ]; then
+  if command -v apt-get >/dev/null 2>&1 && [ "$INSTALL_PACKAGES" -eq 1 ]; then
+    PLAYWRIGHT_BROWSERS_PATH="$APP_DIR/browsers" "$APP_DIR/venv/bin/python" -m playwright install --with-deps chromium
+  else
+    PLAYWRIGHT_BROWSERS_PATH="$APP_DIR/browsers" "$APP_DIR/venv/bin/python" -m playwright install chromium
+    echo "note: install Chromium's system libraries yourself (see docs/deployment.md)" >&2
+  fi
+  chmod -R a+rX "$APP_DIR/browsers"
+fi
 ln -sf "$APP_DIR/venv/bin/source-discovery" /usr/local/bin/source-discovery
 ln -sf "$APP_DIR/venv/bin/sdisc" /usr/local/bin/sdisc
 
@@ -79,6 +94,9 @@ ln -sf "$APP_DIR/venv/bin/sdisc" /usr/local/bin/sdisc
 if [ ! -f "$CONF_DIR/env" ]; then
   install -m 0640 -g "$SERVICE_USER" "$HERE/env.example" "$CONF_DIR/env"
   echo "created $CONF_DIR/env — set SD_CONTACT and review the settings"
+fi
+if [ "$RENDER" -eq 1 ] && ! grep -q '^PLAYWRIGHT_BROWSERS_PATH=' "$CONF_DIR/env"; then
+  echo "PLAYWRIGHT_BROWSERS_PATH=$APP_DIR/browsers" >> "$CONF_DIR/env"
 fi
 if [ ! -f "$CONF_DIR/profile.yaml" ]; then
   cat > "$CONF_DIR/profile.yaml" <<'PROFILE'

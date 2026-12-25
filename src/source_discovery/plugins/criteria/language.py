@@ -9,6 +9,7 @@ from pydantic import Field
 from source_discovery.core.languages import normalize_language
 from source_discovery.core.models import CriterionResult, Status
 from source_discovery.core.plugin import Params
+from source_discovery.render import render_note
 from source_discovery.verification.base import Criterion, CriterionContext
 
 
@@ -100,6 +101,8 @@ class LanguageCriterion(Criterion):
         if data.get("basis") == "content":
             details["basis"] = "content"
         if not enough_text:
+            rendering = render_note(data.get("render"))
+            note = f" ({rendering})" if rendering else ""
             if self.params.use_declared and declared:
                 return self.result(
                     Status.WARN if declared_match else Status.FAIL,
@@ -107,18 +110,22 @@ class LanguageCriterion(Criterion):
                     confidence=0.6,
                     details={**details, "basis": "declared"},
                     evidence=cite,
-                    message=f"declared language(s): {', '.join(declared[:5])}",
+                    message=f"declared language(s): {', '.join(declared[:5])}{note}",
                 )
             return self.result(
                 self.params.on_insufficient_text,
                 confidence=0.2,
                 details=details,
                 evidence=cite,
-                message="not enough text to detect the language",
+                message=f"not enough text to detect the language{note}",
             )
         confidence = 0.9 if (data.get("pages_detected") or 0) > 1 else 0.7
         alternates = list(data.get("alternates") or [])
         notes: list[str] = []
+        rendered = render_note(data.get("render"))
+        if rendered and (data.get("render") or {}).get("rendered"):
+            details["rendered"] = data["render"]["rendered"]
+            notes.append(rendered)
         if len(alternates) > 1:
             # A multilingual site was sampled in the wanted language where it offers one.
             details["alternates"] = alternates

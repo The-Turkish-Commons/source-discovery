@@ -93,6 +93,8 @@ class LanguageProbe(Probe):
             # Versions of the landing page in other languages (hreflang), and the one sampled.
             "alternates": sorted(ctx.scratch.get("alternates") or {}),
             "alternate_sampled": ctx.scratch.get("alternate_sampled"),
+            "render": ctx.render_state(),
+            "sitemap_sampled": ctx.scratch.get("sitemap_sampled", 0),
             "scope": ctx.scope,
             "basis": "content" if any(s.kind == "content" for s in samples) else "pages",
         }

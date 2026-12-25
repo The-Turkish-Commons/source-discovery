@@ -252,6 +252,35 @@ class Fetcher:
         self._host_checks[host] = error
         return error
 
+    def private_host_allowed(self, host: str) -> bool:
+        """Whether *host* is exempt from the private-network guard (``allow_private_hosts``)."""
+        lowered = host.lower().strip("[]")
+        return any(host_matches(lowered, p) for p in self.config.allow_private_hosts)
+
+    async def public_addresses(self, host: str) -> tuple[list[str], str | None]:
+        """The addresses to connect to for *host*, resolved and checked, or why not.
+
+        For connections made outside the HTTP client (the browser's proxy): connecting to
+        an address checked here leaves no room for a second, different DNS answer.
+        """
+        problem = await self.check_host(host)
+        if problem:
+            return [], problem
+        lowered = host.lower().strip("[]")
+        if is_ip_address(lowered):
+            return [lowered], None
+        try:
+            addresses = await self._resolver(lowered)
+        except (OSError, UnicodeError) as exc:
+            return [], f"cannot resolve {host}: {exc}"
+        if not addresses:
+            return [], f"cannot resolve {host}"
+        if self.config.block_private_networks and not self.private_host_allowed(host):
+            private = [a for a in addresses if not ip_is_public(a)]
+            if private:
+                return [], f"host {host} resolves to non-public address {private[0]}"
+        return addresses, None
+
     # -- robots.txt -----------------------------------------------------------
     async def robots(self, url: str) -> RobotsFetch:
         """Fetch (once per run) and parse the robots.txt governing *url*."""

@@ -195,7 +195,10 @@ class AccessProbe(Probe):
             body and len(body) < 20_000 and _CHALLENGE.search(body[:5000])
         )
         paywall = bool(document is not None and _PAYWALL.search(document.visible_text()[:100_000]))
-        js_required = bool(
+        # A page whose text is written by scripts needs a browser to be harvested, even
+        # when this run could render it (the document is then the rendered page).
+        render = ctx.render_state()
+        js_required = bool(render and render.get("reason") == "application shell") or bool(
             document is not None
             and len(document.visible_text()) < self.params.min_text_chars
             and body.count("<script") >= 3
@@ -214,6 +217,7 @@ class AccessProbe(Probe):
             "paywall": paywall,
             "captcha": captcha,
             "js_required": js_required,
+            "rendered": bool(render and render.get("rendered")),
             "https": bool(page_data.get("https")),
             "status": status,
             "landing_error": (landing.error or f"HTTP {landing.status}")

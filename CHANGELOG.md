@@ -44,6 +44,18 @@ All notable changes to this project are documented here. The format follows
   robots.txt comments and its `/llms.txt` ("not for bulk harvesting, crawling or
   archiving", "toplu veri çekme … için kullanılmaz"); `usage_rights` names where a
   restriction is stated.
+* JavaScript pages (`verification.render`, `render` extra): a page whose text is written
+  by scripts is recognised (an application shell) and, when Playwright and Chromium are
+  installed, rendered in headless Chromium before it is judged; sampled pages that need
+  it are rendered too. The browser sends the crawler's user agent, obeys robots.txt for
+  every request for content and reaches the network only through a guard that refuses
+  private and local addresses (redirects included); images, fonts, media and styles
+  are not loaded, and each page has a request budget. The rendered page is archived with
+  the page as served. `language` and `quality` say when text was rendered, when a
+  rendered page's requests were refused, and when no browser was available. Install:
+  `install.sh --render`, or the Docker build argument `EXTRAS=all,render`.
+* Sites whose pages link to little are sampled from their sitemap: the missing sample
+  pages are spread over the sitemap, in a wanted language where it says.
 
 * Sites and records (`verification.scope`): a dataset, an archived item or a page below
   a site is judged by its own content. The new `content` probe reads Internet Archive

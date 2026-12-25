@@ -136,7 +136,13 @@ class PageProbe(Probe):
                     "external_hosts": sorted({host_of(u) for u in external})[: self.params.max_external_links],
                 }
             )
+        render = ctx.render_state(pages=True)
+        if render is not None:
+            data["render"] = render
         artifacts = [ctx.landing_artifact]
+        rendered_artifact = ctx.scratch.get("landing_rendered_artifact")
+        if rendered_artifact is not None:
+            artifacts.append(rendered_artifact)
         if result.status in (401, 403) and not result.error:
             api = self._record_api(ctx.source.uri)
             if api:

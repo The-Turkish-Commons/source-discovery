@@ -30,14 +30,16 @@ from tests.test_pipeline import EXTERNAL_DISCOVERERS
 KB = KnowledgeBase.builtin()
 
 
-def site_pipeline(make_pipeline: Callable[..., Pipeline], *urls: str, extra: list[str] | None = None) -> Pipeline:
+def site_pipeline(
+    make_pipeline: Callable[..., Pipeline], *urls: str, extra: list[str] | None = None, **kwargs: Any
+) -> Pipeline:
     overrides = [f"discovery.discoverers.{name}.enabled=false" for name in EXTERNAL_DISCOVERERS]
     overrides += [
         "discovery.discoverers.seeds.params.files=[]",
         f"discovery.discoverers.seeds.params.urls=[{', '.join(urls)}]",
         *(extra or []),
     ]
-    return make_pipeline(str(EXAMPLE_PROFILE), overrides, seeds=False)
+    return make_pipeline(str(EXAMPLE_PROFILE), overrides, seeds=False, **kwargs)
 
 
 def results_for(pipeline: Pipeline, uri: str) -> dict[str, CriterionResult]:
