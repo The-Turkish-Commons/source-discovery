@@ -17,11 +17,18 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from source_discovery.config.schema import HttpConfig, VerificationConfig
 from source_discovery.core.errors import SourceDiscoveryError
 from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.languages import (
+    known_language,
+    normalize_languages,
+    path_language,
+    sibling_languages,
+    tag_language,
+)
 from source_discovery.core.models import (
     ArtifactRef,
     CriterionResult,
@@ -31,10 +38,12 @@ from source_discovery.core.models import (
     Status,
 )
 from source_discovery.core.plugin import Plugin, PluginKind
-from source_discovery.core.text import HtmlDocument
-from source_discovery.core.urls import host_of
+from source_discovery.core.sitemaps import SITEMAP_MAX_BYTES, gunzip, parse_sitemap_languages
+from source_discovery.core.text import HtmlDocument, strip_shared_lines
+from source_discovery.core.urls import host_matches, host_of, origin_of
 from source_discovery.evidence.base import EvidenceStore
 from source_discovery.http.fetcher import Fetcher, FetchResult
+from source_discovery.render import Renderer, RenderUnavailable, looks_like_app_shell
 from source_discovery.rules.context import build_context
 
 __all__ = [
@@ -44,6 +53,7 @@ __all__ = [
     "ProbeContext",
     "ProbeCycleError",
     "Sample",
+    "record_segments",
     "select_sample_links",
 ]
 
@@ -62,6 +72,90 @@ _SKIP_PATHS = re.compile(
     r"share|tag|etiket|calendar|takvim)(?:/|$|\?|\.)",
     re.IGNORECASE,
 )
+# Links that switch the interface language (often through a cookie) or act on a page.
+_SKIP_SWITCH = re.compile(
+    r"/(?:lang|language|languages|culture|locale|setlang|set-?language|change-?language|"
+    r"switch-?language|dil-?degistir)(?:/|$|\?|\.)",
+    re.IGNORECASE,
+)
+_SKIP_QUERY = re.compile(
+    r"(?:^|&)(?:lang|language|culture|locale|hl|setlang|ln|dil|action|veaction|oldid|diff|"
+    r"printable|redlink|returnto|search|uselang|useskin|mobileaction|replytocom)=",
+    re.IGNORECASE,
+)
+# MediaWiki pages outside the main namespace (Special:, Özel:, Talk:, Category: …).
+_WIKI_PATH = re.compile(r"/(?:wiki|index\.php)/", re.IGNORECASE)
+_WIKI_NAMESPACE = re.compile(r"^[^\W\d_]+(?:_[^\W\d_]+)?:.", re.UNICODE)
+
+
+def _skip_link(url: str) -> bool:
+    """Whether a link leads to something other than content (assets, accounts, switches)."""
+    parts = urlsplit(url)
+    path = parts.path
+    if _SKIP_EXTENSIONS.search(path) or _SKIP_PATHS.search(path) or _SKIP_SWITCH.search(path):
+        return True
+    if parts.query and _SKIP_QUERY.search(parts.query):
+        return True
+    wiki = _WIKI_PATH.search(path)
+    if wiki or "title=" in parts.query:
+        # The page title follows /wiki/ and may contain slashes (subpages: Özel:ÖnekDizini/B).
+        title = unquote(path[wiki.end() :]) if wiki else ""
+        if "title=" in parts.query:
+            title = unquote(parts.query.split("title=", 1)[1].split("&", 1)[0])
+        if _WIKI_NAMESPACE.match(title):
+            return True
+    return False
+
+
+_DOCUMENT_PATH = re.compile(r"\.(?:pdf|docx|odt|epub|rtf)$", re.IGNORECASE)
+
+
+def language_alternates(document: HtmlDocument) -> dict[str, str]:
+    """The page's versions in other languages: ``{language: URL}`` from ``hreflang`` links."""
+    found: dict[str, str] = {}
+    for link in document.links_with_rel("alternate"):
+        tag = (link.get("hreflang") or "").strip()
+        url = document.absolute(link.get("href"))
+        code = tag_language(tag) if tag and tag.lower() != "x-default" else None
+        if code and url and code not in found:
+            found[code] = url
+    return found
+
+
+def select_document_links(document: HtmlDocument, count: int, within: list[str] | None = None) -> list[tuple[str, str]]:
+    """``(url, file name)`` of documents (PDF, Word, OpenDocument, EPUB, RTF) a page offers.
+
+    First the documents declared in the page's metadata (``citation_pdf_url`` of scholarly
+    pages, ``<link rel="alternate" type="application/pdf">``), then links whose path ends
+    with a document extension, on the page's site. *within* keeps a record's links only.
+    """
+    if count <= 0 or not document.base_url:
+        return []
+    site = host_of(document.base_url).removeprefix("www.")
+    found: dict[str, str] = {}
+    declared = document.meta_values("citation_pdf_url") + [
+        link.get("href", "") for link in document.links_with_rel("alternate") if "pdf" in link.get("type", "").lower()
+    ]
+    for href in declared:
+        url = document.absolute(href)
+        if url and url not in found:
+            name = urlsplit(url).path.rsplit("/", 1)[-1] or "document"
+            found[url] = name if _DOCUMENT_PATH.search(name) else f"{name}.pdf"
+    for anchor in document.anchors:
+        url = anchor.url
+        if not url or url in found:
+            continue
+        try:
+            host = host_of(url).removeprefix("www.")
+        except ValueError:
+            continue
+        path = urlsplit(url).path
+        if not _DOCUMENT_PATH.search(path) or not (host == site or host.endswith("." + site)):
+            continue
+        if within is not None and not _within(path, within):
+            continue
+        found[url] = unquote(path.rsplit("/", 1)[-1])
+    return list(found.items())[:count]
 
 
 class ProbeCycleError(SourceDiscoveryError):
@@ -70,17 +164,68 @@ class ProbeCycleError(SourceDiscoveryError):
 
 @dataclass
 class Sample:
-    """A sampled page of a source."""
+    """A sampled page of a source, or a sample of a record's content (``kind='content'``)."""
 
     url: str
-    result: FetchResult
+    result: FetchResult | None
     document: HtmlDocument | None
     text: str
     artifact: ArtifactRef | None
+    kind: str = "page"
 
 
-def select_sample_links(document: HtmlDocument, count: int) -> list[str]:
-    """Deterministically choose internal content links for sampling."""
+def _segments(path: str) -> list[str]:
+    return [part.lower() for part in path.split("/") if part]
+
+
+_HOME_SEGMENT = re.compile(
+    r"(?:index|default|home|main|anasayfa|start|portal)(?:\.[a-z0-9]{2,5})?|[a-z]{2,3}(?:[-_][a-z]{2,4})?",
+    re.IGNORECASE,
+)
+
+
+def _is_home_segment(segment: str) -> bool:
+    """``/tr``, ``/en-us``, ``/index.php``, ``/anasayfa``: the site's home page, not a record."""
+    if not _HOME_SEGMENT.fullmatch(segment):
+        return False
+    if "." in segment or not segment[:3].isalpha() or len(segment) > 3:
+        return True  # index.php, tr-tr, en_US …
+    return known_language(segment) is not None
+
+
+def record_segments(uri: str) -> list[str] | None:
+    """Path segments that identify a record below a site, or ``None`` for a site.
+
+    A site is a URL without a path or whose only segment is a home page or a
+    language (``/tr``, ``/en/``, ``/index.html``). The first segment of a longer path is
+    usually a section (``/datasets/``, ``/details/``, ``/tr/``), so it is dropped:
+    ``/datasets/org/name`` → ``[org, name]``, which also matches the record's other views
+    such as ``/download/name/…``.
+    """
+    segments = _segments(urlsplit(uri).path)
+    if not segments or (len(segments) == 1 and _is_home_segment(segments[0])):
+        return None
+    return segments[1:] if len(segments) > 1 else segments
+
+
+def _within(path: str, segments: list[str]) -> bool:
+    parts = _segments(path)
+    size = len(segments)
+    return any(parts[i : i + size] == segments for i in range(len(parts) - size + 1))
+
+
+def select_sample_links(
+    document: HtmlDocument, count: int, within: list[str] | None = None, languages: Iterable[str] = ()
+) -> list[str]:
+    """Deterministically choose internal content links for sampling.
+
+    With *within* (see :func:`record_segments`) only links that belong to the record
+    are considered: on a data platform, the other links lead to unrelated records. With
+    *languages*, links into a section in one of them (``/tr/…``) are preferred and links
+    into a section in another language (``/en/…``) avoided: a multilingual site is
+    sampled in the wanted language.
+    """
+    wanted = set(languages)
     if count <= 0 or not document.base_url:
         return []
     base = document.base_url
@@ -96,9 +241,15 @@ def select_sample_links(document: HtmlDocument, count: int) -> list[str]:
         except ValueError:
             continue
         path = urlsplit(url).path
-        if _SKIP_EXTENSIONS.search(path) or _SKIP_PATHS.search(path):
+        if _skip_link(url):
+            continue
+        if within is not None and not _within(path, within):
             continue
         preference = 0
+        if wanted:
+            section = path_language(url)
+            if section is not None:
+                preference += 4 if section in wanted else -4
         if not anchor.in_footer:
             preference += 2
         if len(anchor.text.split()) >= 3:
@@ -129,8 +280,10 @@ class ProbeContext:
         probes: Mapping[str, Probe],
         variables: Mapping[str, Any] | None = None,
         previous: Mapping[str, Evidence] | None = None,
+        renderer: Renderer | None = None,
     ) -> None:
         self.source = source
+        self.renderer = renderer
         self.fetcher = fetcher
         self.store = store
         self.knowledge = knowledge
@@ -246,8 +399,11 @@ class ProbeContext:
         archive: bool = True,
         headers: Mapping[str, str] | None = None,
         method: str = "GET",
+        use_cache: bool = True,
     ) -> tuple[FetchResult, ArtifactRef | None]:
-        result = await self.fetcher.fetch(url, purpose=purpose, max_bytes=max_bytes, headers=headers, method=method)
+        result = await self.fetcher.fetch(
+            url, purpose=purpose, max_bytes=max_bytes, headers=headers, method=method, use_cache=use_cache
+        )
         ref = None
         if archive and result.content and result.error is None:
             ref = self.archive(result.content, media_type=result.media_type, url=result.final_url)
@@ -273,19 +429,114 @@ class ProbeContext:
         return ref if isinstance(ref, ArtifactRef) else None
 
     async def document(self) -> HtmlDocument | None:
-        """Parsed landing page, if it is HTML."""
+        """Parsed landing page, if it is HTML; rendered first when its text is written by scripts."""
         if "document" not in self.scratch:
+            # The landing page first, outside the lock: landing() may wait for the page
+            # probe, which itself asks for the document.
             result = await self.landing()
-            document = None
-            if result is not None and result.ok and result.is_html:
-                document = HtmlDocument(result.text(), base_url=result.final_url)
-            self.scratch["document"] = document
+            lock = self._locks.setdefault("document", asyncio.Lock())
+            async with lock:
+                if "document" not in self.scratch:
+                    document = None
+                    if result is not None and result.ok and result.is_html:
+                        document = HtmlDocument(result.text(), base_url=result.final_url)
+                        document, ref = await self._maybe_render(result, document)
+                        if ref is not None:
+                            self.scratch["landing_rendered_artifact"] = ref
+                    self.scratch["document"] = document
         document = self.scratch.get("document")
         return document if isinstance(document, HtmlDocument) else None
 
+    def render_state(self, *, pages: bool = False) -> dict[str, Any] | None:
+        """What rendering did for this source so far: ``None`` when no page needed it."""
+        state = self.scratch.get("render")
+        if not state:
+            return None
+        summary = {key: state[key] for key in ("reason", "rendered", "error", "refused")}
+        summary["pages"] = list(state["pages"]) if pages else len(state["pages"])
+        return summary
+
+    def _render_reason(self, result: FetchResult, document: HtmlDocument) -> str | None:
+        config = self.config.render
+        if not config.enabled or config.mode == "never":
+            return None
+        host = host_of(result.final_url)
+        if any(host_matches(host, pattern) for pattern in config.hosts):
+            return "configured host"
+        if config.mode == "always":
+            return "always"
+        if looks_like_app_shell(document, result.text(), min_chars=config.min_text_chars):
+            return "application shell"
+        return None
+
+    async def _maybe_render(
+        self, result: FetchResult, document: HtmlDocument
+    ) -> tuple[HtmlDocument, ArtifactRef | None]:
+        """The page as a browser shows it, when its text is written by scripts (``render``)."""
+        reason = self._render_reason(result, document)
+        if reason is None:
+            return document, None
+        state: dict[str, Any] = self.scratch.setdefault(
+            "render", {"needed": True, "reason": reason, "rendered": 0, "pages": [], "error": None, "refused": {}}
+        )
+        if self.renderer is None:
+            state["error"] = (
+                "rendering unavailable: install the 'render' extra and run 'playwright install --with-deps chromium'"
+            )
+            return document, None
+        if len(state["pages"]) >= self.config.render.max_pages:
+            return document, None
+        try:
+            page = await self.renderer.render(result.final_url)
+        except RenderUnavailable as exc:
+            state["error"] = f"rendering unavailable: {exc}"
+            return document, None
+        state["pages"].append(page.summary())
+        for item in page.blocked:
+            if len(state["refused"]) < 10:
+                state["refused"].setdefault(host_of(item["url"]) or item["url"][:60], item["reason"])
+        if not page.ok:
+            state["error"] = page.error or f"HTTP {page.status}"
+            return document, None
+        state["rendered"] += 1
+        ref = None
+        if self.config.store_bodies:
+            # Marked as the rendered page: the page as served is archived under its plain URL.
+            url = page.final_url.split("#", 1)[0] + "#rendered"
+            ref = self.archive(page.html.encode("utf-8"), media_type="text/html; charset=utf-8", url=url)
+        return HtmlDocument(page.html, base_url=page.final_url), ref
+
+    @property
+    def scope(self) -> str:
+        """``site`` (the whole host) or ``record`` (a page or catalogue record below it)."""
+        if self.config.scope != "auto":
+            return self.config.scope
+        return "record" if record_segments(self.source.uri) is not None else "site"
+
+    async def content_samples(self) -> list[Sample]:
+        """Samples of a record's actual content, from the ``content`` probe (may be empty)."""
+        if self.scope != "record":
+            return []
+        if "content_samples" not in self.scratch and _current_probe.get() != "content":
+            await self.require("content")
+        found = self.scratch.get("content_samples")
+        return list(found) if isinstance(found, list) else []
+
     async def samples(self, count: int | None = None) -> list[Sample]:
-        """The landing page plus up to ``sample_pages`` internal pages."""
+        """Text samples of the source.
+
+        A site: the landing page plus up to ``sample_pages`` internal pages. A record: the
+        record's content when a ``content`` probe can sample it (a dataset's rows, an
+        archived book's text), otherwise the landing page plus up to
+        ``record_sample_pages`` pages that belong to the record.
+        """
         wanted = self.config.sample_pages if count is None else count
+        record = self.scope == "record"
+        content = await self.content_samples() if record else []
+        if content:
+            return content[: wanted + 1]
+        if record:
+            wanted = min(wanted, self.config.record_sample_pages)
         lock = self._locks.setdefault("samples", asyncio.Lock())
         async with lock:
             cached: list[Sample] | None = self.scratch.get("samples")
@@ -300,17 +551,154 @@ class ProbeContext:
                     if document is not None
                     else (landing.text() if (landing.media_type or "").startswith("text/") else "")
                 )
-                samples.append(Sample(landing.final_url, landing, document, text, self.landing_artifact))
-            if document is not None and wanted > 0:
-                for url in select_sample_links(document, wanted):
-                    result, ref = await self.fetch(url, archive=self.config.store_bodies)
-                    if not result.ok or not result.is_html:
-                        continue
-                    page = HtmlDocument(result.text(), base_url=result.final_url)
-                    samples.append(Sample(result.final_url, result, page, page.main_text(), ref))
+                artifact = self.scratch.get("landing_rendered_artifact") or self.landing_artifact
+                samples.append(Sample(landing.final_url, landing, document, text, artifact))
+            languages = normalize_languages(self.variables.get("languages") or [])
+            links_from = document
+            if document is not None and languages and landing is not None:
+                alternate = await self._wanted_alternate(document, landing.final_url, languages)
+                if alternate is not None:
+                    samples.append(alternate)
+                    links_from = alternate.document or document
+            seen = {sample.url.rstrip("/") for sample in samples}
+            pages = 0
+            if links_from is not None and wanted > 0:
+                within = record_segments(self.source.uri) if record else None
+                for url in select_sample_links(links_from, wanted, within=within, languages=languages):
+                    sample = await self._sample_page(url, seen)
+                    if sample is not None:
+                        samples.append(sample)
+                        pages += 1
+            if not record and landing is not None and landing.ok and pages < wanted:
+                # Pages that link to little (an application whose menus are scripts, a
+                # front page of images): the sitemap lists the pages instead.
+                for url in await self._sitemap_links(wanted - pages, seen, languages):
+                    sample = await self._sample_page(url, seen)
+                    if sample is not None:
+                        samples.append(sample)
+                        self.scratch["sitemap_sampled"] = self.scratch.get("sitemap_sampled", 0) + 1
+            if len(samples) >= 2:
+                # What every page repeats (menus, sidebars, footers) is not content.
+                for sample, stripped in zip(samples, strip_shared_lines([s.text for s in samples]), strict=True):
+                    sample.text = stripped
+            if document is not None:
+                within = record_segments(self.source.uri) if record else None
+                samples += await self._document_samples([s.document for s in samples if s.document], within)
             self.scratch["samples"] = samples
             self.scratch["samples_count"] = wanted
             return samples
+
+    async def _sample_page(self, url: str, seen: set[str]) -> Sample | None:
+        result, ref = await self.fetch(url, archive=self.config.store_bodies)
+        if not result.ok or not result.is_html or result.final_url.rstrip("/") in seen:
+            return None  # redirected back to a page we already have, e.g. the landing page
+        seen.add(result.final_url.rstrip("/"))
+        page = HtmlDocument(result.text(), base_url=result.final_url)
+        page, rendered_ref = await self._maybe_render(result, page)
+        return Sample(result.final_url, result, page, page.main_text(), rendered_ref or ref)
+
+    async def _sitemap_links(self, count: int, seen: set[str], languages: list[str]) -> list[str]:
+        """Up to *count* pages of the site's sitemap, spread over it, in a wanted language if listed.
+
+        The sitemap named in robots.txt (else ``/sitemap.xml``); in a sitemap index, the first
+        child in a wanted language, else the first child, down to a list of pages.
+        """
+        robots = await self.fetcher.robots(self.source.uri)
+        queue = list(robots.robots.sitemaps[:5]) or [origin_of(self.source.uri) + "/sitemap.xml"]
+        site = host_of(self.source.uri).removeprefix("www.")
+        for _depth in range(3):
+            if not queue:
+                break
+            result, _ref = await self.fetch(queue[0], max_bytes=SITEMAP_MAX_BYTES, archive=False)
+            if not result.ok or not result.content:
+                break
+            content = result.content
+            if content[:2] == b"\x1f\x8b":
+                content = gunzip(content, SITEMAP_MAX_BYTES)
+            try:
+                kind, locations, _mods, _news, codes = parse_sitemap_languages(content)
+            except Exception:
+                break
+            if kind == "sitemapindex":
+                named = sibling_languages(locations)
+                wanted = [
+                    loc
+                    for loc in locations
+                    if (path_language(loc) or next(iter(named.get(loc) or []), None)) in languages
+                ]
+                queue = wanted + [loc for loc in locations if loc not in wanted]
+                continue
+            pages = [
+                (loc, code)
+                for loc, code in zip(locations, codes, strict=True)
+                if host_of(loc).removeprefix("www.") == site and loc.rstrip("/") not in seen
+            ]
+            preferred = [loc for loc, code in pages if code in languages]
+            candidates = preferred or [loc for loc, _code in pages]
+            if not candidates:
+                break
+            step = len(candidates) / count
+            return list(dict.fromkeys(candidates[int(step * i + step / 2)] for i in range(min(count, len(candidates)))))
+        return []
+
+    async def _wanted_alternate(self, document: HtmlDocument, url: str, languages: list[str]) -> Sample | None:
+        """The landing page's version in a wanted language, when the landing page is in another one."""
+        alternates = language_alternates(document)
+        self.scratch["alternates"] = alternates
+        page_language = known_language(document.lang) if document.lang else None
+        if page_language in languages:
+            return None
+        target = next((alternates[code] for code in languages if code in alternates), None)
+        if target is None or target.rstrip("/") == url.rstrip("/"):
+            return None
+        result, ref = await self.fetch(target, archive=self.config.store_bodies)
+        if not result.ok or not result.is_html:
+            return None
+        self.scratch["alternate_sampled"] = result.final_url
+        page = HtmlDocument(result.text(), base_url=result.final_url)
+        page, rendered_ref = await self._maybe_render(result, page)
+        return Sample(result.final_url, result, page, page.main_text(), rendered_ref or ref)
+
+    async def _document_samples(self, pages: list[HtmlDocument], within: list[str] | None) -> list[Sample]:
+        """The text of documents (PDF, Word …) the sampled pages link to: often the content itself."""
+        count = self.config.document_samples
+        extraction = self.config.extraction
+        if count <= 0 or not extraction.enabled:
+            return []
+        from source_discovery.extract.opener import OpenLimits, open_remote
+        from source_discovery.extract.runner import extract_isolated
+
+        links: dict[str, str] = {}
+        for page in pages:
+            for url, name in select_document_links(page, count, within=within):
+                links.setdefault(url, name)
+        samples: list[Sample] = []
+
+        async def fetch(url: str, headers: Mapping[str, str], max_bytes: int) -> FetchResult:
+            result, _ref = await self.fetch(url, headers=headers, max_bytes=max_bytes, archive=False, use_cache=False)
+            return result
+
+        async def extract(name: str, body: bytes) -> Any:
+            return await extract_isolated(
+                name,
+                body,
+                max_pages=extraction.max_pages,
+                timeout=extraction.timeout,
+                memory_mb=extraction.memory_mb,
+                isolate=extraction.isolate,
+                concurrency=extraction.concurrency,
+            )
+
+        limits = OpenLimits(max_requests=extraction.max_requests_per_file, max_download=extraction.max_download_bytes)
+        for url, name in list(links.items())[:count]:
+            opened = await open_remote(name, url, None, fetch=fetch, extract=extract, limits=limits)
+            self.scratch.setdefault("documents", []).append(opened.summary() | {"url": url})
+            for inner in opened.samples[:1]:
+                ref = None
+                if self.config.store_bodies:
+                    ref = self.archive(inner.text.encode("utf-8"), media_type="text/plain; charset=utf-8", url=url)
+                samples.append(Sample(url, None, None, inner.text, ref, kind="document"))
+        return samples
 
     @staticmethod
     def excerpt(ref: ArtifactRef | None, text: str, start: int, end: int, context: int = 120) -> dict[str, Any]:

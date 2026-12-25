@@ -17,6 +17,7 @@ from tests.mockweb import TEXT_EN, MockWeb, html_page, paragraphs, text
 
 EXTERNAL_DISCOVERERS = [
     "hf_turkish",
+    "hf_multilingual",
     "zenodo_turkish",
     "doaj_turkish",
     "archive_turkish",
@@ -194,6 +195,16 @@ def test_server_errors_on_robots_mean_disallow(make_pipeline: Callable[..., Pipe
     pipeline.add_sources(["https://flaky.example.net/"])
     run(pipeline, stages=["verify"])
     assert "/" not in web.paths_requested("flaky.example.net")
+    source = pipeline.catalog.get_source("https://flaky.example.net/")
+    assert source is not None
+    results = pipeline.catalog.results(source.id)
+    # Not a refusal by the site: undecided, and verified again after retry_errors_after.
+    assert results["robots"].status.value == "unknown"
+    assert results["availability"].status.value == "unknown"
+    assert (source.last_error or "").startswith("transient: ")
+    assert pipeline.select_for_verification() == []
+    pipeline.profile.verification.retry_errors_after = 0
+    assert [s.uri for s in pipeline.select_for_verification()] == ["https://flaky.example.net/"]
 
 
 def test_large_responses_are_truncated(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
@@ -254,3 +265,16 @@ def test_unknown_stage(make_pipeline: Callable[..., Pipeline], stage: str) -> No
 
     with pytest.raises(ConfigError):
         run(make_pipeline("default"), stages=[stage])
+
+
+def test_one_run_per_workspace(make_pipeline: Callable[..., Pipeline]) -> None:
+    from source_discovery.core.errors import WorkspaceBusy
+    from source_discovery.storage.lock import workspace_lock
+
+    pipeline = make_pipeline(
+        str(EXAMPLE_PROFILE), [f"discovery.discoverers.{n}.enabled=false" for n in EXTERNAL_DISCOVERERS]
+    )
+    with workspace_lock(pipeline.workspace), pytest.raises(WorkspaceBusy, match="another run"):
+        asyncio.run(pipeline.run(stages=["classify"]))
+    asyncio.run(pipeline.run(stages=["classify"]))  # released when the holder is done
+    asyncio.run(pipeline.run(stages=["classify"]))  # and by every run

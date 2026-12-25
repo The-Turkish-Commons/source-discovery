@@ -37,6 +37,49 @@ class TestAvailability:
     def test_missing_evidence_is_unknown(self) -> None:
         assert evaluate("availability").status == Status.UNKNOWN
 
+    @pytest.mark.parametrize(
+        "page",
+        [
+            {"status": 0, "ok": False, "error": "timeout: read", "error_kind": "timeout"},
+            {"status": 0, "ok": False, "error": "connection failed: reset", "error_kind": "connect"},
+            {
+                "status": 0,
+                "ok": False,
+                "error": "not fetched: robots.txt returned HTTP 503",
+                "error_kind": "robots_unavailable",
+            },
+            {"status": 503, "ok": False, "error": None, "error_kind": None},
+            {"status": 429, "ok": False, "error": None, "error_kind": None},
+        ],
+    )
+    def test_transient_failures_are_unknown(self, page: dict[str, object]) -> None:
+        outcome = evaluate("availability", page={**PAGE_OK, **page})
+        assert outcome.status == Status.UNKNOWN
+        assert outcome.details["transient"] is True
+        assert evaluate("availability", {"on_transient": "fail"}, page={**PAGE_OK, **page}).status == Status.FAIL
+
+    def test_permanent_failures_fail(self) -> None:
+        assert evaluate("availability", page={**PAGE_OK, "status": 410, "ok": False}).status == Status.FAIL
+        blocked = {**PAGE_OK, "status": 0, "ok": False, "error": "private network", "error_kind": "blocked_network"}
+        assert evaluate("availability", page=blocked).status == Status.FAIL
+
+
+class TestRobots:
+    def test_unreachable_robots_txt_is_unknown_not_a_refusal(self) -> None:
+        data = {"mode": "disallow_all", "status": None, "warnings": ["robots.txt unreachable (connect: reset)"]}
+        outcome = evaluate("robots", robots=data)
+        assert outcome.status == Status.UNKNOWN
+        assert "could not be fetched" in outcome.message
+        assert evaluate("robots", robots={**data, "status": 503}).message.startswith("robots.txt answered HTTP 503")
+        assert evaluate("robots", {"unreachable": "fail"}, robots=data).status == Status.FAIL
+
+
+class TestAccess:
+    def test_unfetched_landing_page_is_unknown(self) -> None:
+        data = {"methods": [], "probable_methods": [], "https": True, "landing_error": "timeout: read"}
+        assert evaluate("access", access=data).status == Status.UNKNOWN
+        assert evaluate("access", access={**data, "landing_error": None}).status == Status.FAIL
+
 
 class TestLicense:
     def test_open_licence_passes(self) -> None:

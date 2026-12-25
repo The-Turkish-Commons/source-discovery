@@ -6,7 +6,175 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+* Archives and documents are opened (`source_discovery.extract`,
+  `verification.extraction`). Zip archives and Parquet files are read by HTTP range
+  requests: their central directory or footer gives the exact size of the text inside,
+  and only sampled members or pages are transferred. gzip, bzip2, xz and zstd files are
+  read from their start (`.tar.gz` members included) and extrapolated by their
+  compression ratio. PDF (`pdf` extra: pypdf), Word, OpenDocument, EPUB, RTF, Excel and
+  PowerPoint files are parsed in a separate process limited in memory and CPU time;
+  long PDFs are extrapolated from their first pages, and PDFs without a text layer are
+  reported as scanned. Every decompression is capped (`max_output_bytes`). Snappy and
+  LZ4 are decoded in pure Python; zstd needs the `zstd` extra or Python 3.14.
+* Zenodo records: the largest archives and documents are opened (`max_files`), the
+  others extrapolated by format; their text joins the content samples, so language,
+  quality and privacy judge what is inside. The `volume` criterion reports the counted
+  and the extrapolated part, scanned documents (OCR needed) and the formats it could
+  not open.
+* Documents linked from sampled pages (`verification.document_samples`, default 1):
+  a site's PDF issues or a scholarly record's `citation_pdf_url` are opened and sampled
+  with its pages.
+* Linked data files (Turtle, N-Triples, RDF/XML, JSON-LD) count as text; their literals
+  are sampled.
+* Multilingual sites: the landing page's version in a wanted language (`hreflang`) is
+  sampled and its links followed; links into wanted-language sections (`/tr/…`) are
+  preferred, other languages' sections avoided. Requests send `Accept-Language` from
+  `vars.languages` (`http.accept_language: auto`). Sitemaps give the share of a site's
+  pages per language (child sitemaps named after languages, `hreflang` alternates or
+  language paths of the listed pages); the `volume` criterion's `languages` counts only
+  that part, and the `language` criterion names the site's languages and the share.
+* Multilingual records: Hugging Face datasets split into folders or files per language
+  (`data/tr/…`) are sized per language from the repository tree and sampled in the
+  wanted language (`content.hf_tree`); Zenodo records with a file per language, and
+  archives with a folder per language, likewise. A part in a wanted language passes the
+  `language` criterion as a separable part even when the other parts are not sized.
+* The `terms` probe also reads the rules a host states for automated tools in its
+  robots.txt comments and its `/llms.txt` ("not for bulk harvesting, crawling or
+  archiving", "toplu veri çekme … için kullanılmaz"); `usage_rights` names where a
+  restriction is stated.
+* JavaScript pages (`verification.render`, `render` extra): a page whose text is written
+  by scripts is recognised (an application shell) and, when Playwright and Chromium are
+  installed, rendered in headless Chromium before it is judged; sampled pages that need
+  it are rendered too. The browser sends the crawler's user agent, obeys robots.txt for
+  every request for content and reaches the network only through a guard that refuses
+  private and local addresses (redirects included); images, fonts, media and styles
+  are not loaded, and each page has a request budget. The rendered page is archived with
+  the page as served. `language` and `quality` say when text was rendered, when a
+  rendered page's requests were refused, and when no browser was available. Install:
+  `install.sh --render`, or the Docker build argument `EXTRAS=all,render`.
+* Sites whose pages link to little are sampled from their sitemap: the missing sample
+  pages are spread over the sitemap, in a wanted language where it says.
+
+* Sites and records (`verification.scope`): a dataset, an archived item or a page below
+  a site is judged by its own content. The new `content` probe reads Internet Archive
+  text files and Hugging Face configuration sizes per language (from the dataset viewer
+  or the dataset card) and first rows. Samples of a record never include unrelated pages
+  of the platform, and its volume never comes from the platform's sitemaps.
+* `language` criterion: records are judged by their sizes per language, then by their
+  content, then by their declared languages; a separately published part in a wanted
+  language (`separable_parts`) passes. `volume` criterion: `languages` counts only the
+  part of a record in those languages.
+* Licences stated by uploaders on open platforms (`uploaded_by_users` in the licence
+  probe: Internet Archive, Hugging Face) are capped in confidence and flagged for
+  verification; `usage_rights` warns on low-confidence licences
+  (`min_license_confidence`).
+* Hugging Face discoverer: `min_languages`, `max_languages`, `exclude_modalities`,
+  `exclude_tasks`; modality tags and dataset sizes (total and per configuration) are kept
+  as claims.
+* `verification.retry_errors_after`: sources that were temporarily unreachable are
+  verified again after a day instead of after `reverify_after`.
+* `http.api_user_agent`: API requests identify the software (`SourceDiscovery/x.y.z`)
+  instead of the crawler (`SourceDiscoveryBot/x.y.z`); Zenodo and DOAJ refuse user
+  agents containing "Bot". Robots.txt matching still uses `robots_agent`.
+* Zenodo discoverer: an optional access token (`ZENODO_TOKEN`); `min_size_bytes` skips
+  records of a few kilobytes (on Zenodo mostly placeholders and SEO spam — the Turkish
+  Commons profile skips records under 100 KB); `rdm_format` (default) reads InvenioRDM's
+  JSON, which lists every language and licence of a record — the legacy format gives
+  only the first language, so 120 of 200 Turkish records looked monolingual and many
+  looked English.
+* `content` probe: Zenodo records are judged by their files. Text files (plain text,
+  CSV, JSON Lines, XML, HTML …) give samples and the text volume; archives, documents
+  and tables (Excel, Parquet, SPSS …) are reported by size but not opened; README,
+  licence and citation files are not taken for content. A record none of whose files
+  can hold text fails `volume` with "no text" (`details.no_text`); the Turkish Commons
+  profile excludes it (a speech dataset of 5,070 WAV files ranked B).
+* `page` probe: `record_apis` — when the page of a record on Zenodo, Hugging Face or the
+  Internet Archive answers 401/403, the platform's API is asked for the record and
+  `availability` passes if it is there.
+* Licences: Zenodo's `mit-license` identifier, AGPL-3.0 and EUPL-1.2.
+* One run per workspace: a run holds an advisory lock (`run.lock`); a second run on the
+  same workspace — by hand while the timer's run is going — stops with a clear error
+  instead of verifying the same sources twice.
+* Turkish Commons profile: DOAJ discovery asks only for journals under licences that
+  `usage_rights` accepts (`bibjson.license.type.exact`); 431 of the 488 journals that
+  publish in Turkish use NC or ND licences.
+* Discovery errors include the API's own error message.
+* Licence statements are recognised without diacritics ("Creative Commons Atif",
+  "Tum haklari saklidir"); undeclared windows-1254 / ISO-8859-9 Turkish pages are decoded
+  correctly.
+* The Turkish Commons profile lists mostly-Turkish Hugging Face datasets separately
+  from multilingual ones, skips speech and image datasets, only takes Internet Archive
+  items with a stated licence, and counts only the Turkish part of a record's volume.
+* `volume` probe: when a site's sitemaps are missing or incomplete, the platform's own
+  statistics are used (`platform_statistics`): the MediaWiki API's article count, with
+  the average size of random articles (`platform_sample`), and the WordPress REST API's
+  post and page counts, found through the landing page's `EditURI` and `api.w.org`
+  links. The landing page no longer counts towards the average page size when other
+  pages were sampled.
+* Page samples of one site lose the lines that several pages repeat (menus, sidebars,
+  cookie notices, footers) before language, quality, privacy and volume look at them.
+* `license` criterion: `exceptions` (shared with `usage_rights`), with `applies_to` to
+  replace only some outcomes. The Turkish Commons profile uses it to send official works
+  (FSEK art. 31: laws, regulations, court decisions) behind an "all rights reserved"
+  footer to legal review instead of excluding them.
+* Turkish licence names "Atıf-BenzerPaylaşım" (CC BY-SA, as on Wikimedia sites) and
+  "Türev Yasak" (ND) are recognised.
+
 ### Fixed
+
+* Temporary failures (timeouts, connection errors, 429 and 5xx answers, an unavailable
+  robots.txt) no longer fail and exclude a source: `availability` and `robots` report
+  them as `unknown` and the source is verified again later. An unreachable robots.txt
+  is still treated as complete disallow: nothing is crawled.
+* Payment card detection no longer matches digit runs inside dates, phone numbers,
+  coordinates or identifiers: issuer prefixes and consistent grouping are required.
+* Zenodo discoverer: anonymous requests use the maximum page size Zenodo allows (25);
+  larger pages were refused with HTTP 400.
+* Hugging Face discoverer: repository sizes are requested (`expand[]=mainSize`), so
+  datasets whose viewer and card give no size still have a volume.
+* The discovery budget (`discovery.max_candidates`) is no longer used up by the first
+  discoverers: `discovery.reserve_share` (half by default) is kept for the discoverers
+  that have not run yet. In a Turkish Commons run the two Hugging Face discoverers took
+  all 1,000 places and DOAJ, the Internet Archive and Wikidata found nothing.
+* News sitemaps and sitemaps listing fewer than `min_sitemap_urls` pages no longer make a
+  site "too small": the volume is reported as unknown ("at least …").
+* Language detection ignores lists of names in many languages and scripts (a wiki's
+  main page, a dictionary's list of languages), which made Turkish Wiktionary read as
+  Crimean Tatar; on pages that mix languages (a dictionary entry with a translation
+  table), a language found on less than a fifth of the lines no longer wins over one
+  found on two fifths.
+* `quality`: the link-text ratio is measured on the main content, not on navigation and
+  language lists, which failed every encyclopaedia article.
+* Page samples no longer include language switches, search and special pages, wiki
+  namespaces and their subpages (`Özel:`, `Special:`, `Kategori:` …) or edit links, nor the same page
+  twice after redirects; cookies last for one request and its redirects only, so a
+  language cookie no longer turns the following pages into another language.
+* A Creative Commons name followed by an element the engine does not know
+  ("Atıf-Bilinmeyen") is no longer read as the elements before it.
+* Licence statements of another family only conflict with the primary licence when
+  they are about as strong or more restrictive: a copyright policy page that also names
+  CC0 or CC BY no longer turns a CC BY-SA site into a warning.
+* `access` probe: newsletter and channel invitations ("bültene abone olun") and "read
+  more" links are no longer taken for a paywall.
+* Placeholder pages: a maintenance notice ("Sitemiz bakımdadır", "under maintenance",
+  "coming soon") makes `availability` unknown and the source is verified again after
+  `retry_errors_after` (`on_maintenance`); a parked domain fails it (`on_parked`).
+  Such pages were judged like the site itself.
+* Page titles no longer include the `<title>` elements of SVG icons.
+* Zenodo records were all excluded: Zenodo answers 403 to user agents containing "Bot",
+  on its pages and its robots.txt, so `availability` failed. They are now verified
+  through the REST API (see `record_apis`).
+* Record volume no longer counts binary files as text: a Zenodo record with a 3.4 GB
+  archive was "estimated 3,458,340,317 text bytes". Text files too small next to large
+  unopened archives give "at least …" instead of "too small".
+* `language`: a multilingual record whose content sample (the start of a file) is in
+  another language is judged by its declared languages, at most `warn`, instead of
+  failing on the sample.
+* `robots`: a robots.txt that answers 401/403 is reported as refused, not missing.
+* Records: a single home or language path segment (`/tr`, `/en-us`, `/index.php`,
+  `/anasayfa`) is the site itself, not a record below it.
 
 * `language` criterion: catalogue records (datasets, archive items, collections,
   documents, repositories) are judged by the languages declared in their catalogue

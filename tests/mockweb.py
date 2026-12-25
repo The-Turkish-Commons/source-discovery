@@ -106,7 +106,7 @@ def open_site(web: MockWeb, host: str = "open.example.org") -> None:
         ("/articles/two", "Article two"),
         ("/articles/three", "Article three"),
     ):
-        web.add(host, path, text(html_page(title, body, footer=footer)))
+        web.add(host, path, text(html_page(title, paragraphs(TEXT_EN, label=title), footer=footer)))
     web.add(host, "/terms", text(html_page("Terms", "<p>You may freely reuse content with attribution.</p>")))
     urls = "".join(
         f"<url><loc>https://{host}/p/{i}</loc><lastmod>2026-11-0{1 + i % 9}</lastmod></url>" for i in range(250)
@@ -134,8 +134,8 @@ def closed_site(web: MockWeb, host: str = "closed.example.com") -> None:
         ),
     )
     web.add(host, "/", text(html_page("Closed Media", body, footer=footer), tdm_reservation="1"))
-    web.add(host, "/about", text(html_page("About", body, footer=footer)))
-    web.add(host, "/articles/one", text(html_page("One", body, footer=footer)))
+    web.add(host, "/about", text(html_page("About", paragraphs(TEXT_EN, 10, "About item"), footer=footer)))
+    web.add(host, "/articles/one", text(html_page("One", paragraphs(TEXT_EN, 10, "Story item"), footer=footer)))
     web.add(
         host,
         "/terms",
@@ -163,7 +163,7 @@ def turkish_site(web: MockWeb, host: str = "arsiv.example.tr") -> None:
     web.add(host, "/robots.txt", text("User-agent: *\nDisallow: /yonetim/\n", "text/plain"))
     web.add(host, "/", text(html_page("Açık Arşiv", body, lang="tr", footer=footer)))
     for path, title in (("/about", "Hakkında"), ("/articles/one", "Birinci"), ("/articles/two", "İkinci")):
-        web.add(host, path, text(html_page(title, body, lang="tr", footer=footer)))
+        web.add(host, path, text(html_page(title, paragraphs(TEXT_TR, 12, title), lang="tr", footer=footer)))
 
 
 def standard_web() -> MockWeb:

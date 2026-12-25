@@ -214,6 +214,15 @@ back-off for 429/503/timeouts (honouring `Retry-After`), streamed downloads with
 byte cap, a redirect limit, robots.txt compliance for its own user agent, refusal
 of private/loopback/link-local destinations, and an in-run response cache.
 
+Pages whose text is written by scripts are rendered by an optional headless browser
+(`render`: Playwright and Chromium, one browser per run, a fresh context per page).
+The browser does not get a network of its own: each of its requests passes a
+`RequestPolicy` (resource types, a request budget, robots.txt through the fetcher)
+and each of its connections a local `GuardProxy` that applies the fetcher's
+private-network rules and connects to the address it checked. `ProbeContext.document()`
+and the samples return the rendered page, so probes need not know whether a page was
+rendered.
+
 ## 10. Autonomy
 
 `source-discovery run --iterations N` repeats discover → verify → classify →

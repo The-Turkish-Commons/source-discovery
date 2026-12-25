@@ -40,6 +40,7 @@ BUILTIN_PLUGINS: dict[str, dict[str, str]] = {
         "rsl": f"{_P}.probes.rsl:RslProbe",
         "declared": f"{_P}.probes.declared:DeclaredProbe",
         "archive": f"{_P}.probes.archive:ArchiveProbe",
+        "content": f"{_P}.probes.content:ContentProbe",
     },
     "criterion": {
         "availability": f"{_P}.criteria.availability:AvailabilityCriterion",

@@ -18,7 +18,7 @@ from typing import Any
 from source_discovery.core.languages import normalize_language
 from source_discovery.core.text import normalize_token, words
 
-__all__ = ["Detection", "detect_language"]
+__all__ = ["Detection", "detect_language", "detect_page_language", "line_shares", "prose_text"]
 
 # Scripts that identify a single language well enough.
 _SCRIPT_LANGUAGE = {
@@ -162,6 +162,32 @@ def _builtin(text: str, stopwords: Mapping[str, frozenset[str]], candidates: set
     return Detection(best, confidence, scores, "builtin")
 
 
+_SEPARATOR_TOKENS = frozenset({"•", "·", "|", "∙", "◦", "▪", "►", "»", "«", "/", "–", "—", "-", ","})
+
+
+def prose_text(text: str, *, min_chars: int = 100) -> str:
+    """*text* without the lines that list names or letters in many languages and scripts.
+
+    Portal pages (a wiki's main page, a dictionary's list of languages) consist largely of
+    such lists — "Deutsch (Almanca) • 中文 (Çince) • …", "Аа Бб Вв …" — which a language
+    identifier reads as some third language. Falls back to the whole text when too little
+    remains.
+    """
+    kept: list[str] = []
+    for line in text.splitlines():
+        words = line.split()
+        if not words:
+            continue
+        separators = sum(1 for word in words if word in _SEPARATOR_TOKENS)
+        if separators >= 2 and separators * 6 >= len(words):
+            continue  # a list of names
+        if len(words) >= 4 and sum(len(word) for word in words) / len(words) < 3:
+            continue  # an alphabet
+        kept.append(line)
+    prose = "\n".join(kept)
+    return prose if len(prose) >= min_chars else text
+
+
 _IDENTIFIERS: dict[frozenset[str] | None, Any] = {}
 
 
@@ -218,3 +244,52 @@ def detect_language(
         if backend == "py3langid":
             raise ImportError("py3langid is not installed (pip install 'source-discovery[lang]')")
     return _builtin(text, stopwords, candidates)
+
+
+def line_shares(
+    text: str,
+    stopwords: Mapping[str, frozenset[str]],
+    *,
+    backend: str = "auto",
+    candidates: set[str] | None = None,
+    min_chars: int = 10,
+    max_lines: int = 400,
+) -> dict[str, float]:
+    """Share of *text* in each language, detecting line by line (weighted by length)."""
+    weights: dict[str, float] = {}
+    lines = [line.strip() for line in text.splitlines() if len(line.strip()) >= min_chars][:max_lines]
+    for line in lines:
+        detection = detect_language(line, stopwords, backend=backend, candidates=candidates)
+        if detection.language:
+            weights[detection.language] = weights.get(detection.language, 0.0) + len(line) * max(
+                detection.confidence, 0.1
+            )
+    total = sum(weights.values())
+    return {lang: weight / total for lang, weight in weights.items()} if total else {}
+
+
+def detect_page_language(
+    text: str,
+    stopwords: Mapping[str, frozenset[str]],
+    *,
+    backend: str = "auto",
+    candidates: set[str] | None = None,
+) -> Detection:
+    """The language of a page, guarding against "third language" answers on mixed pages.
+
+    A page that mixes languages (a dictionary entry with a translation table, an article
+    full of foreign names) can be identified as a third language that hardly occurs in it
+    (Turkish Wiktionary as Crimean Tatar). When line-by-line detection finds that language
+    on less than a fifth of the text and another one on at least two fifths, the latter is
+    the page's language.
+    """
+    whole = detect_language(text, stopwords, backend=backend, candidates=candidates)
+    if not whole.language:
+        return whole
+    shares = line_shares(text, stopwords, backend=backend, candidates=candidates)
+    if not shares:
+        return whole
+    top, top_share = max(shares.items(), key=lambda item: item[1])
+    if top != whole.language and shares.get(whole.language, 0.0) < 0.2 and top_share >= 0.4:
+        return Detection(top, round(top_share, 4), dict(shares), f"{whole.method}+lines")
+    return whole

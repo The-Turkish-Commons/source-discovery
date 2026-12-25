@@ -11,7 +11,7 @@ from source_discovery.core.licenses import LicenseDef
 from source_discovery.core.models import ArtifactRef, EvidenceDraft
 from source_discovery.core.plugin import Params
 from source_discovery.core.text import HtmlDocument
-from source_discovery.core.urls import host_of
+from source_discovery.core.urls import host_matches, host_of
 from source_discovery.verification.base import Probe, ProbeContext
 
 DEFAULT_LINK_PATTERN = (
@@ -39,6 +39,15 @@ class LicenseParams(Params):
     max_license_pages: int = 2
     link_pattern: str = DEFAULT_LINK_PATTERN
     method_confidence: dict[str, float] = Field(default_factory=lambda: dict(METHOD_CONFIDENCE))
+    uploaded_by_users: dict[str, float] = Field(
+        default_factory=lambda: {"archive.org": 0.45, "huggingface.co": 0.75},
+        description=(
+            "Hosts (patterns) where anyone can upload a record and state its licence: the "
+            "statement is the uploader's, who is not necessarily the rights holder. The "
+            "confidence of licences found for records on these hosts is capped at the value; "
+            "below the licence criterion's min_confidence the result is a warning."
+        ),
+    )
 
 
 class LicenseProbe(Probe):
@@ -166,6 +175,30 @@ class LicenseProbe(Probe):
                     )
         return self._summarise(ctx, candidates, license_pages, artifacts, derived)
 
+    @staticmethod
+    def _conflicting(ctx: ProbeContext, primary: dict[str, Any] | None, items: list[dict[str, Any]]) -> bool:
+        """Whether other statements contradict the primary licence.
+
+        A statement of another family contradicts it when it is about as strong, or when it is
+        more restrictive (a "non-commercial" notice beside a CC BY-SA link). Weaker mentions of
+        more open licences do not: a copyright policy page usually names several licences
+        (public-domain texts, CC0 data …) besides the one the site's pages carry.
+        """
+        if primary is None:
+            return False
+        kb = ctx.knowledge.licenses
+
+        def openness(candidate: dict[str, Any]) -> float:
+            return kb.openness(kb.get(candidate["id"]))
+
+        mine = openness(primary)
+        for candidate in items:
+            if candidate["family"] == primary["family"]:
+                continue
+            if candidate["confidence"] >= primary["confidence"] - 0.1 or openness(candidate) < mine:
+                return True
+        return False
+
     def _license_links(self, document: HtmlDocument) -> list[str]:
         pattern = re.compile(self.params.link_pattern, re.IGNORECASE)
         base_host = host_of(document.base_url) if document.base_url else None
@@ -205,9 +238,20 @@ class LicenseProbe(Probe):
             specific = 1 if candidate["spdx"] else 0
             return (candidate["confidence"], specific, support)
 
+        cap = None
+        if ctx.scope == "record":
+            cap = next(
+                (v for pattern, v in self.params.uploaded_by_users.items() if host_matches(ctx.source.host, pattern)),
+                None,
+            )
+        if cap is not None:
+            for candidate in items:
+                if candidate["confidence"] > cap:
+                    candidate["confidence"] = cap
+                candidate["uploader_declared"] = True
         primary = max(open_items, key=rank) if open_items else (max(arr_items, key=rank) if arr_items else None)
         families = sorted({c["family"] for c in open_items})
-        conflict = len(families) > 1
+        conflict = self._conflicting(ctx, primary, open_items)
         confidence = 0.0
         notes: list[str] = []
         if primary is not None:
@@ -220,6 +264,8 @@ class LicenseProbe(Probe):
                 notes.append("an 'all rights reserved' notice is also present (often site chrome)")
             if primary.get("review"):
                 notes.append("licence requires manual review")
+            if primary.get("uploader_declared"):
+                notes.append(f"stated by the uploader on {ctx.source.host}, not necessarily the rights holder")
         data: dict[str, Any] = {
             "primary": primary,
             "candidates": items[:50],

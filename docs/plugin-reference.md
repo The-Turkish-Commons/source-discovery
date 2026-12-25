@@ -73,6 +73,12 @@ Lists Hub repositories matching tags/search and emits their pages.
 | `page_size` | int | `100` |  |
 | `max_results` | int | `1000` |  |
 | `skip_gated` | bool | `false` |  |
+| `min_languages` | int \| null | `null` | Skip repositories tagged with fewer languages (e.g. 4: multilingual only). |
+| `max_languages` | int \| null | `null` | Skip repositories tagged with more languages (e.g. 3: mostly monolingual). Large multilingual collections can be listed by a second discoverer with min_languages. |
+| `exclude_modalities` | list[str] | `[]` | Skip repositories with any of these 'modality:' tags, e.g. audio, image. |
+| `exclude_tasks` | list[str] | `[]` | Skip repositories with any of these 'task_categories:', e.g. automatic-speech-recognition. |
+| `max_config_sizes` | int | `500` | Sizes of at most this many configurations are kept from the dataset card. |
+| `expand` | list[str] | `["author", "cardData", "disabled", "downloads", "gated", "lastModified", "lik…` | Fields requested from the Hub API ('expand[]'); 'mainSize' gives the size of the repository. Empty: request 'full=true' instead (for mirrors that do not support 'expand'). |
 
 ### `internet_archive`
 
@@ -184,9 +190,12 @@ Searches Zenodo records and emits their landing pages.
 | `communities` | list[str] | `[]` |  |
 | `open_access_only` | bool | `true` |  |
 | `sort` | str | `"mostrecent"` |  |
-| `size` | int | `100` |  |
+| `size` | int | `25` | Page size; Zenodo allows more than 25 only with an access token. |
 | `max_results` | int | `1000` |  |
+| `rdm_format` | bool | `true` | Ask for InvenioRDM's JSON, which lists all languages of a record (the legacy format only the first, so a multilingual dataset with a Turkish part looks English). |
+| `min_size_bytes` | int | `0` | Skip records whose files add up to less: a dataset of a few kilobytes is mostly a placeholder or an advertisement (Zenodo carries SEO spam). |
 | `extra_params` | dict[str, str] | `{}` |  |
+| `token_env` | str \| null | `"ZENODO_TOKEN"` | Environment variable holding an optional Zenodo personal access token (higher rate limits and page sizes). Without it the public API is used anonymously. |
 
 ## Probes
 
@@ -220,6 +229,26 @@ Looks up the source in the Wayback Machine (closest and first capture).
 | `availability_endpoint` | str | `"https://archive.org/wayback/available"` |  |
 | `cdx_endpoint` | str | `"https://web.archive.org/cdx/search/cdx"` |  |
 | `first_capture` | bool | `true` |  |
+
+### `content`
+
+Samples the content and reads the declared sizes of records on data platforms.
+
+*provides evidence `content`*
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `max_samples` | int | `2` | Content samples per record. |
+| `max_chars` | int | `40000` | Characters kept per content sample. |
+| `max_bytes` | int | `2000000` | Download limit per content sample. |
+| `internet_archive` | bool | `true` |  |
+| `huggingface` | bool | `true` |  |
+| `zenodo` | bool | `true` |  |
+| `hf_rows_api` | str \| null | `"https://datasets-server.huggingface.co"` | Hugging Face dataset viewer API used for first rows; null to disable. |
+| `prefer_languages` | list[str] | `[]` | Configurations in these languages are sampled first; defaults to vars.languages. |
+| `hf_tree` | bool | `true` | When a Hugging Face dataset's configurations name no language, read its file tree: a dataset split into folders or files per language (data/tr/, corpus_tr.jsonl) is sized per language, and a file in the wanted language is sampled. |
+| `hf_api` | str | `"https://huggingface.co"` | Hugging Face Hub (tree API and downloads). |
+| `hf_tree_pages` | int | `3` | Pages of 1,000 files listed per folder of a wanted language. |
 
 ### `declared`
 
@@ -265,6 +294,7 @@ Finds licences declared for the source and selects the most reliable one.
 | `max_license_pages` | int | `2` |  |
 | `link_pattern` | str | `"licen[cs]\|lisans\|telif\|copyright\|creative\\s*commons\|açık\\s+veri\|open\\s+da…` |  |
 | `method_confidence` | dict[str, float] | `{"rel_license": 0.95, "jsonld": 0.9, "declared": 0.85, "meta": 0.8, "license_…` |  |
+| `uploaded_by_users` | dict[str, float] | `{"archive.org": 0.45, "huggingface.co": 0.75}` | Hosts (patterns) where anyone can upload a record and state its licence: the statement is the uploader's, who is not necessarily the rights holder. The confidence of licences found for records on these hosts is capped at the value; below the licence criterion's min_confidence the result is a warning. |
 
 ### `page`
 
@@ -275,7 +305,11 @@ Fetches the landing page (robots.txt is obeyed) and archives the response body.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `keep_headers` | list[str] | `["content-type", "content-length", "content-language", "last-modified", "etag…` |  |
+| `record_apis` | list[RecordApi] | `[{"pattern": "^https?://(?:www\\.)?zenodo\\.org/records?/(?P<id>\\d+)/?$", "a…` | When the page of a record answers 401 or 403 (some platforms refuse crawlers on their pages, e.g. Zenodo), the record's API is asked instead: availability then reports whether the record can be reached through the channel meant for programs. |
 | `max_external_links` | int | `300` |  |
+| `maintenance_pattern` | str | `"\\bbak[ıi]m(?:da\|dad[ıi]r\|day[ıi]z)\\b\|bak[ıi]m [çc]al[ıi][şs]mas[ıi]\|yap[ıi…` | Marks a maintenance page. |
+| `parked_pattern` | str | `"(?:this\|the) domain (?:name )?(?:is\|may be) for sale\|buy this domain\|domain …` | Marks a parked domain. |
+| `placeholder_max_chars` | int | `2500` | Only a page with less visible text (or a matching title) is taken for a placeholder. |
 
 ### `privacy`
 
@@ -348,6 +382,9 @@ Locates terms/legal pages and reports restriction and permission statements.
 | `attribution_phrases` | list[str] | `["attribut\\w*", "credit\\s+(?:the\|must)", "kaynak\\s+g[öo]ster\\w*", "at[ıi]…` |  |
 | `scan_footer` | bool | `true` |  |
 | `max_matches` | int | `20` |  |
+| `scan_robots_comments` | bool | `true` | Scan the comments of the host's robots.txt: some sites state their rules for automated tools there ('not for bulk harvesting, crawling or archiving'). |
+| `scan_llms_txt` | bool | `true` | Scan the host's /llms.txt, where sites address AI tools, for restrictions. |
+| `statement_ai_phrases` | list[str] | `["train(?:ing\|ed)?\\s+(?:of\\s+\|on\\s+)?(?:an?\\s+)?(?:AI\|artificial\|machine\|…` | The 'ai' topic in robots.txt comments and llms.txt, which address AI tools: only training and data mining, not every mention of AI. |
 
 ### `volume`
 
@@ -361,6 +398,9 @@ Counts sitemap URLs, reads declared sizes and extrapolates text volume.
 | `max_sitemap_bytes` | int | `20000000` |  |
 | `default_sitemaps` | list[str] | `["/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml"]` |  |
 | `tokens_per_byte` | float | `0.25` |  |
+| `platform_statistics` | bool | `true` | Ask the site's platform how much it holds when its sitemaps do not say: the MediaWiki API (number of articles) and the WordPress REST API (number of posts and pages), found through the landing page's EditURI and api.w.org links. |
+| `min_sitemap_urls` | int | `100` | Sitemaps listing fewer URLs (or news sitemaps) are treated as possibly incomplete. |
+| `platform_sample` | int | `20` | Random MediaWiki articles whose size (wikitext bytes) gives the average page size; 0 uses the sampled pages instead. |
 
 ## Criteria
 
@@ -408,6 +448,9 @@ Passes when the landing page answers with HTTP 2xx.
 | `max_response_ms` | int | `15000` |  |
 | `offsite_redirect` | "pass" \| "warn" \| "fail" | `"warn"` |  |
 | `require_html` | bool | `false` |  |
+| `on_maintenance` | "unknown" \| "warn" \| "fail" | `"unknown"` | The landing page is a maintenance or 'coming soon' notice: by default the result is unknown and the source is verified again later, like a temporary failure. |
+| `on_parked` | "warn" \| "fail" | `"fail"` | The domain is parked or for sale. |
+| `on_transient` | "unknown" \| "warn" \| "fail" | `"unknown"` | Timeouts, connection failures, HTTP 5xx/429 and an unavailable robots.txt say nothing about the source: by default the result is unknown and the source is verified again after verification.retry_errors_after. |
 
 ### `domain`
 
@@ -452,6 +495,8 @@ Passes when the wanted languages make up at least `min_share` of sampled text.
 | `catalog_kinds` | list[str] | `["dataset", "collection", "document", "repository", "api", "file"]` | Kinds whose landing page describes the content instead of containing it (records on data platforms, archives and repositories): languages declared in their catalogue metadata take precedence over the language of the page text. |
 | `declared_match` | "any" \| "majority" | `"any"` | Catalogue declarations: 'any' passes when a wanted language is declared; 'majority' applies min_share / warn_share to the share of wanted languages among the declared ones. |
 | `on_insufficient_text` | "unknown" \| "warn" \| "fail" | `"unknown"` |  |
+| `separable_parts` | bool | `true` | A record whose part in a wanted language is published separately (e.g. a dataset configuration per language) passes whatever that part's share: it can be collected on its own. The volume criterion's 'languages' then counts only that part. |
+| `min_sized_share` | float | `0.5` | Sizes per language are used only when the parts named after languages make up at least this share of the record. |
 
 ### `license`
 
@@ -473,6 +518,7 @@ Checks the primary licence against allowed/denied families and ids.
 | `on_other` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | Licence found but neither allowed nor denied. |
 | `use_declared` | bool | `true` |  |
 | `score` | "openness" \| "binary" | `"openness"` |  |
+| `exceptions` | list[CriterionException] | `[]` | Outcomes that replace the criterion's own when a condition holds, e.g. official works (FSEK art. 31) behind an 'all rights reserved' footer: {name, when, status: warn, applies_to: [fail, unknown], message}. |
 
 ### `privacy`
 
@@ -499,8 +545,9 @@ Scores text quality heuristics (Gopher/C4/FineWeb style) against thresholds.
 | `thresholds` | dict[str, float] \| null | `null` | Overrides the probe's thresholds (re-evaluated from stored metrics). |
 | `pass_score` | float | `0.75` |  |
 | `warn_score` | float | `0.5` |  |
-| `applies_to_kinds` | list[str] | `["website", "collection", "document", "feed"]` |  |
+| `applies_to_kinds` | list[str] | `["website", "collection", "document", "feed", "dataset"]` |  |
 | `on_not_applicable` | "skipped" \| "pass" \| "unknown" | `"skipped"` |  |
+| `records_need_content` | bool | `true` | A record (e.g. a dataset or an archived item) is only assessed when its content could be sampled: the text of its page on a platform says nothing about the content's quality. |
 
 ### `robots`
 
@@ -512,7 +559,7 @@ Passes when robots.txt allows our crawler to fetch the source URL.
 |---|---|---|---|
 | `agent` | str \| null | `null` | Defaults to http.robots_agent. |
 | `scope` | "source" \| "root" | `"source"` |  |
-| `unreachable` | "fail" \| "warn" \| "unknown" | `"fail"` | robots.txt answered 5xx / could not be fetched (RFC 9309: disallow). |
+| `unreachable` | "fail" \| "warn" \| "unknown" | `"unknown"` | robots.txt answered 5xx/429 or could not be fetched. RFC 9309 requires treating this as a complete disallow, so nothing is crawled, but it is not a refusal by the site: by default the result is unknown and the source is verified again later. |
 
 ### `rule`
 
@@ -546,7 +593,8 @@ Decides whether each configured purpose is permitted for the source.
 | `optout_criterion` | str \| null | `"ai_optout"` | Criterion id whose failure forbids ai_training. |
 | `on_terms_restriction` | "fail" \| "warn" | `"warn"` |  |
 | `on_unknown_license` | "unknown" \| "warn" \| "fail" | `"unknown"` |  |
-| `exceptions` | list[Exception_] | `[]` |  |
+| `min_license_confidence` | float | `0.5` | A licence found with less confidence (e.g. stated by the uploader of a record on an open platform) only gives a warning. |
+| `exceptions` | list[CriterionException] | `[]` |  |
 
 ### `volume`
 
@@ -557,9 +605,11 @@ Scores the estimated volume on a logarithmic scale between `min` and `target`.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `metric` | "text_bytes" \| "pages" \| "tokens" | `"text_bytes"` |  |
+| `languages` | list[str] | `[]` | When a record's size is known per language (e.g. a multilingual dataset with one configuration per language), only the part in these languages counts. |
 | `min` | float \| str | `"100KB"` | Below this the result is a failure. |
 | `target` | float \| str | `"1GB"` | Score reaches 1.0 at this volume. |
 | `on_unknown` | "unknown" \| "warn" \| "pass" | `"unknown"` |  |
+| `tokens_per_byte` | float | `0.25` |  |
 
 ## Classifiers
 

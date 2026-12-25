@@ -16,7 +16,12 @@ class RobotsParams(Params):
     agent: str | None = Field(default=None, description="Defaults to http.robots_agent.")
     scope: Literal["source", "root"] = "source"
     unreachable: Literal["fail", "warn", "unknown"] = Field(
-        default="fail", description="robots.txt answered 5xx / could not be fetched (RFC 9309: disallow)."
+        default="unknown",
+        description=(
+            "robots.txt answered 5xx/429 or could not be fetched. RFC 9309 requires treating this as "
+            "a complete disallow, so nothing is crawled, but it is not a refusal by the site: by "
+            "default the result is unknown and the source is verified again later."
+        ),
     )
 
 
@@ -40,13 +45,15 @@ class RobotsCriterion(Criterion):
         mode = data.get("mode")
         if mode == "disallow_all":
             status = self.params.unreachable
+            http_status = data.get("status")
+            why = f"answered HTTP {http_status}" if http_status else "could not be fetched"
             return self.result(
                 status,
-                score=0.0,
-                confidence=0.8,
-                details=details,
+                score=None if status == "unknown" else 0.0,
+                confidence=0.3 if status == "unknown" else 0.8,
+                details={**details, "transient": True, "warnings": data.get("warnings", [])[:3]},
                 evidence=cite,
-                message="robots.txt unreachable: crawling must be treated as disallowed",
+                message=f"robots.txt {why}: nothing was crawled (RFC 9309); will be checked again",
             )
         if mode == "allow_all":
             return self.result(
@@ -54,7 +61,11 @@ class RobotsCriterion(Criterion):
                 score=1.0,
                 details=details,
                 evidence=cite,
-                message=f"no robots.txt (HTTP {data.get('status')}): no restrictions",
+                message=(
+                    f"robots.txt refused (HTTP {data.get('status')}): no restrictions (RFC 9309)"
+                    if data.get("status") in (401, 403)
+                    else f"no robots.txt (HTTP {data.get('status')}): no restrictions"
+                ),
             )
         if product_token(agent) != product_token(str(data.get("agent", ""))):
             explicit = (data.get("ai_agents") or {}).get("explicit_groups", {})

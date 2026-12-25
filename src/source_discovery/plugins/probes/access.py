@@ -54,9 +54,13 @@ _API_TEXT = re.compile(
 _API_PATH = re.compile(r"/(?:api|apis|openapi|swagger|graphql|sparql|developers?|rest)(?:/|$|\.|\?)", re.IGNORECASE)
 _OAI = re.compile(r"oai(?:-pmh|_pmh)?(?:/request)?(?:$|\?|/)|verb=identify", re.IGNORECASE)
 _GIT_HOSTS = ("github.com", "gitlab.com", "codeberg.org", "bitbucket.org", "sr.ht", "gitea.com")
+# Paywall prompts only: "abone olun" alone is usually a newsletter or a video channel, and
+# "devamını okumak için tıklayın" a plain "read more" link.
 _PAYWALL = re.compile(
-    r"subscribe to (?:continue|read)|abone ol(?:un)?|üye girişi yap|"
-    r"devamını okumak için|paywall|premium içerik|for subscribers only",
+    r"subscribe to (?:continue|keep) reading|subscribe (?:now )?to read|(?:for|available to) subscribers only|"
+    r"this (?:article|story|content) is (?:only )?(?:for|available to) (?:paying |premium )?subscribers|"
+    r"(?:devamını okumak|okumaya devam etmek|haberin devamı) için (?:abone|üye|giriş|oturum)|"
+    r"(?:sadece|yalnızca)? ?abonelere özel|premium (?:içerik|üyelere özel)",
     re.IGNORECASE,
 )
 _CHALLENGE = re.compile(
@@ -191,7 +195,10 @@ class AccessProbe(Probe):
             body and len(body) < 20_000 and _CHALLENGE.search(body[:5000])
         )
         paywall = bool(document is not None and _PAYWALL.search(document.visible_text()[:100_000]))
-        js_required = bool(
+        # A page whose text is written by scripts needs a browser to be harvested, even
+        # when this run could render it (the document is then the rendered page).
+        render = ctx.render_state()
+        js_required = bool(render and render.get("reason") == "application shell") or bool(
             document is not None
             and len(document.visible_text()) < self.params.min_text_chars
             and body.count("<script") >= 3
@@ -210,8 +217,12 @@ class AccessProbe(Probe):
             "paywall": paywall,
             "captcha": captcha,
             "js_required": js_required,
+            "rendered": bool(render and render.get("rendered")),
             "https": bool(page_data.get("https")),
             "status": status,
+            "landing_error": (landing.error or f"HTTP {landing.status}")
+            if landing is not None and not landing.ok
+            else (None if landing is not None else "not fetched"),
             "response_ms": page_data.get("elapsed_ms"),
             "gated": bool(declared.data.get("gated")) if declared is not None and not declared.is_error else False,
         }

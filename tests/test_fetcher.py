@@ -157,6 +157,18 @@ def test_robots_blocks_verification_but_not_apis() -> None:
     assert strict.error_kind == "blocked_robots"
 
 
+def test_unavailable_robots_txt_is_not_a_refusal() -> None:
+    web = MockWeb()
+    web.add("down.example", "/robots.txt", lambda r: httpx.Response(503))
+    web.add("down.example", "/", text("hello"))
+    result = run(fetch(make(web, retries=0), "https://down.example/"))
+    assert result.error_kind == "robots_unavailable"
+    assert "HTTP 503" in (result.error or "")
+    assert web.paths_requested("down.example") == ["/robots.txt"]  # RFC 9309: nothing else is crawled
+    gone = run(fetch(make(MockWeb(), retries=0), "https://unreachable.example/"))
+    assert gone.error_kind == "robots_unavailable"
+
+
 def test_crawl_delay_is_applied() -> None:
     web = MockWeb()
     web.add("a.example", "/robots.txt", text("User-agent: *\nCrawl-delay: 4\n", "text/plain"))
@@ -179,6 +191,28 @@ def test_user_agent_contains_contact() -> None:
     web.add("a.example", "/", text("ok"))
     run(fetch(make(web, contact="https://ops.example.org/bot"), "https://a.example/"))
     assert all("https://ops.example.org/bot" in r.headers["user-agent"] for r in web.requests)
+
+
+def test_api_requests_do_not_identify_as_a_crawler() -> None:
+    web = MockWeb()
+    robots_ok(web, "api.example")
+    web.add("api.example", "/records", text("{}", "application/json"))
+    web.add("api.example", "/page", text("<p>x</p>"))
+
+    async def go() -> None:
+        async with make(web, user_agent="SourceDiscoveryBot/1.0 (+https://example.org/)") as fetcher:
+            await fetcher.fetch("https://api.example/records", purpose="api")
+            await fetcher.fetch("https://api.example/page")
+            await fetcher.fetch("https://api.example/records?x=1", purpose="api", headers={"User-Agent": "own/1"})
+
+    run(go())
+    agents = {
+        r.url.path + ("?" + r.url.query.decode() if r.url.query else ""): r.headers["user-agent"] for r in web.requests
+    }
+    assert agents["/records"] == "SourceDiscovery/1.0 (+https://example.org/)"
+    assert agents["/page"] == "SourceDiscoveryBot/1.0 (+https://example.org/)"
+    assert agents["/robots.txt"] == "SourceDiscoveryBot/1.0 (+https://example.org/)"
+    assert agents["/records?x=1"] == "own/1"
 
 
 def test_connection_errors_become_results() -> None:

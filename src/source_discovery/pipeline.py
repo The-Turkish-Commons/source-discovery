@@ -22,16 +22,20 @@ import httpx
 from source_discovery import __version__
 from source_discovery.classification.engine import ClassificationEngine
 from source_discovery.config.loader import LoadedProfile
+from source_discovery.config.schema import HttpConfig, RenderConfig
 from source_discovery.core.errors import ConfigError
 from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.languages import normalize_languages
 from source_discovery.core.models import Candidate, Provenance, RunInfo, Source, utcnow
 from source_discovery.core.plugin import PluginEnv, PluginKind, PluginRegistry
 from source_discovery.discovery.engine import DiscoveryEngine, candidate_to_source
 from source_discovery.evidence.base import EvidenceStore
 from source_discovery.http.fetcher import Fetcher, Resolver
 from source_discovery.prioritization.engine import PrioritizationEngine
+from source_discovery.render import Renderer
 from source_discovery.reporting.engine import ReportingEngine
 from source_discovery.storage.catalog import Catalog
+from source_discovery.storage.lock import workspace_lock
 from source_discovery.verification.engine import VerificationEngine
 
 __all__ = ["DEFAULT_STAGES", "STAGES", "Pipeline", "RunResult", "new_run_id", "resolve_workspace"]
@@ -51,6 +55,15 @@ def resolve_workspace(explicit: str | Path | None, profile_value: str | None) ->
     """CLI flag > ``SD_WORKSPACE`` > profile ``workspace`` > ``./sd-workspace``."""
     value = explicit or os.environ.get("SD_WORKSPACE") or profile_value or "sd-workspace"
     return Path(value).expanduser().resolve()
+
+
+def accept_language(languages: Iterable[str]) -> str | None:
+    """An Accept-Language value preferring *languages* in order: ``tr`` → ``tr, *;q=0.5``."""
+    codes = normalize_languages(list(languages))
+    if not codes:
+        return None
+    parts = [codes[0]] + [f"{code};q={max(0.6, 0.9 - 0.1 * i):.1f}" for i, code in enumerate(codes[1:])]
+    return ", ".join([*parts, "*;q=0.5"])
 
 
 @dataclass
@@ -73,8 +86,10 @@ class Pipeline:
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Resolver | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
+        renderer_factory: Callable[[Fetcher, RenderConfig], Renderer | None] | None = None,
     ) -> None:
         self.loaded = loaded
+        self._renderer_factory = renderer_factory
         self.profile = loaded.profile
         self.workspace = resolve_workspace(workspace, self.profile.workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -132,7 +147,17 @@ class Pipeline:
         kwargs: dict[str, Any] = {"transport": self._transport, "resolver": self._resolver}
         if self._sleep is not None:
             kwargs["sleep"] = self._sleep
-        return Fetcher(self.profile.http, **kwargs)
+        return Fetcher(self.http_config(), **kwargs)
+
+    def http_config(self) -> HttpConfig:
+        """The profile's HTTP settings with ``accept_language: auto`` resolved from ``vars.languages``."""
+        config = self.profile.http
+        value = config.accept_language
+        if value == "auto":
+            value = accept_language(self.profile.vars.get("languages") or [])
+        if not value or any(key.lower() == "accept-language" for key in config.headers):
+            return config
+        return config.model_copy(update={"headers": {**config.headers, "Accept-Language": value}})
 
     # -- engines ------------------------------------------------------------------------
     def discovery_engine(self, fetcher: Fetcher) -> DiscoveryEngine:
@@ -145,7 +170,7 @@ class Pipeline:
             store=self.store,
         )
 
-    def verification_engine(self, fetcher: Fetcher) -> VerificationEngine:
+    def verification_engine(self, fetcher: Fetcher, renderer: Renderer | None = None) -> VerificationEngine:
         return VerificationEngine(
             self.profile.verification,
             http=self.profile.http,
@@ -154,7 +179,21 @@ class Pipeline:
             fetcher=fetcher,
             store=self.store,
             catalog=self.catalog,
+            renderer=renderer,
         )
+
+    def renderer(self, fetcher: Fetcher) -> Renderer | None:
+        """The browser for JavaScript pages, or ``None`` when off or not installed."""
+        config = self.profile.verification.render
+        if not config.enabled or config.mode == "never":
+            return None
+        if self._renderer_factory is not None:
+            return self._renderer_factory(fetcher, config)
+        from source_discovery.render.browser import BrowserRenderer, playwright_available
+
+        if not playwright_available():
+            return None
+        return BrowserRenderer(fetcher, config)
 
     def classification_engine(self) -> ClassificationEngine:
         return ClassificationEngine(
@@ -199,7 +238,7 @@ class Pipeline:
         check(PluginKind.REPORTER, self.profile.reporting.reporters)
         check(PluginKind.PRIORITIZER, [self.profile.prioritization.prioritizer])
         try:
-            self.verification_engine(Fetcher(self.profile.http))
+            self.verification_engine(Fetcher(self.http_config()))
         except Exception as exc:
             problems.append(f"verification: {exc}")
         return problems
@@ -231,11 +270,11 @@ class Pipeline:
 
     def select_for_verification(self, *, limit: int | None = None, reverify: bool = False) -> list[Source]:
         config = self.profile.verification
-        cutoff = None if reverify else utcnow() - dt.timedelta(seconds=config.reverify_after)
-        if reverify:
-            cutoff = utcnow() + dt.timedelta(seconds=1)
+        now = utcnow()
+        cutoff = now + dt.timedelta(seconds=1) if reverify else now - dt.timedelta(seconds=config.reverify_after)
         return self.catalog.sources(
             verified_before=cutoff,
+            retry_before=now - dt.timedelta(seconds=config.retry_errors_after),
             order=config.order,
             limit=min(limit or config.max_sources, config.max_sources),
         )
@@ -254,7 +293,26 @@ class Pipeline:
         unknown = [s for s in stages if s not in STAGES]
         if unknown:
             raise ConfigError(f"unknown stage(s): {', '.join(unknown)}")
-        ordered = [s for s in STAGES if s in stages]
+        with workspace_lock(self.workspace):
+            return await self._run(
+                [s for s in STAGES if s in stages],
+                limit=limit,
+                source_refs=source_refs,
+                reverify=reverify,
+                discoverers=discoverers,
+                top=top,
+            )
+
+    async def _run(
+        self,
+        ordered: list[str],
+        *,
+        limit: int | None,
+        source_refs: Sequence[str] | None,
+        reverify: bool,
+        discoverers: Sequence[str] | None,
+        top: int | None,
+    ) -> RunResult:
         run = RunInfo(
             id=new_run_id(),
             started_at=utcnow(),
@@ -279,8 +337,16 @@ class Pipeline:
                             targets = self.resolve_sources(source_refs)
                         else:
                             targets = self.select_for_verification(limit=limit, reverify=reverify)
-                        verification = await self.verification_engine(fetcher).run(targets, run.id)
+                        renderer = self.renderer(fetcher)
+                        try:
+                            verification = await self.verification_engine(fetcher, renderer).run(targets, run.id)
+                        finally:
+                            if renderer is not None:
+                                await renderer.close()
                         stats["verify"] = verification.to_dict()
+                        render_stats = getattr(renderer, "stats", None)
+                        if render_stats and render_stats.get("pages"):
+                            stats["render"] = dict(render_stats)
                         result.verified_ids = [s.id for s in targets]
                     stats["http"] = dict(fetcher.stats)
             if "rescore" in ordered and self.profile.verification.enabled:
