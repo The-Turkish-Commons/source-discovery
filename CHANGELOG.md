@@ -149,7 +149,8 @@ All notable changes to this project are documented here. The format follows
   named on the page, a configuration without rows) are sampled from a data file of their
   repository (`content.hf_files`): one in a wanted language first; documentation,
   metadata files and other languages' files are left out, and the files of gated
-  datasets are not requested. The viewer's reason for refusing is recorded. In a
+  datasets are not requested; after a refused download (401/403) no other file of the
+  dataset is tried. The viewer's reason for refusing is recorded. In a
   Turkish Commons run, 60 of 152 datasets had no content sample, so their quality was
   not judged.
 * Records added by hand or evaluated directly, which no discoverer described, are
