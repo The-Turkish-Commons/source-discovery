@@ -183,6 +183,9 @@ All notable changes to this project are documented here. The format follows
   directly, as httpx does.
 * The Turkish Commons profile said an official work's licence was "behind a site-wide
   rights notice" also when no licence had been found, or the page not read.
+* `clean --reports` deleted the whole `reports/` directory of the workspace, folders kept
+  there by hand included, and ignored a `reporting.output_dir` elsewhere. It now deletes
+  the directories reports made (named after a run, and `latest`) where they are written.
 * A power loss or a forced reboot could leave a recorded artifact empty: its row was
   committed (SQLite syncs every commit) but its file not yet written to disk, and
   `evidence verify` then reported it damaged. A new artifact is now synced to disk, with
