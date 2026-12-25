@@ -518,7 +518,11 @@ def sources_add(ctx: click.Context, urls: tuple[str, ...], kind: str, title: str
 @click.pass_context
 @handle_errors
 def sources_remove(ctx: click.Context, refs: tuple[str, ...]) -> None:
-    """Remove sources from the catalog (evidence is kept, it is append-only)."""
+    """Remove sources from the catalog.
+
+    Their evidence records are kept (the store is append-only); their raw artifacts are pruned
+    after evidence.keep_artifacts_for, like those of replaced pages.
+    """
     pipeline = _state(ctx).pipeline()
     for ref in refs:
         source = pipeline.catalog.get_source(ref)

@@ -300,10 +300,13 @@ class Pipeline:
 
     def prune_artifacts(self, older_than: float | None = None) -> dict[str, int]:
         """Delete the raw artifacts whose content was not stored again for *older_than* seconds
-        (by default ``evidence.keep_artifacts_for``) and that no current evidence or discovery cites."""
+        (by default ``evidence.keep_artifacts_for``) and that neither the latest evidence of a
+        source in the catalog nor a discovery cites."""
         seconds = self.profile.evidence.keep_artifacts_for if older_than is None else older_than
         cutoff = utcnow() - dt.timedelta(seconds=seconds)
-        return self.store.prune_artifacts(cutoff, also_keep=self.catalog.discovery_artifacts())
+        return self.store.prune_artifacts(
+            cutoff, also_keep=self.catalog.discovery_artifacts(), sources=set(self.catalog.source_ids())
+        )
 
     # -- runs --------------------------------------------------------------------------
     async def run(

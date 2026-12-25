@@ -64,7 +64,7 @@ _ADDED_COLUMNS = {"artifacts": [("seen_at", "TEXT"), ("pruned_at", "TEXT")]}
 # The latest records of each kind of every source (those of the run that holds the latest):
 # what rescoring and reports read.
 _LATEST_RECORDS = (
-    "SELECT e.record FROM evidence e JOIN (SELECT x.source_id, x.kind, x.run_id FROM evidence x JOIN "
+    "SELECT e.source_id, e.record FROM evidence e JOIN (SELECT x.source_id, x.kind, x.run_id FROM evidence x JOIN "
     "(SELECT source_id, kind, MAX(retrieved_at) AS latest FROM evidence GROUP BY source_id, kind) m "
     "ON x.source_id = m.source_id AND x.kind = m.kind AND x.retrieved_at = m.latest) k "
     "ON e.source_id = k.source_id AND e.kind = k.kind AND e.run_id IS k.run_id"
@@ -235,15 +235,22 @@ class LocalEvidenceStore(EvidenceStore):
                 return
             last = rows[-1]["sha256"]
 
-    def prune_artifacts(self, older_than: dt.datetime, *, also_keep: Collection[str] = ()) -> dict[str, int]:
+    def prune_artifacts(
+        self,
+        older_than: dt.datetime,
+        *,
+        also_keep: Collection[str] = (),
+        sources: Collection[str] | None = None,
+    ) -> dict[str, int]:
         """Delete the artifacts whose content was not stored since *older_than*, unless still cited.
 
         Kept: an artifact stored again since then (an unchanged page is stored at each
         verification), one that the latest record of each kind of a source cites (what
-        rescoring and reports read), and those in *also_keep* (the discovery responses the
-        catalog cites). A pruned artifact's row stays, marked, and so does every evidence record:
-        records and run manifests still verify. Storing the content again restores it. Returns
-        the number of artifacts pruned and the bytes their blobs took.
+        rescoring and reports read) when the source is one of *sources* (by default, any), and
+        those in *also_keep* (the discovery responses the catalog cites). A pruned artifact's
+        row stays, marked, and so does every evidence record: records and run manifests still
+        verify. Storing the content again restores it. Returns the number of artifacts pruned
+        and the bytes their blobs took.
         """
         cutoff = isoformat(older_than)
         with self._lock:
@@ -255,7 +262,9 @@ class LocalEvidenceStore(EvidenceStore):
         if candidates:
             with self._lock:
                 for row in self.db.execute(_LATEST_RECORDS):  # a record at a time: they are most of the store
-                    record = json.loads(row[0])
+                    if sources is not None and row[0] not in sources:
+                        continue  # a source removed from the catalog: nothing reads its evidence
+                    record = json.loads(row[1])
                     for ref in record.get("artifacts") or ():
                         candidates.discard(ref.get("sha256"))
                     candidates.difference_update(_iter_excerpt_refs(record.get("data")))

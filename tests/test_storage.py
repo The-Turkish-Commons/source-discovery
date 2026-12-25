@@ -232,6 +232,16 @@ class TestArtifactRetention:
         assert store.has_artifact(first["licence"])
         assert store.has_artifact(page.sha256)
 
+    def test_a_source_removed_from_the_catalog_keeps_nothing(self, store: LocalEvidenceStore, clock: Clock) -> None:
+        kept = verify_source(store, "s1", "run-1", page=b"page 1", robots=b"robots 1", licence=b"licence 1")
+        removed = verify_source(store, "s2", "run-1", page=b"page 2", robots=b"robots 2", licence=b"licence 2")
+        clock.now += dt.timedelta(days=100)
+        result = store.prune_artifacts(clock.now - dt.timedelta(days=90), sources={"s1"})
+        assert result["artifacts"] == 3
+        assert all(store.has_artifact(sha) for sha in kept.values())
+        assert not any(store.has_artifact(sha) for sha in removed.values())
+        assert store.verify().ok
+
     def test_an_artifact_pruned_while_it_is_read(
         self, store: LocalEvidenceStore, clock: Clock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

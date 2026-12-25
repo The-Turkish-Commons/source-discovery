@@ -100,11 +100,12 @@ hash).
 
 Evidence records are never deleted; raw artefacts are. After a run that discovers or
 verifies, an artefact whose content was not stored again for `evidence.keep_artifacts_for`
-(90 days by default) is deleted, unless the latest evidence of a source (of any kind) or a
-discovery in the catalog cites it. An unchanged page is stored again at each verification,
-so it stays; the pages, files and API responses that were replaced go once they are 90
-days old. At 200 sources a day the artefacts grew by about 21 GB a year; with the default
-they stay at about 5 GB. The artefact's row is kept and marked as pruned:
+(90 days by default) is deleted, unless the latest evidence of a source in the catalog (of
+any kind) or a discovery in the catalog cites it. An unchanged page is stored again at each
+verification, so it stays; the pages, files and API responses that were replaced go once
+they are 90 days old, and so do those of a source removed with `sources remove`. At 200
+sources a day the artefacts grew by about 21 GB a year; with the default they stay at about
+5 GB. The artefact's row is kept and marked as pruned:
 
 * `evidence verify` counts pruned artefacts apart (`artifacts: 1041 (and 195 pruned)`);
   they are not problems. Records and run manifests verify as before: the manifests cover

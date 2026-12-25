@@ -85,9 +85,16 @@ class EvidenceStore(Plugin, abc.ABC):
     @abc.abstractmethod
     def has_artifact(self, sha256: str) -> bool: ...
 
-    def prune_artifacts(self, older_than: dt.datetime, *, also_keep: Collection[str] = ()) -> dict[str, int]:
-        """Delete the artifacts whose content was not stored since *older_than* and that no
-        current evidence cites, nor *also_keep*; return ``{"artifacts": n, "bytes": freed}``.
+    def prune_artifacts(
+        self,
+        older_than: dt.datetime,
+        *,
+        also_keep: Collection[str] = (),
+        sources: Collection[str] | None = None,
+    ) -> dict[str, int]:
+        """Delete the artifacts whose content was not stored since *older_than* and that neither
+        the latest evidence of *sources* (by default, of any source) cites, nor *also_keep*
+        lists; return ``{"artifacts": n, "bytes": freed}``.
 
         A store that keeps every artifact need not override this: the default deletes nothing.
         """
