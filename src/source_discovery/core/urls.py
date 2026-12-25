@@ -19,6 +19,7 @@ import idna
 
 __all__ = [
     "DEFAULT_MULTI_LABEL_SUFFIXES",
+    "equivalent_uris",
     "host_matches",
     "host_of",
     "ip_is_public",
@@ -502,6 +503,25 @@ def host_matches(host: str, pattern: str) -> bool:
         return host == pattern[1:]
     pattern = pattern.removeprefix("*").lstrip(".")
     return host == pattern or host.endswith("." + pattern)
+
+
+def equivalent_uris(uri: str) -> list[str]:
+    """Other spellings of the canonical *uri* that name the same source.
+
+    These are the URI under the other scheme (``http``/``https``) and, for a site root, the
+    host with or without ``www.``. An official website is often listed as ``http://`` in one
+    place and as ``https://www.`` in another.
+    """
+    scheme, separator, rest = uri.partition("://")
+    if not separator or scheme not in _DEFAULT_PORTS:
+        return []
+    other = "http" if scheme == "https" else "https"
+    variants = [f"{other}://{rest}"]
+    host, _, tail = rest.partition("/")
+    if not tail and "." in host and not host.startswith("["):  # a site root with a host name
+        twin = host.removeprefix("www.") if host.startswith("www.") else f"www.{host}"
+        variants += [f"{scheme}://{twin}/", f"{other}://{twin}/"]
+    return variants
 
 
 def source_id_for(uri: str) -> str:

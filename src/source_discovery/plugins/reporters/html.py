@@ -30,6 +30,9 @@ class HtmlReporter(Reporter):
     Params = HtmlParams
     params: HtmlParams
 
+    def needs_evidence_data(self) -> bool:
+        return False
+
     def _environment(self) -> tuple[jinja2.Environment, str]:
         if self.params.template:
             template_path = Path(self.params.template)

@@ -195,6 +195,12 @@ give JSON-ready structures. Reporters must not change state. Neutralise untruste
 for the target format (the built-in CSV reporter guards against spreadsheet formula
 injection, the HTML reporter escapes everything).
 
+A report holds every row at once, and the data of the rows' evidence is most of its
+memory. Return `False` from `needs_evidence_data()` if your reporter does not read
+`row.evidence[kind].data`. When no configured reporter needs that data, rows carry
+evidence without it. The default is `True`, so a reporter that reads the data keeps
+working.
+
 ## Evidence stores
 
 Subclass `EvidenceStore` and implement artefact (`put_artifact`, `get_artifact`,

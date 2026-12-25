@@ -24,6 +24,9 @@ class UrlListReporter(Reporter):
     Params = UrlListParams
     params: UrlListParams
 
+    def needs_evidence_data(self) -> bool:
+        return False  # only URLs and priorities: the report can leave the evidence data out
+
     def write(self, report: ReportData, output_dir: Path) -> list[Path]:
         lines = []
         for row in report.rows:  # rows arrive in rank order

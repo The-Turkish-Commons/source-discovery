@@ -627,8 +627,8 @@ class _Evaluator:
             if isinstance(node.op, ast.Sub):
                 return left - right
             if isinstance(node.op, ast.Mult):
-                if isinstance(left, (str, list)) or isinstance(right, (str, list)):
-                    return MISSING  # avoid memory blow-ups such as "x" * 10**9
+                if not (isinstance(left, (int, float)) and isinstance(right, (int, float))):
+                    return MISSING  # repetition: "x" * 10**9 or (1,) * 10**9 would take gigabytes
                 return left * right
             if isinstance(node.op, ast.Div):
                 return left / right

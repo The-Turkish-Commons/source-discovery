@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from source_discovery.core.errors import ExpressionError
-from source_discovery.rules import UNKNOWN, Expression, compile_condition, is_unknown
+from source_discovery.rules import MISSING, UNKNOWN, Expression, compile_condition, is_unknown
 
 CONTEXT = {
     "source": {"host": "www.mevzuat.gov.tr", "tld": "tr", "kind": "website", "path": "/mevzuat"},
@@ -68,6 +68,15 @@ def test_unknown_has_no_truth_value() -> None:
 def test_unsafe_expressions_are_rejected(expression: str) -> None:
     with pytest.raises(ExpressionError):
         Expression(expression).evaluate(CONTEXT)
+
+
+@pytest.mark.parametrize(
+    "expression", ["'a' * 1000000000", "[1] * 1000000000", "(1,) * 1000000000", "1000000000 * vars.pair"]
+)
+def test_repetition_gives_no_value(expression: str) -> None:
+    # Only strings and lists were refused: a tuple repeated a billion times took 8 GB.
+    assert Expression(expression).evaluate({"vars": {"pair": (1, 2)}}) is MISSING
+    assert Expression("vars.n * 2.5").evaluate({"vars": {"n": 4}}) == 10
 
 
 def test_iteration_limit() -> None:

@@ -34,6 +34,9 @@ class CsvReporter(Reporter):
     Params = CsvParams
     params: CsvParams
 
+    def needs_evidence_data(self) -> bool:
+        return False
+
     def write(self, report: ReportData, output_dir: Path) -> list[Path]:
         path = output_dir / self.params.filename
         labels = report.label_names() if self.params.include_labels else []

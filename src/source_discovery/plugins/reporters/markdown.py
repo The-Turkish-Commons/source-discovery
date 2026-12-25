@@ -42,6 +42,9 @@ class MarkdownReporter(Reporter):
     Params = MarkdownParams
     params: MarkdownParams
 
+    def needs_evidence_data(self) -> bool:
+        return False
+
     def status(self, status: Status) -> str:
         return f"{STATUS_ICONS[status]} {status.value}" if self.params.icons else status.value
 

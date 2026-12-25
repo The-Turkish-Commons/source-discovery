@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import gzip
 import re
+import tracemalloc
+import zlib
 
 import pytest
 
 from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.sitemaps import gunzip, read_sitemap
 from source_discovery.plugins.probes.ai_txt import parse_ai_txt
 from source_discovery.plugins.probes.privacy import PAYMENT_CARD_PATTERN, iban_valid, luhn_valid, mask, tckn_valid
 from source_discovery.plugins.probes.quality import DEFAULT_THRESHOLDS, evaluate_thresholds, text_metrics
 from source_discovery.plugins.probes.rsl import effective_usage, parse_rsl
 from source_discovery.plugins.probes.tdmrep import match_tdmrep_rules
-from source_discovery.plugins.probes.volume import _gunzip, parse_sitemap
+from source_discovery.plugins.probes.volume import parse_sitemap
 from tests.mockweb import TEXT_EN
 
 XML_BOMB = b"""<?xml version="1.0"?>
@@ -99,11 +102,59 @@ class TestSitemaps:
 
     def test_gzip_is_bounded(self) -> None:
         compressed = gzip.compress(b"a" * 1_000_000)
-        assert len(_gunzip(compressed, 1000)) == 1000
+        assert len(gunzip(compressed, 1000)) == 1000
 
     def test_entities_are_rejected(self) -> None:
         with pytest.raises(Exception, match=r"(?i)entit"):
             parse_sitemap(XML_BOMB)
+
+    def test_sitemap_cut_short_keeps_its_entries(self) -> None:
+        # A sitemap larger than the limit, or whose download was cut, was "unparseable": the
+        # XML of its first 20 MB does not end. Read as it is parsed, it keeps its entries
+        # before the cut, and no tree is built (a tree of 20 MB took about 120 MB).
+        entries = "".join(
+            f"<url><loc>https://ornek.gov.tr/tr/haber/{i}</loc>"
+            f'<xhtml:link rel="alternate" hreflang="tr" href="https://ornek.gov.tr/tr/haber/{i}"/>'
+            f'<xhtml:link rel="alternate" hreflang="en" href="https://ornek.gov.tr/en/news/{i}"/></url>'
+            for i in range(40_000)
+        )
+        xml = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">'
+            + entries
+            + "</urlset>"
+        ).encode()
+        tracemalloc.start()
+        try:
+            whole = read_sitemap(xml)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert (whole.kind, len(whole.locations), whole.complete) == ("urlset", 40_000, True)
+        assert set(whole.languages) == {"tr"}
+        assert peak < 30_000_000  # the tree took 60 MB
+        cut = read_sitemap(xml[: len(xml) // 2], complete=False)
+        assert cut.complete is False
+        assert 18_000 < len(cut.locations) < 22_000  # about half
+        assert cut.locations == whole.locations[: len(cut.locations)]
+        with pytest.raises(Exception, match=r"(?i)unclosed|no element"):
+            read_sitemap(xml[: len(xml) // 2])  # a sitemap said to be whole is not
+        # Compressed: read up to the limit, decompressed a piece at a time.
+        compressed = gzip.compress(xml)
+        assert read_sitemap(compressed).locations == whole.locations
+        partly = read_sitemap(compressed, limit=len(xml) // 4)
+        assert partly.complete is False
+        assert partly.locations == whole.locations[: len(partly.locations)]
+        assert 9_000 < len(partly.locations) < 11_000  # about a quarter
+        cut_stream = read_sitemap(compressed[: len(compressed) // 2], complete=False)
+        assert cut_stream.complete is False
+        assert cut_stream.locations
+        # A damaged stream, entities and markup that is not XML still raise.
+        with pytest.raises(zlib.error):
+            read_sitemap(b"\x1f\x8b\x08\x00" + b"bozuk" * 20)
+        with pytest.raises(Exception, match=r"(?i)entit"):
+            read_sitemap(XML_BOMB, complete=False)
+        with pytest.raises(Exception, match=r"(?i)mismatched"):
+            read_sitemap(b"<html><body><p>Bulunamadi<br></body></html>", complete=False)
 
 
 class TestPrivacyValidators:

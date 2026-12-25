@@ -38,7 +38,7 @@ from source_discovery.core.models import (
     Status,
 )
 from source_discovery.core.plugin import Plugin, PluginKind
-from source_discovery.core.sitemaps import SITEMAP_MAX_BYTES, gunzip, parse_sitemap_languages
+from source_discovery.core.sitemaps import SITEMAP_MAX_BYTES, read_sitemap
 from source_discovery.core.text import HtmlDocument, strip_shared_lines
 from source_discovery.core.urls import host_matches, host_of, origin_of
 from source_discovery.evidence.base import EvidenceStore
@@ -631,13 +631,11 @@ class ProbeContext:
             result, _ref = await self.fetch(queue[0], max_bytes=SITEMAP_MAX_BYTES, archive=False)
             if not result.ok or not result.content:
                 break
-            content = result.content
-            if content[:2] == b"\x1f\x8b":
-                content = gunzip(content, SITEMAP_MAX_BYTES)
-            try:
-                kind, locations, _mods, _news, codes = parse_sitemap_languages(content)
-            except Exception:
+            try:  # in a thread: a large sitemap takes seconds to read
+                sitemap = await asyncio.to_thread(read_sitemap, result.content, complete=not result.truncated)
+            except Exception:  # malformed XML or gzip stream, entities …
                 break
+            kind, locations, codes = sitemap.kind, sitemap.locations, sitemap.languages
             if kind == "sitemapindex":
                 named = sibling_languages(locations)
                 wanted = [

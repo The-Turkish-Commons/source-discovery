@@ -136,6 +136,42 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* A report needs less memory. It used to take 113 MB for 287 sources, and the catalog
+  keeps growing (about 6,000 verified sources after a month of daily runs). The same
+  report now takes 47 MB:
+  * Rows carried the data of each source's evidence. Only a JSON reporter with
+    `include_evidence_data` writes that data, so rows now leave it out unless a reporter
+    needs it (`Reporter.needs_evidence_data()`).
+  * The JSON report was built as one string. It is now written row by row; the document
+    is the same.
+  * `reporting.top` built every row and then dropped the ones past the limit. It now
+    stops at the limit, and `install.sh` sets it to 1,000 on machines with less than 2 GB.
+* `evidence verify` and the evidence exports read records a page at a time. They used to
+  read every record at once, and a year of 200 sources a day is about 2 GB of JSON. The
+  weekly integrity check is the main user: on 60,000 records, its peak fell from 146 MB
+  to 39 MB. The BagIt export no longer joins all records in memory, and the WARC export
+  no longer keeps them in a list.
+* A damaged evidence blob (a cut or damaged gzip stream) stopped `evidence verify` with a
+  traceback at the first one. It is now reported as unreadable and the check goes on;
+  reading such a blob raises an integrity error.
+* In rule expressions, `*` multiplies numbers only. Strings and lists were refused, but a
+  tuple was not: `(1,) * 1000000000` in a profile's rule took 8 GB.
+* A source found under two spellings of its address (`http://` and `https://`, or a site
+  with and without `www.`) became two sources, and was verified and reported twice. In the
+  Turkish Commons catalog, 3 of the 84 websites had 4 extra entries this way. A new
+  spelling now updates the source already stored. Duplicates already in a catalog stay;
+  `sources remove` deletes one.
+* A sitemap larger than 20 MB, compressed or not, or whose download was cut, was
+  "unparseable": its XML does not end. It is now read as it is parsed, keeps its entries
+  before the cut and is marked as cut short; no tree is built (a tree of a 20 MB sitemap
+  took about 120 MB, now under 10 MB), and it is read in a thread, out of the event loop.
+  A damaged gzip stream is an unparseable sitemap, not an error of the volume probe.
+* Files in archives and compressed streams are read only as far as their sample needs.
+  Up to 16 MB of decompressed text was converted whole for its first 40,000 characters,
+  in the engine's event loop: 150 MB and 2 s for a text or XML file, 6 s for an HTML
+  file, 20 s for a CSV file of 60,000 short rows (its cells were added up again for every
+  row). The text is the same; a top-level JSON array gives a row per item, as JSON Lines
+  do, where only its first 50 items were read.
 * Markup without closing brackets is read in linear time. The tag pattern for XML, TEI
   and RDF files tried again at every `<` that no `>` followed, scanning to the end each
   time: a 600 KB file of `a < b` took half a minute and a few MB took hours, while the
