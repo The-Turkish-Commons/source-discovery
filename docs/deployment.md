@@ -328,7 +328,10 @@ or copy them: `rsync -a your-vm:/var/lib/source-discovery/workspace/reports/late
 
 **Backups.** The workspace is plain files: `catalog.sqlite`, `evidence/evidence.sqlite`
 and the `evidence/blobs/` tree (immutable, content-addressed: incremental backups are
-cheap; without `--delete`, `rsync` keeps the artefacts pruned since in the backup). Back up between runs, or take consistent SQLite copies while a run is going:
+cheap; without `--delete`, `rsync` keeps the artefacts pruned since in the backup). Back
+up between runs, or take consistent SQLite copies while a run is going, databases first
+(an artefact is written before the record that cites it). The `sqlite3` program is in the
+`sqlite3` package on Ubuntu and Debian, `sqlite` on Oracle Linux:
 
 ```bash
 cd /var/lib/source-discovery/workspace

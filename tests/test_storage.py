@@ -5,7 +5,9 @@ import datetime as dt
 import gzip
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 from pathlib import Path
 
 import pytest
@@ -78,6 +80,28 @@ class TestEvidenceStore:
         assert path is not None
         assert path.suffix == ".gz"
         assert hashlib.sha256(gzip.decompress(path.read_bytes())).hexdigest() == artifact.sha256
+
+    def test_an_artifact_is_on_disk_before_it_is_recorded(
+        self, store: LocalEvidenceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Otherwise a power loss can leave a recorded artifact empty (the row is committed).
+        events: list[str] = []
+        fsync, replace = os.fsync, os.replace
+
+        def record_fsync(fd: int) -> None:
+            events.append("sync directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "sync file")
+            fsync(fd)
+
+        def record_replace(src: str, dst: Path) -> None:
+            events.append("rename")
+            replace(src, dst)
+
+        monkeypatch.setattr(store_module.os, "fsync", record_fsync)
+        monkeypatch.setattr(store_module.os, "replace", record_replace)
+        store.put_artifact(b"page", media_type="text/html")
+        assert events == ["sync file", "rename", "sync directory"]
+        store.put_artifact(b"page", media_type="text/html")  # stored already
+        assert events == ["sync file", "rename", "sync directory"]
 
     def test_verify_detects_tampering(self, store: LocalEvidenceStore) -> None:
         _evidence, artifact = add_evidence(store)
