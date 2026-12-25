@@ -320,6 +320,19 @@ class ProbeContext:
             stack.extend(self._edges.get(node, ()))
         return False
 
+    async def aclose(self) -> None:
+        """Cancel the probes still running and wait for them to end.
+
+        Probes run as tasks of their own (``require`` shields them, so that one caller giving
+        up does not stop a probe others wait for): when the source runs over its time limit,
+        they are cancelled here, else they would go on fetching and extracting unbounded.
+        """
+        pending = [task for task in self._tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     async def require(self, kind: str) -> Evidence | None:
         """Return evidence of *kind* for this source, running its probe once."""
         caller = _current_probe.get()

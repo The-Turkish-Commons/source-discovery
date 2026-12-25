@@ -165,6 +165,9 @@ All notable changes to this project are documented here. The format follows
   recorded as a failed run (after discovery had run), the second silently ran nothing.
 * A run that records no evidence (`rescore`, `report`) has no evidence root; it showed
   the root of an empty set (`e3b0c442…`).
+* A source over its time limit (`verification.source_timeout`) no longer leaves its
+  probes running: they are cancelled with it. They went on fetching and extracting after
+  the source was marked as timed out, beyond `verification.concurrency`.
 * A cancelled document extraction (a source over its time limit) no longer leaves its
   worker process running: the worker and the programs it started are killed together.
 * Temporary failures (timeouts, connection errors, 429 and 5xx answers, an unavailable

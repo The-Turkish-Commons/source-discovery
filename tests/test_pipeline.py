@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -302,6 +303,59 @@ def test_a_faulty_probe_is_reported_and_isolated(
     rows = report_rows(pipeline, outcome.run.id)
     assert rows["open.example.org"]["criteria"]["needs_faulty"]["status"] != "pass"
     assert rows["open.example.org"]["criteria"]["license"]["status"] == "pass"
+
+
+def test_probes_of_a_source_over_its_time_limit_are_stopped(
+    make_pipeline: Callable[..., Pipeline], tmp_path: Path
+) -> None:
+    module_dir = tmp_path / "plugins"
+    module_dir.mkdir()
+    (module_dir / "sd_stuck_plugin.py").write_text(
+        "import asyncio\n"
+        "from typing import ClassVar\n"
+        "from source_discovery.verification.base import Criterion, Probe\n"
+        "EVENTS = []\n"
+        "class Stuck(Probe):\n"
+        "    name: ClassVar[str] = 'stuck'\n"
+        "    provides: ClassVar[str] = 'stuck'\n"
+        "    async def collect(self, ctx):\n"
+        "        try:\n"
+        "            await asyncio.sleep(30)\n"
+        "        except asyncio.CancelledError:\n"
+        "            EVENTS.append('cancelled')\n"
+        "            raise\n"
+        "class NeedsStuck(Criterion):\n"
+        "    name: ClassVar[str] = 'needs_stuck'\n"
+        "    description: ClassVar[str] = 'Uses the stuck probe.'\n"
+        "    requires: ClassVar[tuple[str, ...]] = ('stuck',)\n"
+        "    def evaluate(self, ctx):\n"
+        "        return self.result('pass', score=1.0)\n"
+        "def register_plugins(registry):\n"
+        "    registry.register(Stuck)\n"
+        "    registry.register(NeedsStuck)\n"
+    )
+    pipeline = make_pipeline(
+        "default",
+        [
+            "plugins.modules=[sd_stuck_plugin]",
+            f"plugins.paths=[{module_dir}]",
+            "verification.criteria.needs_stuck.plugin=needs_stuck",
+            "verification.source_timeout=1",
+        ],
+        seeds=False,
+    )
+    pipeline.add_sources(["https://open.example.org/"])
+    import sd_stuck_plugin  # type: ignore[import-not-found]  # loaded with the profile's plugins
+
+    async def scenario() -> tuple[Any, list[str]]:
+        outcome = await pipeline.run(["verify"])
+        return outcome, list(sd_stuck_plugin.EVENTS)  # before the event loop ends and cancels what is left
+
+    started = time.monotonic()
+    outcome, events = asyncio.run(scenario())
+    assert time.monotonic() - started < 10
+    assert outcome.stats["verify"]["errors"] == 1
+    assert events == ["cancelled"]  # stopped with its source, not left running
 
 
 @pytest.mark.parametrize("stage", ["nonsense"])
