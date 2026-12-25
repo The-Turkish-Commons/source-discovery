@@ -474,5 +474,5 @@ First public version.
 * Example profile for The Turkish Commons and an example plugin package.
 
 [Unreleased]: https://github.com/The-Turkish-Commons/source-discovery/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/The-Turkish-Commons/source-discovery/compare/f1cbe3d2012bb088fd879b3507d5af11542e80c6...v0.2.0
-[0.1.0]: https://github.com/The-Turkish-Commons/source-discovery/tree/f1cbe3d2012bb088fd879b3507d5af11542e80c6
+[0.2.0]: https://github.com/The-Turkish-Commons/source-discovery/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/The-Turkish-Commons/source-discovery/releases/tag/v0.1.0
