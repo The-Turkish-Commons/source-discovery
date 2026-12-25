@@ -97,6 +97,10 @@ async def _extract(
         return Extracted(error=f"extraction took longer than {limit:g} s")
     except asyncio.CancelledError:
         _kill_group(process)
+        # Reap it before passing the cancellation on: its pipes are then closed while the
+        # event loop still runs (else "Event loop is closed" when the loop ends first).
+        with contextlib.suppress(asyncio.CancelledError):
+            await process.wait()
         raise
     if process.returncode != 0 or not stdout:
         reason = stderr.decode("utf-8", errors="replace").strip().splitlines()[-1:] or [f"exit {process.returncode}"]
