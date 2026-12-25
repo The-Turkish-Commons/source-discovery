@@ -91,6 +91,33 @@ def test_commoncrawl(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> No
     assert provenance.artifact  # the raw API response was archived
 
 
+def test_commoncrawl_goes_on_when_a_pattern_fails(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    web.add("index.commoncrawl.org", "/collinfo.json", json_response([{"id": "CC-MAIN-2026-40"}]))
+    asked: list[str] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        pattern = request.url.params["url"]
+        asked.append(pattern)
+        if pattern != "*.ok.tr":  # the index server is overloaded
+            return httpx.Response(
+                504, text="<title>504 Gateway Time-out</title>", headers={"content-type": "text/html"}
+            )
+        record = {"status": "200", "mime": "text/html", "languages": "tur", "timestamp": "20261001000000"}
+        lines = [json.dumps({**record, "url": f"https://a.ok.tr/p{i}"}) for i in range(5)]
+        return httpx.Response(200, text="\n".join(lines))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    params = {"patterns": ["*.down.tr", "*.ok.tr", "*.x.tr", "*.y.tr", "*.z.tr"], "language": "tr"}
+    pipeline, stats = discover(make_pipeline, "commoncrawl", params)
+    assert list(by_uri(pipeline)) == ["https://a.ok.tr/"]  # found although the first pattern failed
+    assert asked == ["*.down.tr", "*.ok.tr", "*.x.tr", "*.y.tr"]  # two failures in a row: the rest is not asked
+    first, *_, last = stats["errors"]
+    assert first.startswith("under_test: *.down.tr: https://index.commoncrawl.org/")
+    assert first.endswith("HTTP 504")
+    assert last == "under_test: not queried after two failures in a row: *.z.tr"
+    assert len(stats["errors"]) == 4
+
+
 def test_wikidata(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
     queries: list[str] = []
 
@@ -335,6 +362,22 @@ def test_oai_pmh_identify(make_pipeline: Callable[..., Pipeline], web: MockWeb) 
     web.add("repo.example.tr", "/oai", text(identify, "text/xml"))
     pipeline, _ = discover(make_pipeline, "oai_pmh", {"endpoints": ["https://repo.example.tr/oai"]})
     assert by_uri(pipeline)["https://repo.example.tr/oai"].title == "Açık Arşiv"
+
+
+def test_oai_pmh_goes_on_when_an_endpoint_fails(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    identify = (
+        '<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><Identify>'
+        "<repositoryName>Açık Arşiv</repositoryName></Identify></OAI-PMH>"
+    )
+    web.add("down.example.tr", "/oai", text("<html>maintenance</html>", "text/html"))  # not XML
+    web.add("repo.example.tr", "/oai", text(identify, "text/xml"))
+    endpoints = ["https://down.example.tr/oai", "https://repo.example.tr/oai"]
+    pipeline, stats = discover(make_pipeline, "oai_pmh", {"endpoints": endpoints})
+    assert list(by_uri(pipeline)) == ["https://repo.example.tr/oai"]
+    assert len(stats["errors"]) == 1
+    assert (
+        stats["errors"][0] == "under_test: https://down.example.tr/oai: not an OAI-PMH response (root element 'html')"
+    )
 
 
 def test_searxng_needs_private_host_allowance(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

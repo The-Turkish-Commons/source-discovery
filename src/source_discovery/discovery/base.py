@@ -63,6 +63,27 @@ class DiscoveryContext:
     last_artifact: str | None = None
     last_url: str | None = None
     requests: int = 0
+    # Parts of the discovery that failed (one query, pattern or endpoint) while the others went on.
+    errors: list[str] = field(default_factory=list)
+    failed_in_a_row: int = 0
+
+    def failed(self, part: str, error: object) -> None:
+        """Record that one part of the discovery failed; the discoverer goes on with the others."""
+        message = f"{part}: {error}"
+        self.log.warning("discoverer %s: %s", self.discoverer_id, message)
+        self.errors.append(message)
+        self.failed_in_a_row += 1
+
+    def succeeded(self) -> None:
+        self.failed_in_a_row = 0
+
+    def unavailable(self, rest: list[str]) -> bool:
+        """After two failed parts in a row the service is taken for down: the *rest* is not queried."""
+        if self.failed_in_a_row < 2 or not rest:
+            return False
+        shown = ", ".join(rest[:10]) + (f" … ({len(rest)} in all)" if len(rest) > 10 else "")
+        self.errors.append(f"not queried after two failures in a row: {shown}")
+        return True
 
     def _archive(self, result: FetchResult) -> None:
         self.last_url = result.final_url
