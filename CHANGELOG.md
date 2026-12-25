@@ -136,6 +136,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* In rule expressions, `*` multiplies numbers only. Strings and lists were refused, but a
+  tuple was not: `(1,) * 1000000000` in a profile's rule took 8 GB.
 * A source found under two spellings of its address (`http://` and `https://`, or a site
   with and without `www.`) became two sources, and was verified and reported twice. In the
   Turkish Commons catalog, 3 of the 84 websites had 4 extra entries this way. A new
