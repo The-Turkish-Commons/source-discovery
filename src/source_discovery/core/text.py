@@ -28,6 +28,7 @@ __all__ = [
 
 _CT_CHARSET = re.compile(r"charset\s*=\s*[\"']?\s*([A-Za-z0-9_\-:.]+)", re.IGNORECASE)
 _META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([A-Za-z0-9_\-:.]+)", re.IGNORECASE)
+_TAG = re.compile(r"<[^>]+>")
 _BOMS: tuple[tuple[bytes, str], ...] = (
     (codecs.BOM_UTF32_LE, "utf-32"),
     (codecs.BOM_UTF32_BE, "utf-32"),
@@ -58,6 +59,17 @@ def sniff_meta_charset(content: bytes) -> str | None:
     """Find a ``<meta charset>`` declaration in the first 4 KiB of an HTML document."""
     match = _META_CHARSET.search(content[:4096])
     return _codec(match.group(1).decode("ascii", "ignore")) if match else None
+
+
+def strip_tags(markup: str, replacement: str = " ") -> str:
+    """``markup`` with each tag (``<…>``) replaced by ``replacement``, in linear time.
+
+    The regex alone tries again at every ``<`` that no ``>`` follows, each time scanning
+    to the end: a few MB of malformed or hostile markup took hours. Nothing after the
+    last ``>`` can be a tag, so the regex stops there.
+    """
+    end = markup.rfind(">") + 1
+    return _TAG.sub(replacement, markup[:end]) + markup[end:]
 
 
 def decode_bytes(

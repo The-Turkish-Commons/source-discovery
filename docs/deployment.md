@@ -16,20 +16,67 @@ zero-cost setup on an Oracle Cloud *Always Free* VM, run by a systemd timer or D
 
 ## Sizing
 
-Peak memory of a small `ai-training` run (three sites, default settings):
+Peak memory (proportional set size) of the engine and of the processes it starts
+(document workers, and the browser for pages that need it), measured with Python 3.13
+and the `all` and `render` extras:
 
-| Setup | Peak memory |
-|---|---|
-| core install (Python 3.10) | ≈ 50 MB |
-| with the `all` extras: py3langid model, trafilatura (Python 3.13) | ≈ 165 MB |
+| Run | Engine | Workers and browser | Together |
+|---|---|---|---|
+| three sites, `ai-training` profile, default settings, no rendering | ≈ 165 MB | – | ≈ 165 MB |
+| 200 records and sites of the Turkish Commons profile (datasets on Hugging Face and Zenodo, Turkish websites; one page rendered), default settings | ≈ 323 MB | ≈ 378 MB | ≈ 701 MB |
+| the same with the settings for a small machine (below) | ≈ 325 MB | ≈ 364 MB | ≈ 588 MB |
 
-Memory grows with `verification.concurrency` and `http.max_bytes` (each in-flight body
-is held in memory up to the cap); the defaults (4 sources in parallel, 5 MB cap) stay
-well below 1 GB. CPU is mostly idle: the engine waits for polite per-host delays.
+At the peak with the default settings, a single document worker held 378 MB; these runs
+came before word-processing documents and spreadsheets were read a piece at a time. The
+core install without extras takes about 100 MB less. What makes the peak:
+
+* `verification.concurrency` (4): sources verified at once. Each holds its pages and
+  samples, at most `http.max_bytes` (5 MB) per response.
+* `verification.extraction.concurrency` (2): documents (PDF, Word, Excel …) parsed at
+  once, each in a worker process of its own; files larger than 8 MB are downloaded and
+  parsed one at a time. Most documents take a worker 40–70 MB. Word-processing
+  documents, spreadsheets and presentations are read a piece at a time (one with 30 MB
+  of text in about 50 MB); a PDF is read whole, so a large one takes more. One worker
+  may use at most `verification.extraction.memory_mb` (1024 MB of address space).
+* `http.cache_mb` (48): responses kept for reuse within a run.
+* JavaScript rendering, when installed, adds a headless Chromium: about 250–300 MB for
+  one page at a time, more with `verification.render.concurrency` above 1. It is
+  closed after a minute without a page to render (`verification.render.close_after`).
+
+The service unit lets the service use 1.5 GB before the kernel slows it down and takes
+memory back (`MemoryHigh`), and 2 GB at most (`MemoryMax`); on a machine with less than
+3 GB, the install script lowers these to 60 % and 75 % of its memory. If memory runs out
+anyway, the kernel ends a document worker first: that document is reported as not read,
+and the run goes on (`OOMPolicy=continue`).
+
+On a machine with 1 GB (`VM.Standard.E2.1.Micro`), do fewer things at once; the install
+script writes these settings into the profile it creates on a machine with less than
+2 GB:
+
+```yaml
+http:
+  cache_mb: 16
+verification:
+  concurrency: 2
+  extraction:
+    concurrency: 1
+    memory_mb: 512
+  render:
+    concurrency: 1
+```
+
+CPU is mostly idle: the engine waits for polite per-host delays.
 
 Disk use is dominated by archived page bodies (gzip-compressed; typically 10–50 KB per
 page, 4–5 pages per source with the default sampling), i.e. roughly 0.1–0.3 MB per
-verified source. Set `verification.store_bodies: false` to keep only evidence records.
+verification. They are kept as evidence, and a page that changed is archived again when
+its source is verified again: verifying the 200 sources of the run above once more added
+55 MB. At the default `verification.max_sources` (200 per run), a daily run adds up to
+about 20 GB a year; a catalog of 1,000 sources verified again every 30 days
+(`verification.reverify_after`), about 3.5 GB. Plan the volume accordingly, or set
+`verification.store_bodies: false` to keep only evidence records. Reports take about
+11 MB per run for a catalog of 900 sources (and as much again for the `latest` copy);
+`reporting.keep` (30) bounds them.
 
 Throughput is limited by politeness, not hardware: with `per_host_delay: 1` and a dozen
 requests per source, verifying a few thousand sources per day is realistic.
@@ -40,8 +87,8 @@ Either free shape works:
 
 | Shape | Architecture | Notes |
 |---|---|---|
-| `VM.Standard.E2.1.Micro` | x86-64 (AMD) | 1/8 OCPU, 1 GB RAM; up to two instances are free. Add a swap file (below) and keep the defaults. |
-| `VM.Standard.A1.Flex` | ARM64 (Ampere) | free within your tenancy's A1 allowance (check the *Limits* page; it has changed over time). Plenty for this workload. |
+| `VM.Standard.E2.1.Micro` | x86-64 (AMD) | 1/8 OCPU, 1 GB RAM; up to two instances are free. Use the settings for a small machine ([Sizing](#sizing)) and add a swap file (below). |
+| `VM.Standard.A1.Flex` | ARM64 (Ampere) | free within your tenancy's A1 allowance (check the *Limits* page; it has changed over time). Plenty for this workload with the default settings, JavaScript rendering included. |
 
 Recommendations:
 
@@ -114,7 +161,7 @@ The units:
 
 | Unit | Does |
 |---|---|
-| `source-discovery.service` | one `source-discovery run $SD_RUN_ARGS` as user `sdisc`, sandboxed (read-only system, write access only to `/var/lib/source-discovery`), low CPU/IO priority, memory capped at 850 MB |
+| `source-discovery.service` | one `source-discovery run $SD_RUN_ARGS` as user `sdisc`, sandboxed (read-only system, write access only to `/var/lib/source-discovery`), low CPU/IO priority, memory limited to 1.5 GB (2 GB at most; less on a machine with under 3 GB, see [Sizing](#sizing)) |
 | `source-discovery.timer` | daily between 02:00 and 04:00 (randomised); catches up missed runs after downtime |
 | `source-discovery-verify.service` / `.timer` | weekly `evidence verify` without network access; the unit fails if evidence was altered |
 
@@ -190,10 +237,10 @@ and the browser runs only while pages need it: it is closed after a minute witho
 dictionary (five pages rendered, one at a time) peaked at about 480 MB for the engine
 and the browser together, against about 165 MB without rendering; at most
 `render.concurrency` pages (2) are open at once, and only pages that need it are
-rendered. On a 1 GB machine (`VM.Standard.E2.1.Micro`) set `verification.render.concurrency: 1`
-or leave rendering off; on an A1 shape raise the service's memory limit
-(`sudo systemctl edit source-discovery.service`, then `MemoryHigh=1500M` and
-`MemoryMax=2G` under `[Service]`). Chromium runs inside the service's sandbox without
+rendered. On a 1 GB machine (`VM.Standard.E2.1.Micro`) render one page at a time
+(`verification.render.concurrency: 1`, as in the settings for a small machine) with a
+swap file, or leave rendering off; on a larger machine the service's default memory
+limits leave room for the browser. Chromium runs inside the service's sandbox without
 a sandbox of its own (Playwright's default), as the unprivileged service user. If it
 cannot start there, the verdicts and the log say "rendering unavailable: the browser
 could not start (…)" with the cause; running `source-discovery evaluate <url>` as that

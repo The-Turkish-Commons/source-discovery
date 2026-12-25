@@ -15,12 +15,17 @@ WorkingDirectory=/var/lib/source-discovery
 ExecStart=/opt/source-discovery/venv/bin/source-discovery run $SD_RUN_ARGS
 TimeoutStartSec=12h
 
-# Be a good neighbour on a small VM.
+# Be a good neighbour on a small VM. A 200-source run with the default settings peaked at
+# about 700 MB; install.sh lowers these limits on a machine with less than 3 GB of memory
+# (see docs/deployment.md#sizing).
 Nice=10
 IOSchedulingClass=idle
 CPUQuota=80%
-MemoryHigh=700M
-MemoryMax=850M
+MemoryHigh=1536M
+MemoryMax=2G
+# If memory runs out anyway, the kernel ends a document worker first: that document is
+# reported as not read and the run goes on (systemd's default policy would stop it).
+OOMPolicy=continue
 
 # Sandboxing: the service can only write its workspace.
 NoNewPrivileges=yes

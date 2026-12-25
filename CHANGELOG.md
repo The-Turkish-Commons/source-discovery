@@ -136,6 +136,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* Markup without closing brackets is read in linear time. The tag pattern for XML, TEI
+  and RDF files tried again at every `<` that no `>` followed, scanning to the end each
+  time: a 600 KB file of `a < b` took half a minute and a few MB took hours, while the
+  whole run waited (the event loop was blocked, so no time limit applied). archive.org
+  text pages (`<pre>`) and Office documents had the same pattern.
+* Large word-processing documents, spreadsheets and presentations are read a piece at a
+  time. A part of one was read whole and copied several times over: a spreadsheet with
+  30 MB of shared strings made the document worker use 340 MB; it now takes 45 MB, for
+  the same text and count. An OpenDocument spreadsheet's rows, columns and cells were
+  counted as sheets, and an empty deleted run in a Word document (`<w:delText/>`)
+  removed the text up to the next deleted run.
+* The service's memory limits fit what a run needs and the machine it runs on. The unit
+  slowed a run down above 700 MB and ended it at 850 MB, while a 200-source run of the
+  Turkish Commons profile peaked at about 700 MB with the default settings: it now
+  allows 1.5 GB (2 GB at most). On a machine with less than 3 GB the install script
+  lowers these limits to 60 % and 75 % of its memory, and on one with less than 2 GB it
+  writes settings that do fewer things at once into the profile it creates (that run
+  peaked at about 590 MB with them). A document worker ended by the kernel for want of
+  memory no longer stops the run (`OOMPolicy=continue`; systemd's default stops the
+  service).
 * Memory: the responses shared within a run are kept in a bounded cache (`http.cache_mb`,
   48 MB, least recently used out first; a response over a quarter of it is not kept).
   Every response of a run was kept until its end, so memory grew with each source: a

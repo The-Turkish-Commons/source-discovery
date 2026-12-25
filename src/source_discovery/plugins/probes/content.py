@@ -62,7 +62,7 @@ from source_discovery.extract.runner import large_file_slots
 from source_discovery.http.fetcher import FetchResult
 from source_discovery.verification.base import Probe, ProbeContext, Sample
 
-_PRE = re.compile(r"<pre[^>]*>(.*?)(?:</pre>|$)", re.IGNORECASE | re.DOTALL)
+_PRE = re.compile(r"<pre\b[^<>]*>(.*?)(?:</pre>|$)", re.IGNORECASE | re.DOTALL)  # [^<>]: linear
 _TEXT_FORMATS = {"djvutxt", "text", "plain text"}
 
 _ZENODO_RECORD = re.compile(r"^/(?:records?|api/records)/(\d+)/?$")

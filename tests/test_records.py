@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import re
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -13,10 +15,11 @@ import pytest
 
 from source_discovery.core.languages import config_languages, language_parts, sibling_languages
 from source_discovery.core.models import Source
-from source_discovery.core.text import HtmlDocument
+from source_discovery.core.text import HtmlDocument, strip_tags
 from source_discovery.extract import pdf_supported
 from source_discovery.pipeline import Pipeline
 from source_discovery.plugins.probes.content import (
+    _PRE,
     claimed_sizes,
     config_sizes,
     file_role,
@@ -469,6 +472,22 @@ def test_record_file_roles_and_text() -> None:
     assert sentence in file_text("veri.json", truncated, max_chars=10_000, complete=False)
     tei = f"<TEI><text><p>{html.escape(sentence)} &amp; daha fazlası</p></text></TEI>"
     assert file_text("derlem.xml", tei, max_chars=10_000) == f"{sentence} & daha fazlası"
+
+
+def test_markup_without_closing_brackets_is_read_in_linear_time() -> None:
+    # Text with "<" and no ">" after it (malformed or hostile): the tag regexes tried again
+    # at every "<", scanning to the end each time, and held the event loop for minutes.
+    body = "a < b " * 100_000
+    started = time.perf_counter()
+    assert file_text("veri.xml", body, max_chars=50) == body.strip()[:50]
+    assert _PRE.search("<pre" * 100_000) is None
+    assert time.perf_counter() - started < 3
+    for markup in ("<a>x</a> 1 < 2 <b>y", "<p>bir</p><", "<>", "x > y", "<!-- a < b -->metin"):
+        assert strip_tags(markup) == re.sub(r"<[^>]+>", " ", markup)
+    found = _PRE.search('<html><pre class="t">Merhaba &amp; dünya</pre></html>')
+    assert found is not None
+    assert found.group(1) == "Merhaba &amp; dünya"
+    assert _PRE.search("<preview>yok</preview>") is None
 
 
 def test_multilingual_zenodo_record_with_a_turkish_part(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
