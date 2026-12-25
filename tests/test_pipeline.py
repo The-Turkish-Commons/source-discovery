@@ -156,6 +156,8 @@ def test_rescore_uses_stored_evidence_only(
     assert after["priority"]["excluded"]
     # results cite the original evidence
     assert after["criteria"]["ai_optout"]["evidence"] == before["criteria"]["ai_optout"]["evidence"]
+    assert outcome.run.evidence_root  # the first run sealed its evidence
+    assert rescored.run.evidence_root is None  # the rescore recorded none: no root of nothing
 
 
 def test_single_source_and_stage_selection(make_pipeline: Callable[..., Pipeline]) -> None:

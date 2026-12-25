@@ -160,6 +160,11 @@ All notable changes to this project are documented here. The format follows
 * `sources add` and `evaluate` refuse addresses that are not web addresses with a usage
   error: `mailto:someone@example.org` was added as `https://example.org/`, and
   `ftp://…` ended in a traceback.
+* `run --source` with an unknown source and `run --discoverer` with an unknown or
+  disabled discoverer are usage errors raised before the run starts. The first was
+  recorded as a failed run (after discovery had run), the second silently ran nothing.
+* A run that records no evidence (`rescore`, `report`) has no evidence root; it showed
+  the root of an empty set (`e3b0c442…`).
 * A cancelled document extraction (a source over its time limit) no longer leaves its
   worker process running: the worker and the programs it started are killed together.
 * Temporary failures (timeouts, connection errors, 429 and 5xx answers, an unavailable
