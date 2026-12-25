@@ -15,8 +15,10 @@ from typing import Any
 import httpx
 import pytest
 
+from source_discovery.cli import Terminated
 from source_discovery.core.errors import StorageError
-from source_discovery.core.models import PriorityResult
+from source_discovery.core.models import EvidenceDraft, PriorityResult, RunInfo, utcnow
+from source_discovery.evidence.base import make_evidence
 from source_discovery.pipeline import Pipeline
 from source_discovery.plugins.prioritizers.weighted import WeightedPrioritizer
 from source_discovery.prioritization.base import Prioritizer
@@ -174,6 +176,112 @@ def test_ranks_are_those_of_the_prioritizer(
     assert outcome.run.status == "completed"
     saved = pipeline.catalog.priorities()
     assert [p.rank for _, p in sorted(saved.items(), reverse=True)] == list(range(1, len(saved) + 1))
+
+
+class FailingStage:
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+    def run(self, sources: Any, run_id: str) -> Any:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "message"),
+    [
+        (RuntimeError("boom"), "failed", "RuntimeError: boom"),
+        (KeyboardInterrupt(), "interrupted", "KeyboardInterrupt"),
+        (Terminated(), "interrupted", "Terminated"),  # what SIGTERM raises in the command-line tool
+    ],
+)
+def test_a_run_that_does_not_end_seals_its_evidence(
+    make_pipeline: Callable[..., Pipeline],
+    web: MockWeb,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+    status: str,
+    message: str,
+) -> None:
+    # Only completed runs sealed their evidence: what a failed or stopped run stored was in no
+    # run manifest.
+    pipeline = make_pipeline("default")
+    monkeypatch.setattr(pipeline, "classification_engine", lambda: FailingStage(error))
+    with pytest.raises(type(error)):
+        run(pipeline, stages=["discover", "verify", "classify"])
+    [record] = pipeline.catalog.runs()
+    assert (record.status, record.stats["error"]) == (status, message)
+    assert record.finished_at is not None
+    assert record.evidence_root is not None
+    assert pipeline.store.run_root(record.id) == record.evidence_root
+    integrity = pipeline.store.verify(record.id)
+    assert integrity.ok, integrity.problems
+    assert integrity.runs_checked == 1
+    assert integrity.evidence_checked > 0
+
+
+def test_a_run_cancelled_during_a_stage_stops_before_the_next(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # SIGTERM cancels the run, which stops at its next await: the stages after verification
+    # do not await, and went on to the end.
+    pipeline = make_pipeline("default")
+    run(pipeline, stages=["discover", "verify"])
+
+    class Cancelling:
+        def run(self, sources: Any, run_id: str) -> dict[str, int]:
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()  # what SIGTERM does while a stage runs
+            return {"classified": 0}
+
+    monkeypatch.setattr(pipeline, "classification_engine", lambda: Cancelling())
+    with pytest.raises(asyncio.CancelledError):
+        run(pipeline, stages=["classify", "prioritize", "report"])
+    record = pipeline.catalog.runs()[0]
+    assert record.status == "interrupted"
+    assert "classify" in record.stats
+    assert "prioritize" not in record.stats
+    assert not (pipeline.workspace / "reports" / record.id).exists()
+
+
+def test_a_killed_run_is_found_by_the_next_one(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A run killed outright (SIGKILL: out of memory, or not stopped in time) stayed "running"
+    # for ever, and its evidence unsealed; failed runs did not seal theirs either. A stopped
+    # run whose sealing failed (disk full) is sealed later too.
+    pipeline = make_pipeline("default")
+    run(pipeline, stages=["discover", "verify"])
+    source = pipeline.catalog.sources()[0]
+    killed = RunInfo(id="20260101T000000Z-killed", started_at=utcnow(), stages=["verify"])
+    failed = RunInfo(id="20260101T000001Z-failed", started_at=utcnow(), stages=["verify"], status="failed")
+    stopped = RunInfo(id="20260101T000002Z-stopped", started_at=utcnow(), stages=["verify"], status="interrupted")
+    for earlier in (killed, failed, stopped):
+        pipeline.catalog.save_run(earlier)
+        draft = EvidenceDraft(kind="page", subject=source.uri, data={"status": 200, "run": earlier.id})
+        pipeline.store.add(
+            make_evidence(draft, source_id=source.id, probe="page", probe_version="1", run_id=earlier.id)
+        )
+
+    with caplog.at_level(logging.WARNING, logger="source_discovery.pipeline"):
+        run(pipeline, stages=["classify"])
+
+    runs = {r.id: r for r in pipeline.catalog.runs()}
+    assert runs[killed.id].status == "interrupted"
+    assert runs[killed.id].stats["error"] == "the process stopped before the run ended"
+    assert runs[failed.id].status == "failed"
+    assert runs[stopped.id].status == "interrupted"
+    assert "error" not in runs[stopped.id].stats
+    for earlier in (killed, failed, stopped):
+        root = runs[earlier.id].evidence_root
+        assert root is not None
+        assert pipeline.store.run_root(earlier.id) == root
+    assert f"run {killed.id} did not end" in caplog.text
+    assert f"run {stopped.id} did not end" not in caplog.text
+    integrity = pipeline.store.verify()
+    assert integrity.ok, integrity.problems
+    # Done once: the next run finds nothing to close.
+    assert pipeline.catalog.unfinished_runs() == []
 
 
 def test_old_artifacts_are_pruned_after_a_run(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

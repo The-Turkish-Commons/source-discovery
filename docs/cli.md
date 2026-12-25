@@ -19,7 +19,10 @@ sdisc [GLOBAL OPTIONS] COMMAND [ARGS]
 | `--version` | | print the version |
 
 Exit codes: `0` success, `1` runtime failure (e.g. integrity problems, failed run),
-`2` configuration or usage errors (invalid profile, unknown plugin, bad rule).
+`2` configuration or usage errors (invalid profile, unknown plugin, bad rule), `130`
+stopped with Ctrl-C. A command stopped with SIGTERM (`systemctl stop`, or the service's
+time limit) prints `terminated` and ends by the signal (`143` in a shell). A run stopped
+either way is recorded as `interrupted`, and the evidence it stored is sealed.
 
 ## Pipeline
 
@@ -85,7 +88,7 @@ sdisc -p ai-training evaluate https://example.org/ https://example.net/ --json
 
 | Command | Does |
 |---|---|
-| `runs list [--limit N] [--json]` | recent runs with status, profile and counts |
+| `runs list [--limit N] [--json]` | recent runs with status (`completed`, `failed`, `interrupted`, or `running`), profile and counts |
 | `runs show RUN_ID` | full run record (stats, profile digest, evidence root) as JSON |
 
 ## Configuration and plugins

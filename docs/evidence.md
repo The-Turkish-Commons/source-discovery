@@ -62,7 +62,9 @@ evidence/
 
 When a run ends, the digests of all evidence it produced are **sealed** into a manifest
 root: the SHA-256 of the sorted, newline-separated digests. The root is stored with the
-run (`runs show RUN_ID`) and printed in reports.
+run (`runs show RUN_ID`) and printed in reports. A run that failed or was stopped seals
+what it stored all the same. A run whose process was killed outright (out of memory, or
+not stopped in time) cannot: the next run seals its evidence and marks it `interrupted`.
 
 ```bash
 sdisc evidence verify              # all evidence, artefacts and sealed runs

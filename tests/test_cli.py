@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
 import re
+import signal
 import sqlite3
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -95,7 +100,7 @@ def test_evidence_prune(runner: CliRunner, web: MockWeb, tmp_path: Path) -> None
     output = invoke(runner, "evidence", "prune", "--older-than", "0s", "--yes").output
     assert re.fullmatch(r"pruned [1-9]\d* artifact\(s\), \d+\.\d MB freed\n", output), output
     # A hundred days later the page has changed again: the run deletes the one it replaced.
-    with sqlite3.connect(tmp_path / "ws" / "evidence" / "evidence.sqlite") as db:
+    with contextlib.closing(sqlite3.connect(tmp_path / "ws" / "evidence" / "evidence.sqlite")) as db, db:
         db.execute("UPDATE artifacts SET created_at = ?, seen_at = ?", ("2020-01-01T00:00:00Z",) * 2)
     change_page("Changed again")
     output = invoke(runner, "run", "--stages", "verify", "--source", "https://open.example.org/").output
@@ -111,6 +116,80 @@ def test_evidence_prune(runner: CliRunner, web: MockWeb, tmp_path: Path) -> None
     refused = invoke(runner, "--set", "evidence.keep_artifacts_for=0", "evidence", "prune", "--yes", code=2)
     assert "give --older-than" in refused.output
     assert "invalid duration" in invoke(runner, "evidence", "prune", "--older-than", "soon", code=2).output
+
+
+def test_a_terminated_run_is_recorded(tmp_path: Path) -> None:
+    # systemd stops a run with SIGTERM (when the service is stopped, or out of time): Python
+    # ended the process at once, and the run stayed "running", its evidence unsealed, the
+    # browser and the connections open.
+    script = tmp_path / "slow.py"
+    script.write_text(
+        textwrap.dedent(
+            """
+            import asyncio, sys
+            from pathlib import Path
+            from source_discovery import cli, pipeline
+
+            class Renderer:
+                # Like Playwright: closing waits for an answer that a task of its own reads.
+                def __init__(self):
+                    self.requests = asyncio.Queue()
+                    self.reader = asyncio.ensure_future(self.serve())
+
+                async def serve(self):
+                    while True:
+                        (await self.requests.get()).set_result("closed")
+
+                async def close(self):
+                    answer = asyncio.get_running_loop().create_future()
+                    await self.requests.put(answer)
+                    Path(sys.argv[2]).write_text(await answer)
+                    self.reader.cancel()
+
+            class Slow:
+                async def run(self, *args, **kwargs):
+                    print("started", flush=True)
+                    await asyncio.sleep(60)
+
+            pipeline.Pipeline.renderer = lambda self, fetcher: Renderer()
+            pipeline.Pipeline.verification_engine = lambda self, *args, **kwargs: Slow()
+            cli.main(["-w", sys.argv[1], "run", "--stages", "verify"])
+            """
+        )
+    )
+    workspace, closed = tmp_path / "ws", tmp_path / "closed"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SD_")}
+    process = subprocess.Popen(
+        [sys.executable, str(script), str(workspace), str(closed)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline() == "started\n"
+        process.send_signal(signal.SIGTERM)
+        _, errors = process.communicate(timeout=60)  # closing the browser waited for ever
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    assert process.returncode == -signal.SIGTERM, errors  # ended by the signal, as systemd expects
+    assert errors.rstrip().endswith("terminated")  # after the run was recorded
+    assert closed.read_text() == "closed"
+    with Pipeline(cli.load_profile("default"), workspace=workspace) as pipeline:
+        [record] = pipeline.catalog.runs()
+        assert record.status == "interrupted"
+        assert record.stats["error"] == "CancelledError"
+        assert record.finished_at is not None
+        assert pipeline.store.run_root(record.id) is not None  # sealed, with no evidence
+
+
+def test_sigterm_handler_is_restored_after_a_command(runner: CliRunner) -> None:
+    before = signal.getsignal(signal.SIGTERM)
+    invoke(runner, "version")
+    assert signal.getsignal(signal.SIGTERM) is before
 
 
 def test_rescore_command(runner: CliRunner, web: MockWeb) -> None:

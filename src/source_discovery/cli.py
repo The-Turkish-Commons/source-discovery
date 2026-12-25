@@ -7,11 +7,13 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Sequence
+import threading
+from collections.abc import Callable, Coroutine, Iterable, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NoReturn, TypeVar
 
 import click
 
@@ -31,6 +33,7 @@ from source_discovery.core.yamlio import safe_dump
 from source_discovery.pipeline import DEFAULT_STAGES, STAGES, Pipeline, RunResult, resolve_workspace
 
 F = TypeVar("F", bound=Callable[..., Any])
+T = TypeVar("T")
 
 KIND_CHOICES = [kind.value for kind in PluginKind]
 
@@ -94,6 +97,64 @@ def table(rows: Iterable[Sequence[Any]], headers: Sequence[str], *, max_width: i
     return "\n".join(out)
 
 
+class Terminated(BaseException):
+    """The process was asked to stop (SIGTERM: systemd stopping the service, or its time limit)."""
+
+
+class _Stop:
+    """SIGTERM received, and the task of the coroutine a command runs (see _run_async)."""
+
+    requested = False
+    task: asyncio.Task[Any] | None = None
+
+
+def _on_sigterm(signum: int, frame: Any) -> None:
+    # Python's default ends the process at once: a run stayed "running", its evidence unsealed,
+    # the browser and the connections open. A second SIGTERM still does that.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    _Stop.requested = True
+    task = _Stop.task
+    if task is not None and not task.done():
+        # As asyncio does for Ctrl-C: the coroutine is cancelled, and stops at its next await
+        # with the tasks of the browser and of the connections still going, so that it can
+        # close them. Raised here, the error could land in one of those tasks, or leave the
+        # event loop, which then cancels them all first: closing the browser waited for ever.
+        task.cancel()
+        task.get_loop().call_soon_threadsafe(lambda: None)  # wakes the loop if it is waiting
+        return
+    raise Terminated
+
+
+def _run_async(coroutine: Coroutine[Any, Any, T]) -> T:
+    """Run a command's coroutine, which SIGTERM cancels (see _on_sigterm)."""
+
+    async def main() -> T:
+        _Stop.task = asyncio.current_task()
+        try:
+            return await coroutine
+        finally:
+            _Stop.task = None
+
+    try:
+        return asyncio.run(main())
+    except asyncio.CancelledError:
+        if _Stop.requested:
+            raise Terminated from None
+        raise
+
+
+def _end_by_sigterm() -> NoReturn:
+    """End the process by SIGTERM after all, as its supervisor expects of a stopped process
+    (systemd takes an exit code of 143 for a failure, the signal for a clean stop)."""
+    context = click.get_current_context(silent=True)
+    if context is not None:
+        context.find_root().close()  # the workspace's databases, as at the end of every command
+    if _Stop.requested:  # not when Terminated was raised without the signal
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGTERM)
+    sys.exit(128 + signal.SIGTERM)  # where the signal does not end the process
+
+
 def handle_errors(func: F) -> F:
     """Turn library errors into clean CLI errors (exit 2 for configuration/usage, 1 otherwise)."""
 
@@ -109,6 +170,9 @@ def handle_errors(func: F) -> F:
         except KeyboardInterrupt:  # pragma: no cover - interactive
             click.echo("interrupted", err=True)
             sys.exit(130)
+        except Terminated:
+            click.echo("terminated", err=True)
+            _end_by_sigterm()
 
     wrapper.__name__ = func.__name__
     wrapper.__doc__ = func.__doc__
@@ -214,6 +278,10 @@ def main(
     state = State(profile, workspace, overrides)
     ctx.obj = state
     ctx.call_on_close(state.close)
+    if threading.current_thread() is threading.main_thread():  # where Python runs signal handlers
+        _Stop.requested = False
+        previous = signal.signal(signal.SIGTERM, _on_sigterm)
+        ctx.call_on_close(lambda: signal.signal(signal.SIGTERM, previous if previous is not None else signal.SIG_DFL))
 
 
 # -- pipeline commands ---------------------------------------------------------------------------
@@ -229,7 +297,7 @@ def _run_stages(
     as_json: bool = False,
 ) -> RunResult:
     pipeline = _state(ctx).pipeline()
-    result = asyncio.run(
+    result = _run_async(
         pipeline.run(
             stages,
             limit=limit,
@@ -366,7 +434,7 @@ def evaluate(ctx: click.Context, urls: tuple[str, ...], kind: str, write_report:
     added = pipeline.add_sources(list(urls), kind=kind)
     refs = [source.id for source, _ in added]
     stages = ["verify", "classify", "prioritize"] + (["report"] if write_report else [])
-    result = asyncio.run(pipeline.run(stages, source_refs=refs, reverify=True))
+    result = _run_async(pipeline.run(stages, source_refs=refs, reverify=True))
     rows = []
     payload = []
     for ref in refs:

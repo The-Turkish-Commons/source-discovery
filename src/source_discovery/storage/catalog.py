@@ -222,6 +222,15 @@ class Catalog:
         rows = self._query("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", (limit,))
         return [self._run(r) for r in rows]
 
+    def unfinished_runs(self) -> list[RunInfo]:
+        """The runs left "running", and the failed or interrupted runs without an evidence root,
+        oldest first."""
+        rows = self._query(
+            "SELECT * FROM runs WHERE status = 'running'"
+            " OR (status IN ('failed', 'interrupted') AND evidence_root IS NULL) ORDER BY started_at"
+        )
+        return [self._run(r) for r in rows]
+
     @staticmethod
     def _run(row: sqlite3.Row) -> RunInfo:
         return RunInfo(

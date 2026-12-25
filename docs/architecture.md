@@ -102,7 +102,7 @@ JSON Schema of any plugin, so third-party plugins are self-documenting.
 | Classifier | `classify(ctx) -> list[Label]` (pure) |
 | Prioritizer | `score(item) -> PriorityResult`, `rank(results)` (pure) |
 | Reporter | `write(report, output_dir) -> list[Path]` |
-| Evidence store | `put_artifact`, `get_artifact`, `add`, `get`, `latest`, `history`, `iter_evidence`, `seal_run`, `verify`, `prune_artifacts` (optional) |
+| Evidence store | `put_artifact`, `get_artifact`, `add`, `get`, `latest`, `history`, `iter_evidence`, `seal_run`, `verify`, `run_root` and `prune_artifacts` (optional) |
 
 The verification engine computes the set of evidence kinds required by the
 **enabled** criteria and requests only those; disabling a criterion therefore also

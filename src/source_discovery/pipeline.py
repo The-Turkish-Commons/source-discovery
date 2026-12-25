@@ -8,6 +8,7 @@ can run separately (``source-discovery verify``, ``report`` …) or be replaced.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
 import os
@@ -337,6 +338,34 @@ class Pipeline:
                 top=top,
             )
 
+    def _seal(self, run_id: str) -> str | None:
+        """Seal the evidence of a run; return its manifest root, or None if it stored none."""
+        root = self.store.seal_run(run_id)
+        return root if root != _NO_EVIDENCE else None
+
+    def _close_unfinished_runs(self) -> None:
+        """Seal the evidence of the earlier runs that did not end, and mark the killed ones.
+
+        A run killed outright (SIGKILL: out of memory, or still stopping when systemd gave up)
+        stays "running" with its evidence unsealed, and none can be running while this one
+        holds the workspace lock. Failed runs did not seal their evidence before either.
+        """
+        for run in self.catalog.unfinished_runs():
+            try:
+                changed = False
+                if self.store.run_root(run.id) is None:
+                    run.evidence_root = self._seal(run.id)
+                    changed = True
+                if run.status == "running":
+                    run.status = "interrupted"
+                    run.stats = {**run.stats, "error": "the process stopped before the run ended"}
+                    logger.warning("run %s did not end (its process was killed): marked as interrupted", run.id)
+                    changed = True
+                if changed:
+                    self.catalog.save_run(run)
+            except (OSError, sqlite3.Error, SourceDiscoveryError) as exc:  # housekeeping: runs go on
+                logger.warning("could not close the earlier run %s: %s", run.id, exc)
+
     async def _run(
         self,
         ordered: list[str],
@@ -347,6 +376,7 @@ class Pipeline:
         discoverers: Sequence[str] | None,
         top: int | None,
     ) -> RunResult:
+        self._close_unfinished_runs()
         run = RunInfo(
             id=new_run_id(),
             started_at=utcnow(),
@@ -384,7 +414,9 @@ class Pipeline:
                         result.verified_ids = [s.id for s in targets]
                     stats["http"] = dict(fetcher.stats)
             # The stages after verification go through every verified source, and the catalog
-            # grows with each run: they read the sources a page at a time.
+            # grows with each run: they read the sources a page at a time. They do not await:
+            # a run cancelled (SIGTERM) during one of them stops at the next of these yields.
+            await asyncio.sleep(0)
             if "rescore" in ordered and self.profile.verification.enabled:
                 fresh = set(result.verified_ids)
                 candidates: Iterable[Source] = (
@@ -396,14 +428,16 @@ class Pipeline:
                 judge = self.verification_engine(self.fetcher())
                 rescored = judge.reevaluate((s for s in candidates if s.id not in fresh), run.id)
                 stats["rescore"] = rescored.to_dict()
+            await asyncio.sleep(0)
             verified = self.catalog.source_ids(status=["verified"], order="uri")
             if "classify" in ordered and self.profile.classification.enabled:
                 stats["classify"] = self.classification_engine().run(self.catalog.iter_sources(verified), run.id)
+            await asyncio.sleep(0)
             if "prioritize" in ordered and self.profile.prioritization.enabled:
                 stats["prioritize"] = self.prioritization_engine().run(self.catalog.iter_sources(verified), run.id)
+            await asyncio.sleep(0)
             stats["catalog"] = self.catalog.status_counts()
-            root = self.store.seal_run(run.id)
-            run.evidence_root = root if root != _NO_EVIDENCE else None  # a rescore or a report adds none
+            run.evidence_root = self._seal(run.id)  # None for a rescore or a report: they add no evidence
             # Every source verified stores about 290 KB of raw artifacts (21 GB a year at 200 a
             # day): those no longer stored again or cited are deleted after a while.
             if self.profile.evidence.keep_artifacts_for and ("discover" in ordered or "verify" in ordered):
@@ -415,6 +449,7 @@ class Pipeline:
             run.stats = stats
             run.status = "completed"
             run.finished_at = utcnow()
+            await asyncio.sleep(0)
             if "report" in ordered and self.profile.reporting.enabled:
                 engine = self.reporting_engine()
                 report = engine.build(
@@ -425,11 +460,19 @@ class Pipeline:
                 stats["report"] = {"directory": str(output_dir), "files": [str(p) for p in result.report_files]}
             run.status = "completed"
         except BaseException as exc:
-            run.status = "failed"
-            stats["error"] = f"{type(exc).__name__}: {exc}"
+            # Stopped from outside (SIGTERM, Ctrl-C, cancelled: not an Exception), or failed.
+            run.status = "failed" if isinstance(exc, Exception) else "interrupted"
+            stats["error"] = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
             raise
         finally:
             run.finished_at = utcnow()
+            if run.status != "completed":
+                # What the run stored is sealed all the same, and verifies like the rest.
+                try:
+                    if self.store.run_root(run.id) is None:
+                        run.evidence_root = self._seal(run.id)
+                except Exception as exc:  # the store may be what failed
+                    logger.warning("could not seal the evidence of run %s: %s", run.id, exc)
             run.stats = stats
             self.catalog.save_run(run)
             result.stats = stats

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import gzip
 import hashlib
@@ -11,7 +12,16 @@ import pytest
 
 from source_discovery.core.errors import IntegrityError, StorageError
 from source_discovery.core.knowledge import KnowledgeBase
-from source_discovery.core.models import Candidate, EvidenceDraft, PriorityResult, Provenance, RunInfo, utcnow
+from source_discovery.core.models import (
+    Candidate,
+    EvidenceDraft,
+    PriorityResult,
+    Provenance,
+    RunInfo,
+    isoformat,
+    parse_datetime,
+    utcnow,
+)
 from source_discovery.core.plugin import PluginEnv
 from source_discovery.discovery.engine import candidate_to_source
 from source_discovery.evidence import base as evidence_base
@@ -267,7 +277,7 @@ class TestArtifactRetention:
     def test_a_store_from_before_retention_is_upgraded(self, tmp_path: Path) -> None:
         old = tmp_path / "old"
         (old / "evidence").mkdir(parents=True)
-        with sqlite3.connect(old / "evidence" / "evidence.sqlite") as db:
+        with contextlib.closing(sqlite3.connect(old / "evidence" / "evidence.sqlite")) as db, db:
             db.execute(
                 "CREATE TABLE artifacts (sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, media_type TEXT,"
                 " url TEXT, created_at TEXT NOT NULL)"
@@ -391,6 +401,19 @@ class TestCatalog:
         assert catalog.delete_source(source.id)
         assert catalog.get_source(source.id) is None
 
+    def test_a_time_on_the_second_is_earlier_than_later_in_that_second(self, catalog: Catalog) -> None:
+        # Times are compared as text, and Python wrote 12:00:00 without its fraction of zero:
+        # "12:00:00Z" came after "12:00:00.500000Z", and a source verified at 12:00:00.000
+        # was not "verified before" 12:00:00.500 (one time in a thousand; a flaky test).
+        on_the_second = dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt.timezone.utc)
+        later = on_the_second + dt.timedelta(milliseconds=500)
+        source, _ = catalog.upsert_source(candidate_to_source(Candidate(uri="https://example.org/")))
+        catalog.update_source_status(source.id, status="verified", last_verified=on_the_second)
+        assert [s.id for s in catalog.sources(verified_before=later)] == [source.id]
+        assert catalog.sources(verified_before=on_the_second) == []
+        assert isoformat(on_the_second) == "2026-01-01T12:00:00.000000Z"
+        assert parse_datetime(isoformat(on_the_second)) == on_the_second
+
     def test_results_labels_priorities(self, catalog: Catalog) -> None:
         source, _ = catalog.upsert_source(candidate_to_source(Candidate(uri="https://example.org/")))
         catalog.save_results(source.id, [result("license", "pass", 1.0)], "run-1")
@@ -458,5 +481,5 @@ class TestCatalog:
 
     def test_database_is_plain_sqlite(self, catalog: Catalog, tmp_path: Path) -> None:
         catalog.upsert_source(candidate_to_source(Candidate(uri="https://example.org/")))
-        with sqlite3.connect(tmp_path / "catalog.sqlite") as connection:
+        with contextlib.closing(sqlite3.connect(tmp_path / "catalog.sqlite")) as connection:
             assert connection.execute("SELECT count(*) FROM sources").fetchone()[0] == 1

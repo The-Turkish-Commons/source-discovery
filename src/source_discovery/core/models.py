@@ -22,13 +22,18 @@ def utcnow() -> dt.datetime:
     return now.replace(microsecond=(now.microsecond // 1000) * 1000)
 
 
-def isoformat(value: dt.datetime | None) -> str | None:
-    """Serialise a datetime as an ISO-8601 string in UTC with a ``Z`` suffix."""
+def isoformat(value: dt.datetime | None, timespec: str = "microseconds") -> str | None:
+    """Serialise a datetime as an ISO-8601 string in UTC with a ``Z`` suffix.
+
+    Always with six decimals (or as *timespec* says): the databases compare and sort these
+    strings as text, where ``12:00:00Z`` (Python leaves out a fraction of zero) came after
+    ``12:00:00.500000Z``.
+    """
     if value is None:
         return None
     if value.tzinfo is None:
         value = value.replace(tzinfo=dt.timezone.utc)
-    return value.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    return value.astimezone(dt.timezone.utc).isoformat(timespec=timespec).replace("+00:00", "Z")
 
 
 def parse_datetime(value: str | dt.datetime | None) -> dt.datetime | None:

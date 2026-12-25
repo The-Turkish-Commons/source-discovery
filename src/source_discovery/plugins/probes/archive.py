@@ -55,7 +55,7 @@ class ArchiveProbe(Probe):
                     {
                         "available": True,
                         "closest_url": closest.get("url"),
-                        "last_capture": isoformat(captured),
+                        "last_capture": isoformat(captured, "seconds"),
                     }
                 )
         else:
@@ -75,6 +75,6 @@ class ArchiveProbe(Probe):
                 if isinstance(rows, list) and len(rows) > 1 and rows[1]:
                     captured = _parse_timestamp(str(rows[1][0]))
                     if captured:
-                        data["first_capture"] = isoformat(captured)
+                        data["first_capture"] = isoformat(captured, "seconds")
                         data["age_days"] = (utcnow() - captured).days
         return self.draft(ctx, data, artifacts=artifacts, confidence=0.9 if data["available"] else 0.6)
