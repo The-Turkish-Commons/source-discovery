@@ -18,11 +18,12 @@ sdisc [GLOBAL OPTIONS] COMMAND [ARGS]
 | `-q, --quiet` | | errors only |
 | `--version` | | print the version |
 
-Exit codes: `0` success, `1` runtime failure (e.g. integrity problems, failed run),
-`2` configuration or usage errors (invalid profile, unknown plugin, bad rule), `130`
-stopped with Ctrl-C. A command stopped with SIGTERM (`systemctl stop`, or the service's
-time limit) prints `terminated` and ends by the signal (`143` in a shell). A run stopped
-either way is recorded as `interrupted`, and the evidence it stored is sealed.
+Exit codes: `0` success, `1` runtime failure (e.g. integrity problems, failed run, a full
+disk), `2` configuration or usage errors (invalid profile, unknown plugin, bad rule),
+`130` stopped with Ctrl-C. A command stopped with SIGTERM (`systemctl stop`, or the
+service's time limit) prints `terminated` and ends by the signal (`143` in a shell). A
+run stopped either way is recorded as `interrupted`, and the evidence it stored is
+sealed.
 
 ## Pipeline
 

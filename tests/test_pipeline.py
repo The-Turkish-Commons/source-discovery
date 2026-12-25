@@ -268,7 +268,7 @@ def test_a_killed_run_is_found_by_the_next_one(
 
     runs = {r.id: r for r in pipeline.catalog.runs()}
     assert runs[killed.id].status == "interrupted"
-    assert runs[killed.id].stats["error"] == "the process stopped before the run ended"
+    assert runs[killed.id].stats["error"] == "the run did not record its end"
     assert runs[failed.id].status == "failed"
     assert runs[stopped.id].status == "interrupted"
     assert "error" not in runs[stopped.id].stats
@@ -276,8 +276,8 @@ def test_a_killed_run_is_found_by_the_next_one(
         root = runs[earlier.id].evidence_root
         assert root is not None
         assert pipeline.store.run_root(earlier.id) == root
-    assert f"run {killed.id} did not end" in caplog.text
-    assert f"run {stopped.id} did not end" not in caplog.text
+    assert f"run {killed.id} did not record its end" in caplog.text
+    assert f"run {stopped.id} did not record its end" not in caplog.text
     integrity = pipeline.store.verify()
     assert integrity.ok, integrity.problems
     # Done once: the next run finds nothing to close.

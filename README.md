@@ -256,7 +256,9 @@ Docker, how to size it and how to back up the workspace.
   default rate limits.
 * Stored page bodies can contain personal data. Set `verification.store_bodies: false` if
   you do not need artefacts, restrict access to the workspace and apply the retention
-  rules of your jurisdiction (e.g. GDPR, KVKK). The privacy probe only stores masked
+  rules of your jurisdiction (e.g. GDPR, KVKK). Page bodies are deleted 90 days after they
+  were last stored (`evidence.keep_artifacts_for`), except the latest of each source
+  ([personal data](docs/evidence.md#personal-data)). The privacy probe only stores masked
   examples.
 
 ## Documentation

@@ -344,7 +344,7 @@ class Pipeline:
         return root if root != _NO_EVIDENCE else None
 
     def _close_unfinished_runs(self) -> None:
-        """Seal the evidence of the earlier runs that did not end, and mark the killed ones.
+        """Seal the evidence of the earlier runs that did not end, and mark those left running.
 
         A run killed outright (SIGKILL: out of memory, or still stopping when systemd gave up)
         stays "running" with its evidence unsealed, and none can be running while this one
@@ -358,8 +358,12 @@ class Pipeline:
                     changed = True
                 if run.status == "running":
                     run.status = "interrupted"
-                    run.stats = {**run.stats, "error": "the process stopped before the run ended"}
-                    logger.warning("run %s did not end (its process was killed): marked as interrupted", run.id)
+                    run.stats = {**run.stats, "error": "the run did not record its end"}
+                    logger.warning(
+                        "run %s did not record its end (its process was killed, or the disk was full):"
+                        " marked as interrupted",
+                        run.id,
+                    )
                     changed = True
                 if changed:
                     self.catalog.save_run(run)
