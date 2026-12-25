@@ -174,7 +174,17 @@ class HttpConfig(_Section):
     )
     verify_tls: bool = True
     trust_env: bool = Field(default=True, description="Honour HTTP(S)_PROXY environment variables.")
-    cache: bool = True
+    cache: bool = Field(
+        default=True, description="Share responses within a run (the probes of a source ask for the same URLs)."
+    )
+    cache_mb: float = Field(
+        default=48,
+        ge=0,
+        description=(
+            "Memory for shared responses; the least recently used are dropped first, and a response "
+            "larger than a quarter of it is not kept. The cache lives as long as the run."
+        ),
+    )
     headers: dict[str, str] = Field(default_factory=dict)
     headers_by_host: dict[str, dict[str, str]] = Field(default_factory=dict)
 

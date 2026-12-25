@@ -329,6 +329,10 @@ def _encode_host(raw_host: str) -> str:
         raise ValueError(f"invalid internationalised host: {raw_host!r}") from exc
 
 
+# A scheme without "//" ("mailto:", "javascript:"); "host:8080" is a port, not a scheme.
+_SCHEME_PREFIX = re.compile(r"^([a-z][a-z0-9+.-]*):(?![0-9])", re.IGNORECASE)
+
+
 def normalize_url(
     url: str,
     *,
@@ -342,6 +346,9 @@ def normalize_url(
     """
     text = url.strip()
     if default_scheme and "://" not in text:
+        other = _SCHEME_PREFIX.match(text)
+        if other:  # mailto:…, javascript:…, urn:…, http:example.org — not a host name
+            raise ValueError(f"unsupported URL scheme {other.group(1)!r} in {url!r}")
         text = f"{default_scheme}://{text.lstrip('/')}"
     parts = urlsplit(text)
     scheme = parts.scheme.lower()

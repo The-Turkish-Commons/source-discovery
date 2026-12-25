@@ -96,6 +96,23 @@ def test_sources_add_remove(runner: CliRunner) -> None:
     assert "exists" in invoke(runner, "sources", "add", "https://example.org/a").output
     invoke(runner, "sources", "remove", "https://example.org/a")
     assert "example.org" not in invoke(runner, "sources", "list").output
+    # Not a web address: a usage error, not a traceback, and nothing added.
+    refused = invoke(runner, "sources", "add", "mailto:someone@example.org", code=2)
+    assert "not a web address: unsupported URL scheme 'mailto'" in refused.output
+    assert "unsupported URL scheme" in invoke(runner, "evaluate", "ftp://example.org/x", code=2).output
+    assert "example.org" not in invoke(runner, "sources", "list").output
+
+
+def test_run_arguments_are_checked_before_the_run(runner: CliRunner) -> None:
+    refused = invoke(runner, "run", "--stages", "verify", "--source", "https://nowhere.example/", code=2)
+    assert "unknown source 'https://nowhere.example/'" in refused.output
+    refused = invoke(runner, "run", "--discoverer", "no_such_discoverer", code=2)
+    assert "unknown discoverer(s) 'no_such_discoverer'; the profile has: seeds" in refused.output
+    refused = invoke(
+        runner, "--set", "discovery.discoverers.seeds.enabled=false", "run", "--discoverer", "seeds", code=2
+    )
+    assert "disabled in the profile" in refused.output
+    assert json.loads(invoke(runner, "runs", "list", "--json").output) == []  # nothing was recorded
 
 
 def test_plugins_and_config(runner: CliRunner) -> None:

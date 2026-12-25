@@ -137,7 +137,7 @@ holds `catalog.sqlite`, `evidence/` and `reports/`.
 | `allow_private_hosts` | `[]` | host patterns exempt from the block, e.g. a local SearXNG at `127.0.0.1` |
 | `verify_tls` | `true` | TLS certificate verification |
 | `trust_env` | `true` | use proxy settings from the environment |
-| `cache` | `true` | cache responses within a run |
+| `cache`, `cache_mb` | `true`, `48` | share responses within a run (the probes of a source ask for the same URLs), in this much memory: the least recently used are dropped first, and a response larger than a quarter of it is not kept |
 | `headers`, `headers_by_host` | `{}` | extra request headers, globally or per host pattern |
 
 ### `data`

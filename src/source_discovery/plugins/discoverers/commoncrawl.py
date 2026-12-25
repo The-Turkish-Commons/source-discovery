@@ -56,7 +56,10 @@ class CommonCrawlDiscoverer(Discoverer):
         filters = list(self.params.filters)
         hosts: dict[str, dict[str, Any]] = {}
         emitted = 0
-        for pattern in self.params.patterns:
+        patterns = list(self.params.patterns)
+        for index, pattern in enumerate(patterns):
+            if ctx.unavailable(patterns[index:]):
+                break
             for page in range(self.params.max_pages):
                 params: list[tuple[str, Any]] = [
                     ("url", pattern),
@@ -71,7 +74,10 @@ class CommonCrawlDiscoverer(Discoverer):
                 if not result.ok:
                     if result.status in (400, 404):  # past the last page / no captures
                         break
-                    raise FetchError(f"{result.final_url}: {result.error or f'HTTP {result.status}'}")
+                    # The index server is often overloaded (504): the other patterns are still tried.
+                    ctx.failed(pattern, f"{result.final_url}: {result.error or f'HTTP {result.status}'}")
+                    break
+                ctx.succeeded()
                 lines = result.text().splitlines()
                 if not lines:
                     break

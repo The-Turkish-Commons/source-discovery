@@ -24,6 +24,7 @@ from source_discovery.classification.engine import ClassificationEngine
 from source_discovery.config.loader import LoadedProfile
 from source_discovery.config.schema import HttpConfig, RenderConfig
 from source_discovery.core.errors import ConfigError
+from source_discovery.core.hashing import manifest_root
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.languages import normalize_languages
 from source_discovery.core.models import Candidate, Provenance, RunInfo, Source, utcnow
@@ -40,6 +41,7 @@ from source_discovery.verification.engine import VerificationEngine
 
 __all__ = ["DEFAULT_STAGES", "STAGES", "Pipeline", "RunResult", "new_run_id", "resolve_workspace"]
 
+_NO_EVIDENCE = manifest_root([])  # the root of a run that recorded no evidence
 logger = logging.getLogger(__name__)
 
 STAGES = ("discover", "verify", "rescore", "classify", "prioritize", "report")
@@ -255,9 +257,25 @@ class Pipeline:
                 title=title,
                 provenance=Provenance(discoverer="manual", plugin="manual"),
             )
-            source = candidate_to_source(candidate, unit=unit, discoverer_id="manual")
+            try:
+                source = candidate_to_source(candidate, unit=unit, discoverer_id="manual")
+            except ValueError as exc:
+                raise ConfigError(f"not a web address: {exc}") from exc
             added.append(self.catalog.upsert_source(source, candidate.provenance))
         return added
+
+    def _check_discoverers(self, ids: Sequence[str]) -> None:
+        configured = {item.instance_id: item for item in self.profile.discovery.discoverers}
+        unknown = [i for i in ids if i not in configured]
+        if unknown:
+            names = ", ".join(map(repr, unknown))
+            raise ConfigError(f"unknown discoverer(s) {names}; the profile has: {', '.join(sorted(configured))}")
+        disabled = [i for i in ids if not configured[i].enabled]
+        if disabled:
+            raise ConfigError(
+                f"discoverer(s) {', '.join(map(repr, disabled))} disabled in the profile; enable with "
+                f"--set discovery.discoverers.{disabled[0]}.enabled=true"
+            )
 
     def resolve_sources(self, refs: Iterable[str]) -> list[Source]:
         sources = []
@@ -293,6 +311,11 @@ class Pipeline:
         unknown = [s for s in stages if s not in STAGES]
         if unknown:
             raise ConfigError(f"unknown stage(s): {', '.join(unknown)}")
+        # Usage errors are raised before a run is recorded (or anything discovered).
+        if source_refs:
+            self.resolve_sources(source_refs)
+        if discoverers:
+            self._check_discoverers(discoverers)
         with workspace_lock(self.workspace):
             return await self._run(
                 [s for s in STAGES if s in stages],
@@ -366,7 +389,8 @@ class Pipeline:
             if "prioritize" in ordered and self.profile.prioritization.enabled:
                 stats["prioritize"] = self.prioritization_engine().run(verified, run.id)
             stats["catalog"] = self.catalog.status_counts()
-            run.evidence_root = self.store.seal_run(run.id)
+            root = self.store.seal_run(run.id)
+            run.evidence_root = root if root != _NO_EVIDENCE else None  # a rescore or a report adds none
             run.stats = stats
             run.status = "completed"
             run.finished_at = utcnow()

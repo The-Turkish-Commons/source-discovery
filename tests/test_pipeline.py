@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -155,6 +156,8 @@ def test_rescore_uses_stored_evidence_only(
     assert after["priority"]["excluded"]
     # results cite the original evidence
     assert after["criteria"]["ai_optout"]["evidence"] == before["criteria"]["ai_optout"]["evidence"]
+    assert outcome.run.evidence_root  # the first run sealed its evidence
+    assert rescored.run.evidence_root is None  # the rescore recorded none: no root of nothing
 
 
 def test_single_source_and_stage_selection(make_pipeline: Callable[..., Pipeline]) -> None:
@@ -257,6 +260,48 @@ def test_custom_plugin_module(make_pipeline: Callable[..., Pipeline], tmp_path: 
     outcome = run(pipeline)
     rows = report_rows(pipeline, outcome.run.id)
     assert rows["open.example.org"]["criteria"]["host_length"]["status"] == "pass"
+
+
+def test_a_faulty_probe_is_reported_and_isolated(
+    make_pipeline: Callable[..., Pipeline], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    module_dir = tmp_path / "plugins"
+    module_dir.mkdir()
+    (module_dir / "sd_faulty_plugin.py").write_text(
+        "from typing import ClassVar\n"
+        "from source_discovery.verification.base import Criterion, Probe\n"
+        "class Faulty(Probe):\n"
+        "    name: ClassVar[str] = 'faulty'\n"
+        "    provides: ClassVar[str] = 'faulty'\n"
+        "    async def collect(self, ctx):\n"
+        "        raise RuntimeError('boom')\n"
+        "class NeedsFaulty(Criterion):\n"
+        "    name: ClassVar[str] = 'needs_faulty'\n"
+        "    description: ClassVar[str] = 'Uses the faulty probe.'\n"
+        "    requires: ClassVar[tuple[str, ...]] = ('faulty',)\n"
+        "    def evaluate(self, ctx):\n"
+        "        return self.missing(ctx, 'faulty') or self.result('pass', score=1.0)\n"
+        "def register_plugins(registry):\n"
+        "    registry.register(Faulty)\n"
+        "    registry.register(NeedsFaulty)\n"
+    )
+    pipeline = make_pipeline(
+        "default",
+        [
+            "plugins.modules=[sd_faulty_plugin]",
+            f"plugins.paths=[{module_dir}]",
+            "verification.criteria.needs_faulty.plugin=needs_faulty",
+        ],
+    )
+    with caplog.at_level(logging.WARNING, logger="source_discovery.verification.base"):
+        outcome = run(pipeline)
+    # The fault shows at the default log level, and only that criterion is affected.
+    assert any(
+        "probe faulty failed for https://open.example.org/: RuntimeError: boom" in r.message for r in caplog.records
+    )
+    rows = report_rows(pipeline, outcome.run.id)
+    assert rows["open.example.org"]["criteria"]["needs_faulty"]["status"] != "pass"
+    assert rows["open.example.org"]["criteria"]["license"]["status"] == "pass"
 
 
 @pytest.mark.parametrize("stage", ["nonsense"])
