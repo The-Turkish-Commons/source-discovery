@@ -183,6 +183,9 @@ All notable changes to this project are documented here. The format follows
   directly, as httpx does.
 * The Turkish Commons profile said an official work's licence was "behind a site-wide
   rights notice" also when no licence had been found, or the page not read.
+* With `reporting.enabled: false`, `report` and `evaluate --report` wrote no report and
+  said nothing about it. Reports asked for are now written; the setting, now documented,
+  turns off those of `run` and `rescore`.
 * Messages counted "1 days ago", "1 errors" and "1 sources"; a count of one now takes
   the singular, in verdicts and in the run summary.
 * The README did not mention JavaScript pages, scanned PDFs (OCR), documents, archives or

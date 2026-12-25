@@ -358,6 +358,7 @@ prioritization:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `enabled` | `true` | write reports at the end of `run` and `rescore`; `report` and `evaluate --report` write them anyway |
 | `output_dir` | `reports/{run_id}` | relative to the workspace; `{run_id}`, `{profile}`, `{date}` placeholders |
 | `title` | profile description | report title |
 | `include_excluded` | `true` | list gated sources too |

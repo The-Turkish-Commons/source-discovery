@@ -94,6 +94,24 @@ def test_full_run_with_reports_and_exports(runner: CliRunner, tmp_path: Path) ->
     assert report
 
 
+def test_reports_asked_for_are_written_with_reporting_off(runner: CliRunner, tmp_path: Path) -> None:
+    off = [
+        "--set",
+        "reporting.enabled=false",
+        "--set",
+        "discovery.discoverers.seeds.params.urls=[https://open.example.org/]",
+    ]
+    reports = tmp_path / "ws" / "reports"
+    invoke(runner, *off, "run")
+    invoke(runner, *off, "rescore")
+    assert not reports.exists()
+    assert "report:" in invoke(runner, *off, "report").output
+    assert (reports / "latest" / "report.html").exists()
+    written = {p.name for p in reports.iterdir()}
+    assert "report:" in invoke(runner, *off, "evaluate", "--report", "https://open.example.org/").output
+    assert len({p.name for p in reports.iterdir()} - written) == 1
+
+
 def test_evidence_prune(runner: CliRunner, web: MockWeb, tmp_path: Path) -> None:
     def change_page(label: str) -> None:
         web.add("open.example.org", "/", text(html_page("Open Library", paragraphs(TEXT_EN, label=label))))
