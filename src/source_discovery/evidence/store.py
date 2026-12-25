@@ -71,6 +71,20 @@ _LATEST_RECORDS = (
 )
 
 
+def _sync_directory(directory: Path) -> None:
+    """Make a new name in *directory* durable (where a directory can be opened, as on POSIX)."""
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 class LocalEvidenceStoreParams(Params):
     path: str = Field(default="evidence", description="Directory, relative to the workspace.")
     compress: bool = True
@@ -161,10 +175,15 @@ class LocalEvidenceStore(EvidenceStore):
                 try:
                     with os.fdopen(fd, "wb") as handle:
                         handle.write(payload)
+                        # On disk before the row that names it is committed: after a power
+                        # loss, a recorded artifact is never found empty.
+                        handle.flush()
+                        os.fsync(handle.fileno())
                     os.replace(tmp, path)
                 except BaseException:
                     Path(tmp).unlink(missing_ok=True)
                     raise
+                _sync_directory(path.parent)
             # Content stored again (a page that has not changed) is kept for another while, and
             # comes back if it had been pruned.
             cursor = self.db.execute(
