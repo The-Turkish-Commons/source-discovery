@@ -136,6 +136,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* Markup without closing brackets is read in linear time. The tag pattern for XML, TEI
+  and RDF files tried again at every `<` that no `>` followed, scanning to the end each
+  time: a 600 KB file of `a < b` took half a minute and a few MB took hours, while the
+  whole run waited (the event loop was blocked, so no time limit applied). archive.org
+  text pages (`<pre>`) and Office documents had the same pattern.
 * Memory: the responses shared within a run are kept in a bounded cache (`http.cache_mb`,
   48 MB, least recently used out first; a response over a quarter of it is not kept).
   Every response of a run was kept until its end, so memory grew with each source: a

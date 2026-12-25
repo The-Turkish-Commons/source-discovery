@@ -20,6 +20,8 @@ import zipfile
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
+from source_discovery.core.text import strip_tags
+
 if TYPE_CHECKING:
     from source_discovery.extract.ocr import OcrPlan
 
@@ -211,7 +213,7 @@ def _xml_text(xml: str, paragraphs: tuple[str, ...], breaks: tuple[str, ...], sp
         xml = re.sub(rf"<{tag}\b[^>]*/>", "\n", xml)
     for tag in spaces:
         xml = re.sub(rf"<{tag}\b[^>]*/>", " ", xml)
-    return html.unescape(re.sub(r"<[^>]+>", "", xml))
+    return html.unescape(strip_tags(xml, ""))
 
 
 def _natural(name: str) -> list[Any]:
