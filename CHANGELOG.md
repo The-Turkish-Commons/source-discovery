@@ -136,6 +136,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* A page served at a sitemap's address was reported as an unparseable sitemap, as if the
+  site's sitemap were broken. Resmî Gazete and Mevzuat answer `/sitemap.xml` with a page.
+  It is now reported as "not a sitemap: an HTML page". A sitemap served as `text/html`
+  is still read, because the page is recognised by its content.
 * The stages after verification no longer need memory in proportion to the catalog. The
   catalog grows by up to 6,000 verified sources a month at the default 200 verifications
   a day, and each of these stages held every verified source at once, the report several
