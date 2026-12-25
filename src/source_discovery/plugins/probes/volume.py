@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, ClassVar
 
 from pydantic import Field
@@ -14,8 +15,8 @@ from source_discovery.core.sitemaps import (
     parse_sitemap,
     parse_sitemap_details,
     parse_sitemap_languages,
+    read_sitemap,
 )
-from source_discovery.core.sitemaps import gunzip as _gunzip
 from source_discovery.core.urls import origin_of
 from source_discovery.verification.base import Probe, ProbeContext, path_language
 
@@ -122,16 +123,19 @@ class VolumeProbe(Probe):
             checked.append(entry)
             if not result.ok or not result.content:
                 continue
-            content = result.content
-            if content[:2] == b"\x1f\x8b":
-                content = _gunzip(content, self.params.max_sitemap_bytes)
-            try:
-                kind, locations, mods, news, languages = parse_sitemap_languages(content)
-            except Exception as exc:  # malformed XML, entities rejected by defusedxml …
+            try:  # in a thread: a large sitemap takes seconds to read
+                sitemap = await asyncio.to_thread(
+                    read_sitemap,
+                    result.content,
+                    limit=self.params.max_sitemap_bytes,
+                    complete=not result.truncated,
+                )
+            except Exception as exc:  # malformed XML or gzip stream, entities rejected by defusedxml …
                 entry["error"] = f"unparseable sitemap: {type(exc).__name__}"
                 continue
+            kind, locations, mods, news = sitemap.kind, sitemap.locations, sitemap.lastmods, sitemap.news
             artifacts.append(ref)
-            entry.update({"type": kind, "entries": len(locations), "truncated": result.truncated})
+            entry.update({"type": kind, "entries": len(locations), "truncated": not sitemap.complete})
             if news:
                 entry["news"] = True
                 news_sitemaps += 1
@@ -147,7 +151,7 @@ class VolumeProbe(Probe):
                         child_languages[code] = child_languages.get(code, 0) + 1
             else:
                 url_count += len(locations)
-                for code in languages:
+                for code in sitemap.languages:
                     if code:
                         page_languages[code] = page_languages.get(code, 0) + 1
                 if is_index:

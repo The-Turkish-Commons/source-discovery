@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import os
 import sqlite3
 import tempfile
 import threading
+import zlib
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, ClassVar
@@ -21,6 +23,11 @@ from source_discovery.core.plugin import Params
 from source_discovery.evidence.base import EvidenceStore, IntegrityReport, evidence_digest
 
 __all__ = ["LocalEvidenceStore"]
+
+#: What a damaged blob raises when it is decompressed: a cut stream (EOFError), a damaged one
+#: (zlib.error), a bad header or checksum (OSError).
+_DAMAGED = (OSError, EOFError, zlib.error)
+_PAGE = 500  # evidence records read at a time
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS evidence (
@@ -140,12 +147,24 @@ class LocalEvidenceStore(EvidenceStore):
         path = self._find_blob(sha256)
         if path is None:
             raise StorageError(f"artifact {sha256} not found")
-        data = path.read_bytes()
-        if path.suffix == ".gz":
-            data = gzip.decompress(data)
+        try:
+            data = path.read_bytes()
+            if path.suffix == ".gz":
+                data = gzip.decompress(data)
+        except _DAMAGED as exc:
+            raise IntegrityError(f"artifact {sha256} is unreadable: {exc}") from exc
         if self.params.verify_on_read and sha256_hex(data) != sha256:
             raise IntegrityError(f"artifact {sha256} is corrupted")
         return data
+
+    @staticmethod
+    def _blob_digest(path: Path) -> str:
+        """SHA-256 of a blob's content, read a megabyte at a time; raises what a damaged blob raises."""
+        digest = hashlib.sha256()
+        with gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb") as handle:
+            while chunk := handle.read(1 << 20):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     def has_artifact(self, sha256: str) -> bool:
         return self._find_blob(sha256) is not None
@@ -222,16 +241,24 @@ class LocalEvidenceStore(EvidenceStore):
         return [self._decode(r) for r in rows]
 
     def iter_evidence(self, run_id: str | None = None) -> Iterator[Evidence]:
-        sql = "SELECT record FROM evidence"
-        params: list[Any] = []
+        """Evidence records in the order they were stored, read a page at a time.
+
+        All records used to be read at once: a year of 200 sources a day is about 2 GB of
+        JSON, which the weekly integrity check and the exports held in memory.
+        """
+        sql = "SELECT rowid AS n, record FROM evidence WHERE rowid > ?"
         if run_id:
-            sql += " WHERE run_id = ?"
-            params.append(run_id)
-        sql += " ORDER BY retrieved_at, id"
-        with self._lock:
-            rows = self.db.execute(sql, params).fetchall()
-        for row in rows:
-            yield self._decode(row)
+            sql += " AND run_id = ?"
+        sql += " ORDER BY rowid LIMIT ?"
+        last = 0  # rowids start at 1
+        while True:
+            with self._lock:
+                rows = self.db.execute(sql, [last, *([run_id] if run_id else []), _PAGE]).fetchall()
+            for row in rows:
+                yield self._decode(row)
+            if len(rows) < _PAGE:
+                return
+            last = rows[-1]["n"]
 
     def count(self, run_id: str | None = None) -> int:
         with self._lock:
@@ -281,14 +308,12 @@ class LocalEvidenceStore(EvidenceStore):
             if path is None:
                 report.problems.append(f"artifact {sha}: missing")
                 continue
-            data = path.read_bytes()
             try:
-                if path.suffix == ".gz":
-                    data = gzip.decompress(data)
-            except OSError:
+                digest = self._blob_digest(path)
+            except _DAMAGED:  # a cut or damaged gzip stream raised EOFError or zlib.error, and stopped the check
                 report.problems.append(f"artifact {sha}: unreadable")
                 continue
-            if sha256_hex(data) != sha:
+            if digest != sha:
                 report.problems.append(f"artifact {sha}: content hash mismatch")
         with self._lock:
             if run_id:

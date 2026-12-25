@@ -52,6 +52,32 @@ def test_old_report_directories_are_deleted(make_pipeline: Callable[..., Pipelin
     assert (reports / outcome.run.id / "report.json").exists()
 
 
+def test_reports_hold_evidence_data_only_when_written(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    # Report rows held the data of all their evidence (most of a report's memory) though only
+    # a JSON reporter with include_evidence_data writes it; the JSON report was one string.
+    pipeline = make_pipeline("default")
+    outcome = run(pipeline)
+    engine = pipeline.reporting_engine()
+    report = engine.build(outcome.run, profile="default", profile_digest="d")
+    evidence = [ev for row in report.rows for ev in row.evidence.values()]
+    assert evidence
+    assert all(ev.data == {} for ev in evidence)
+    written = json.loads((pipeline.workspace / "reports" / outcome.run.id / "report.json").read_text())
+    assert written["rows"] == json.loads(json.dumps(report.to_dict()))["rows"]  # written row by row
+    assert len(engine.build(outcome.run, profile="default", profile_digest="d", top=1).rows) == 1
+
+    with_data = make_pipeline(
+        "default",
+        overrides=['reporting.reporters=[{"id": "json", "params": {"include_evidence_data": true, "indent": null}}]'],
+    )
+    run(with_data)
+    report = with_data.reporting_engine().build(None, profile="default", profile_digest="d")
+    assert any(ev.data for row in report.rows for ev in row.evidence.values())
+    (with_data.workspace / "compact").mkdir()
+    path = with_data.reporting_engine().reporters[0].write(report, with_data.workspace / "compact")[0]
+    assert path.read_text() == json.dumps(report.to_dict(include_evidence_data=True), ensure_ascii=False) + "\n"
+
+
 def test_default_profile(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
     pipeline = make_pipeline("default")
     assert pipeline.validate() == []

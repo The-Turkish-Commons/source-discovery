@@ -137,5 +137,13 @@ class Reporter(Plugin):
 
     kind: ClassVar[PluginKind] = PluginKind.REPORTER
 
+    def needs_evidence_data(self) -> bool:
+        """Whether this reporter reads the data of the rows' evidence (``row.evidence[kind].data``).
+
+        Rows carry their evidence without its data unless a reporter needs it: that data was
+        most of a report's memory. A reporter that does not override this gets it.
+        """
+        return True
+
     def write(self, report: ReportData, output_dir: Path) -> list[Path]:  # pragma: no cover
         raise NotImplementedError

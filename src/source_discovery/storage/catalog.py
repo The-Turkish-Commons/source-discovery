@@ -30,6 +30,7 @@ from source_discovery.core.models import (
     parse_datetime,
     utcnow,
 )
+from source_discovery.core.urls import equivalent_uris
 
 __all__ = ["Catalog"]
 
@@ -238,9 +239,21 @@ class Catalog:
 
     # -- sources ----------------------------------------------------------------
     def upsert_source(self, source: Source, provenance: Provenance | None = None) -> tuple[Source, bool]:
-        """Insert or update a source; returns the stored source and whether it is new."""
+        """Insert or update a source; returns the stored source and whether it is new.
+
+        A source stored under another spelling of its URI (see :func:`equivalent_uris`) is
+        that source: it is updated, and keeps its id and URI.
+        """
         with self.transaction() as db:
             row = db.execute("SELECT * FROM sources WHERE id = ?", (source.id,)).fetchone()
+            twins = equivalent_uris(source.uri) if row is None else []
+            if twins:
+                row = db.execute(
+                    f"SELECT * FROM sources WHERE uri IN ({', '.join('?' * len(twins))}) ORDER BY first_seen LIMIT 1",
+                    twins,
+                ).fetchone()
+                if row is not None:
+                    source = source.model_copy(update={"id": row["id"], "uri": row["uri"], "host": row["host"]})
             created = row is None
             if created:
                 db.execute(

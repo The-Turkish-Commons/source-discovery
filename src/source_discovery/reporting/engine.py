@@ -71,24 +71,30 @@ class ReportingEngine:
     ) -> ReportData:
         statuses = None if self.config.include_unverified else ["verified", "error"]
         sources = self.catalog.sources(status=statuses, order="priority")
+        # The data of the evidence (all of each source's latest records) was most of the
+        # memory of a report: 56 MB for 287 sources, which would not fit a few thousand.
+        with_data = any(reporter.needs_evidence_data() for reporter in self.reporters)
+        limit = top if top is not None else self.config.top
         rows: list[ReportRow] = []
         for source in sources:
+            if limit is not None and len(rows) >= limit:
+                break  # the rows past the limit were built and then dropped
             priority = self.catalog.priority(source.id)
             if priority is not None and priority.excluded and not self.config.include_excluded:
                 continue
+            evidence = self.store.latest(source.id)
+            if not with_data:
+                evidence = {kind: ev.model_copy(update={"data": {}}) for kind, ev in evidence.items()}
             rows.append(
                 ReportRow(
                     source=source,
                     priority=priority,
                     results=self.catalog.results(source.id),
                     labels=self.catalog.labels(source.id),
-                    evidence=self.store.latest(source.id),
+                    evidence=evidence,
                     discoveries=self.catalog.discoveries(source.id),
                 )
             )
-        limit = top if top is not None else self.config.top
-        if limit is not None:
-            rows = rows[:limit]
         title = self.config.title or f"Source Discovery report — {profile}"
         return ReportData(
             title=title,
