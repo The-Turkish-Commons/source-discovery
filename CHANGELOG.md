@@ -136,6 +136,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* A sitemap larger than 20 MB, compressed or not, or whose download was cut, was
+  "unparseable": its XML does not end. It is now read as it is parsed, keeps its entries
+  before the cut and is marked as cut short; no tree is built (a tree of a 20 MB sitemap
+  took about 120 MB, now under 10 MB), and it is read in a thread, out of the event loop.
+  A damaged gzip stream is an unparseable sitemap, not an error of the volume probe.
+* Files in archives and compressed streams are read only as far as their sample needs.
+  Up to 16 MB of decompressed text was converted whole for its first 40,000 characters,
+  in the engine's event loop: 150 MB and 2 s for a text or XML file, 6 s for an HTML
+  file, 20 s for a CSV file of 60,000 short rows (its cells were added up again for every
+  row). The text is the same; a top-level JSON array gives a row per item, as JSON Lines
+  do, where only its first 50 items were read.
 * Markup without closing brackets is read in linear time. The tag pattern for XML, TEI
   and RDF files tried again at every `<` that no `>` followed, scanning to the end each
   time: a 600 KB file of `a < b` took half a minute and a few MB took hours, while the
