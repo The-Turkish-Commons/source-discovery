@@ -29,6 +29,7 @@ The parameter tables of every probe and criterion are in
   [ai_optout](#ai_optout) · [license](#license) · [usage_rights](#usage_rights) ·
   [language](#language) · [quality](#quality) · [volume](#volume) · [privacy](#privacy) ·
   [access](#access) · [freshness](#freshness) · [domain](#domain) · [rule](#rule)
+* [Verifications cut short](#verifications-cut-short)
 * [Prioritisation](#prioritisation)
 
 ## Probes
@@ -373,6 +374,23 @@ If a restrictive condition cannot be decided (missing evidence) the result is
 `on_unknown`, never a later `pass`. When no condition holds, the result is `default`
 (automatic: `pass` if only fail/warn conditions are given, `fail` if only `pass_when` is
 given). Evidence the rule reads is collected automatically.
+
+## Verifications cut short
+
+A verification is cut short when the landing page cannot be fetched for a temporary
+reason (a timeout, a connection failure, HTTP 5xx or 429, robots.txt unavailable, a
+maintenance notice), or when its text is written by scripts and the browser cannot show
+it (a timeout, a browser error, a browser that cannot start). The criteria that need the
+page's text are then `unknown`, and an unknown licence only lowers the score: a source
+excluded for an "all rights reserved" notice would come back. So a criterion such a
+verification leaves `unknown` keeps the verdict of an earlier one, if it is a verdict
+(`pass`, `warn` or `fail`) not older than `verification.keep_verdicts_for` (90 days).
+Its message ends with when it was made and why it was not made again (`verdict of
+2026-12-01, not checked again: HTTP 503`), its details hold the reason (`kept`), and it
+cites the evidence it was made on. `rescore` does the same, so the next run does not undo
+it. The results about the failure itself, `availability` and `robots`, are the new
+ones. The source is verified again after `verification.retry_errors_after`, unless the
+browser could not start: that is not the source's doing.
 
 ## Prioritisation
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 from collections.abc import Callable
 from typing import Any
 
@@ -13,7 +14,7 @@ from source_discovery.config.loader import load_profile
 from source_discovery.config.schema import HttpConfig
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.langdetect import Detection, detect_language, prose_text
-from source_discovery.core.models import CriterionResult, Source
+from source_discovery.core.models import CriterionResult, Source, isoformat, utcnow
 from source_discovery.core.text import HtmlDocument, strip_shared_lines
 from source_discovery.extract import pdf_supported
 from source_discovery.http.fetcher import Fetcher
@@ -53,6 +54,12 @@ def source_of(pipeline: Pipeline, uri: str) -> Source:
     source = pipeline.catalog.get_source(uri)
     assert source is not None
     return source
+
+
+def is_excluded(pipeline: Pipeline, source_id: str) -> bool:
+    priority = pipeline.catalog.priority(source_id)
+    assert priority is not None
+    return priority.excluded
 
 
 def robots(web: MockWeb, host: str, sitemap: str | None = None) -> None:
@@ -345,6 +352,73 @@ def test_more_restrictive_statements_still_conflict(make_pipeline: Callable[...,
 
     assert license_.status.value == "warn"
     assert "conflicting" in license_.message
+
+
+@pytest.mark.parametrize("keep", ["90d", "0"])
+def test_a_page_down_for_now_does_not_undo_what_was_found(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, keep: str
+) -> None:
+    # A source excluded for its licence was let in when its page answered 503 once: the
+    # licence was unknown that time, and an unknown licence only lowers the score.
+    host = "sozluk.example.org"
+    uri = f"https://{host}/"
+    robots(web, host)
+    footer = "Copyright © 2026 Örnek Kurumu. Tüm hakları saklıdır."
+    page = html_page("Sözlük", paragraphs(TEXT_TR, 8), lang="tr", footer=footer)
+    down = {"now": False}
+
+    def landing(request: httpx.Request) -> httpx.Response:
+        if down["now"]:
+            return httpx.Response(503, text="busy")
+        return httpx.Response(200, text=page, headers={"content-type": "text/html; charset=utf-8"})
+
+    web.add(host, "/", landing)
+    pipeline = site_pipeline(make_pipeline, uri, extra=[f"verification.keep_verdicts_for={keep}"])
+    found = results_for(pipeline, uri)["license"]
+    assert found.status.value == "fail", found.message
+    source = source_of(pipeline, uri)
+    assert is_excluded(pipeline, source.id)
+
+    down["now"] = True
+    asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
+    results = pipeline.catalog.results(source.id)
+    assert source_of(pipeline, uri).last_error == "transient: HTTP 503"  # verified again after a day
+    assert results["availability"].status.value == "unknown"  # about the failure itself: this run's
+    assert "kept" not in results["availability"].details
+    excluded = is_excluded(pipeline, source.id)
+    if keep == "0":
+        assert results["license"].status.value == "unknown"
+        assert not excluded
+        return
+    license_ = results["license"]
+    assert license_.status.value == "fail"
+    assert license_.details["kept"] == {"message": found.message, "reason": "HTTP 503"}
+    assert (
+        license_.message == f"{found.message} (verdict of {found.evaluated_at:%Y-%m-%d}, not checked again: HTTP 503)"
+    )
+    assert license_.evidence == found.evidence  # what it was found in
+    assert results["usage_rights"].status.value == "fail"
+    assert excluded
+
+    # The next run judges the stored evidence again, the 503 the latest: still kept, once.
+    asyncio.run(pipeline.run(stages=["rescore", "prioritize"]))
+    assert pipeline.catalog.results(source.id)["license"].message == license_.message
+    assert is_excluded(pipeline, source.id)
+
+    # Not for ever: a verdict older than keep_verdicts_for is not kept.
+    with pipeline.catalog.transaction() as db:
+        old = isoformat(utcnow() - dt.timedelta(days=91))
+        db.execute("UPDATE criterion_results SET evaluated_at = ? WHERE source_id = ?", (old, source.id))
+    asyncio.run(pipeline.run(stages=["rescore", "prioritize"]))
+    assert pipeline.catalog.results(source.id)["license"].status.value == "unknown"
+
+    down["now"] = False  # back: judged afresh
+    asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
+    again = pipeline.catalog.results(source.id)["license"]
+    assert again.status.value == "fail"
+    assert "kept" not in again.details
+    assert source_of(pipeline, uri).last_error is None
+    assert is_excluded(pipeline, source.id)
 
 
 def test_official_works_go_to_review_not_exclusion(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

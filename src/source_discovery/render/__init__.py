@@ -44,6 +44,7 @@ class RenderedPage:
     status: int | None
     html: str
     error: str | None = None
+    error_kind: str | None = None  # "timeout", "browser" (an error of the browser or its connection)
     requests: int = 0  # requests the page made, apart from skipped resource types
     skipped: int = 0  # requests for resource types not loaded (images, fonts …)
     blocked: list[dict[str, str]] = field(default_factory=list)  # {"url", "type", "reason"}, the first ones
@@ -54,12 +55,22 @@ class RenderedPage:
     def ok(self) -> bool:
         return self.error is None and bool(self.html) and (self.status is None or 200 <= self.status < 400)
 
+    @property
+    def transient(self) -> bool:
+        """Failed for a reason that may pass: a timeout, a browser error, HTTP 5xx or 429."""
+        from source_discovery.http.fetcher import TRANSIENT_STATUSES
+
+        if self.error is not None:
+            return self.error_kind in ("timeout", "browser")
+        return self.status in TRANSIENT_STATUSES
+
     def summary(self) -> dict[str, Any]:
         return {
             "url": self.url,
             "final_url": self.final_url,
             "status": self.status,
             "error": self.error,
+            "transient": self.transient,
             "requests": self.requests,
             "skipped": self.skipped,
             "blocked": self.blocked_count,

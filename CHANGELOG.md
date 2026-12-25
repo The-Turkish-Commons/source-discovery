@@ -136,6 +136,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* A verification cut short could let in a source that was excluded. When the landing page
+  did not load (a timeout, HTTP 5xx) or the browser could not show it, the criteria that
+  need its text were unknown. So an "all rights reserved" licence became unknown, and an
+  unknown licence only lowers the score: sozluk.gov.tr went from excluded to tier D when
+  a render failed. Such criteria now keep their earlier verdict, for up to
+  `verification.keep_verdicts_for` (90 days), in `rescore` too. The message says when the
+  verdict was made and why it was not made again. A landing page the browser could not
+  show (a timeout, a browser error) is a temporary failure: the source is verified again
+  after `retry_errors_after`.
+* Hosts that `NO_PROXY` sends past the proxy were not checked for private addresses.
+  Behind a proxy the guard leaves names to the proxy, which resolves them. But httpx
+  connects to these hosts directly, at the address their name has locally, so a link to
+  an internal host (`NO_PROXY=.corp.example`) was followed. They are now resolved and
+  checked, as without a proxy.
+* The browser could use a different proxy from the other requests. With both
+  `HTTPS_PROXY` and `https_proxy` set, it used the first and httpx the second. It now
+  reads them as httpx does: the lower-case name first, then `ALL_PROXY`.
 * A page served at a sitemap's address was reported as an unparseable sitemap, as if the
   site's sitemap were broken. Resmî Gazete and Mevzuat answer `/sitemap.xml` with a page.
   It is now reported as "not a sitemap: an HTML page". A sitemap served as `text/html`

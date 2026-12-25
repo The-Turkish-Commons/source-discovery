@@ -150,6 +150,23 @@ def _proxy_configured() -> bool:
     )
 
 
+def _bypasses_proxy(host: str) -> bool:
+    """Whether ``NO_PROXY`` may send requests to *host* past the proxy, straight to its address.
+
+    As httpx reads it (``corp.example`` and ``.corp.example`` cover ``a.corp.example``), or
+    more: both variables, and a leading dot also covers ``corp.example`` itself.
+    """
+    for name in ("no_proxy", "NO_PROXY"):
+        for entry in os.environ.get(name, "").split(","):
+            entry = entry.strip().lower()
+            if entry == "*":
+                return True
+            entry = entry.split("://", 1)[-1].lstrip("*").lstrip(".")
+            if entry and ":" not in entry and (host == entry or host.endswith("." + entry)):
+                return True  # names only: addresses are checked whatever the proxy
+    return False
+
+
 def _retry_after(value: str | None) -> float | None:
     if not value:
         return None
@@ -242,7 +259,12 @@ class Fetcher:
         elif is_ip_address(lowered):
             if not ip_is_public(lowered):
                 error = f"address {host} is not public"
-        elif self._custom_resolver or not (self.config.trust_env and _proxy_configured()):
+        elif (
+            self._custom_resolver
+            or not (self.config.trust_env and _proxy_configured())
+            # NO_PROXY sends some hosts straight to the address a name resolves to here.
+            or _bypasses_proxy(lowered)
+        ):
             try:
                 addresses = await self._resolver(lowered)
             except (OSError, UnicodeError) as exc:

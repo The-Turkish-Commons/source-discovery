@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from source_discovery.config.schema import HttpConfig
+from source_discovery.http import fetcher as fetcher_module
 from source_discovery.http.fetcher import Fetcher
 from source_discovery.http.ratelimit import HostRateLimiter
 from tests.mockweb import MockWeb, public_resolver, text
@@ -112,6 +113,30 @@ def test_private_hosts_can_be_allowed_explicitly() -> None:
     web.add("127.0.0.1", "/search", text("{}", "application/json"))
     result = run(fetch(make(web, allow_private_hosts=["127.0.0.1"]), "http://127.0.0.1:8888/search", purpose="api"))
     assert result.ok
+
+
+def test_hosts_past_the_proxy_are_checked_for_private_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Behind a proxy the guard leaves names to the proxy, which resolves them. But NO_PROXY
+    # sends some hosts straight to the address their name has here: an internal host was
+    # fetched (a link to it in any page was enough).
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "localhost, .corp.example,*.svc.example,partner.example,10.0.0.0/8")
+    asked: list[str] = []
+
+    async def resolver(host: str) -> list[str]:
+        asked.append(host)
+        return ["10.0.0.5"]
+
+    monkeypatch.setattr(fetcher_module, "_system_resolver", resolver)
+    fetcher = Fetcher(HttpConfig())
+    for host in ("wiki.corp.example", "corp.example", "db.svc.example", "partner.example", "a.partner.example"):
+        assert "non-public address 10.0.0.5" in (run(fetcher.check_host(host)) or ""), host
+    for host in ("example.org", "notpartner.example"):
+        assert run(fetcher.check_host(host)) is None, host  # through the proxy, which resolves names
+    assert "example.org" not in asked
+    assert "notpartner.example" not in asked
 
 
 def test_too_many_redirects() -> None:
