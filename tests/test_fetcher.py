@@ -146,6 +146,25 @@ def test_cache_and_single_robots_fetch() -> None:
     assert web.paths_requested("a.example") == ["/robots.txt", "/"]
 
 
+def test_cache_keeps_the_most_recent_responses_within_its_budget() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    for name in "abcde":
+        web.add("a.example", f"/{name}", text(name * 2_500))  # 4,500 bytes counted each
+    web.add("a.example", "/big", text("x" * 4_000))  # more than a quarter of the budget: not kept
+
+    async def scenario() -> list[bool]:
+        async with make(web, cache_mb=0.02) as fetcher:  # 20,000 bytes
+            for name in "abcde":
+                await fetcher.fetch(f"https://a.example/{name}")
+            urls = ["/e", "/b", "/a", "/big", "/big"]  # a was dropped (least recently used) when e came in
+            return [(await fetcher.fetch(f"https://a.example{path}")).from_cache for path in urls]
+
+    assert run(scenario()) == [True, True, False, False, False]
+    assert web.paths_requested("a.example").count("/a") == 2
+    assert web.paths_requested("a.example").count("/big") == 2
+
+
 def test_response_time_leaves_out_our_waits() -> None:
     """The response time is the HTTP exchange: not robots.txt, the host's turn or retries."""
     web = MockWeb()

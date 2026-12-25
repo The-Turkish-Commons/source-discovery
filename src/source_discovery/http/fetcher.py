@@ -19,6 +19,7 @@ import logging
 import os
 import socket
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -57,6 +58,7 @@ _RETRY_STATUSES = {429, 502, 503, 504}
 _DEFAULT_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
 QueryParams = Mapping[str, Any] | Sequence[tuple[str, Any]]
+_CacheKey = tuple[str, str, tuple[tuple[str, str], ...]]
 
 
 @dataclass
@@ -189,7 +191,9 @@ class Fetcher:
         self._robots: dict[str, RobotsFetch] = {}
         self._robots_locks: dict[str, asyncio.Lock] = {}
         self._host_checks: dict[str, str | None] = {}
-        self._cache: dict[tuple[str, str, tuple[tuple[str, str], ...]], tuple[FetchResult, int]] = {}
+        # Responses shared within the run, least recently used first, within ``cache_mb``.
+        self._cache: OrderedDict[_CacheKey, tuple[FetchResult, int, int]] = OrderedDict()
+        self._cache_bytes = 0
         self.stats: dict[str, int] = {"requests": 0, "errors": 0, "cache_hits": 0, "robots_blocked": 0}
 
     # -- lifecycle ------------------------------------------------------------
@@ -410,8 +414,9 @@ class Fetcher:
             use_cache = False
         cache_key = (method, url, varying)
         if use_cache and cache_key in self._cache:
-            cached, cached_limit = self._cache[cache_key]
+            cached, cached_limit, _size = self._cache[cache_key]
             if not cached.truncated or cached_limit >= max_bytes:
+                self._cache.move_to_end(cache_key)
                 self.stats["cache_hits"] += 1
                 return FetchResult(**{**cached.__dict__, "from_cache": True})
 
@@ -485,8 +490,23 @@ class Fetcher:
         if result.error:
             self.stats["errors"] += 1
         if use_cache and result.error is None and result.status < 500:
-            self._cache[cache_key] = (result, max_bytes)
+            self._remember(cache_key, result, max_bytes)
         return result
+
+    def _remember(self, key: _CacheKey, result: FetchResult, max_bytes: int) -> None:
+        """Keep a response for the rest of the run, within ``cache_mb`` (least recently used out first)."""
+        budget = int(self.config.cache_mb * 1_000_000)
+        size = len(result.content) + 2_000  # headers and bookkeeping, roughly
+        previous = self._cache.pop(key, None)
+        if previous is not None:
+            self._cache_bytes -= previous[2]
+        if size > budget // 4:
+            return
+        self._cache[key] = (result, max_bytes, size)
+        self._cache_bytes += size
+        while self._cache_bytes > budget:
+            _key, (_result, _limit, dropped) = self._cache.popitem(last=False)
+            self._cache_bytes -= dropped
 
     async def _request_with_retries(
         self,
