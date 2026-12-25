@@ -145,6 +145,11 @@ All notable changes to this project are documented here. The format follows
   verdict was made and why it was not made again. A landing page the browser could not
   show (a timeout, a browser error) is a temporary failure: the source is verified again
   after `retry_errors_after`.
+* An opt-out in robots.txt was missed while robots.txt was unavailable. `ai_optout`
+  then found no refusal in the other signals, checked on nothing (the page is not
+  fetched without robots.txt), and passed, so an opted-out source got in. When
+  robots.txt or the landing page cannot be read, finding no refusal is now `unknown`, and
+  a verification cut short keeps the earlier verdict.
 * The private-network guard could be got round by DNS rebinding. It checked a name's
   addresses, and the HTTP client looked the name up again to connect, so a name could
   answer a public address first and then 169.254.169.254, the cloud metadata service.

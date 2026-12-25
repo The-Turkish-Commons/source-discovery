@@ -421,6 +421,46 @@ def test_a_page_down_for_now_does_not_undo_what_was_found(
     assert is_excluded(pipeline, source.id)
 
 
+def test_an_unreadable_robots_txt_does_not_lift_an_opt_out(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    # The opt-out is in robots.txt. When robots.txt answered 503, ai_optout passed on the
+    # signals left (none of them read: the page is not fetched then) and the source got in.
+    host = "yayin.example.org"
+    uri = f"https://{host}/"
+    rules = "".join(f"User-agent: {agent}\nDisallow: /\n\n" for agent in ("GPTBot", "CCBot", "Google-Extended"))
+    rules += "User-agent: *\nAllow: /\n"
+    down = {"now": False}
+
+    def robots_txt(request: httpx.Request) -> httpx.Response:
+        if down["now"]:
+            return httpx.Response(503, text="busy")
+        return httpx.Response(200, text=rules, headers={"content-type": "text/plain"})
+
+    web.add(host, "/robots.txt", robots_txt)
+    footer = "İçerik CC BY 4.0 lisansı ile sunulmaktadır."
+    web.add(host, "/", text(html_page("Yayın", paragraphs(TEXT_TR, 8), lang="tr", footer=footer)))
+    pipeline = site_pipeline(make_pipeline, uri)
+    found = results_for(pipeline, uri)["ai_optout"]
+    assert found.status.value == "fail", found.message
+    source = source_of(pipeline, uri)
+    assert is_excluded(pipeline, source.id)
+
+    down["now"] = True
+    asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
+    optout = pipeline.catalog.results(source.id)["ai_optout"]
+    assert optout.status.value == "fail"
+    assert optout.details["kept"]["reason"] == "not fetched: robots.txt returned HTTP 503"
+    assert is_excluded(pipeline, source.id)
+
+    # With no earlier verdict to keep: unknown, not a pass.
+    pipeline.profile.verification.keep_verdicts_for = 0
+    asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
+    optout = pipeline.catalog.results(source.id)["ai_optout"]
+    assert optout.status.value == "unknown"
+    assert optout.message == "no opt-out signal found, but robots.txt and the landing page could not be read"
+
+
 def test_official_works_go_to_review_not_exclusion(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
     host = "www.mevzuat.gov.tr"
     robots(web, host)

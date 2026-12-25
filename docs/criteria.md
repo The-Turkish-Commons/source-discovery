@@ -124,9 +124,11 @@ switch under `signals`:
 Signals combine like the aipref vocabulary: **any refusal wins**, otherwise any explicit
 permission is a pass, otherwise `no_signal` decides (default `pass` with score
 `no_signal_score`, so "nothing found" ranks below "explicitly allowed"). A refusal
-becomes `on_optout` (`fail` or `warn`), a payment condition `on_conditional`. Sources
-whose robots.txt could not be read are not silently treated as "no opt-out": the
-`unavailable` detail lists what could not be checked.
+becomes `on_optout` (`fail` or `warn`), a payment condition `on_conditional`. When
+robots.txt or the landing page could not be read (robots.txt unavailable, the page not
+fetched, HTTP 5xx, a maintenance notice), finding no refusal is `unknown`, not a pass:
+that is where sites say no. A [verification cut short](#verifications-cut-short) keeps
+the earlier verdict instead. The `unavailable` detail lists what could not be checked.
 
 The default profile reports opt-outs as warnings; `ai-training` makes them gates.
 
