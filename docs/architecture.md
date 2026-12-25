@@ -136,6 +136,15 @@ Rule criteria (`plugin: rule`) reference other criteria (`criteria.license.statu
 and are evaluated after them; dependencies are derived from the expression, and
 cycles are rejected when the profile is loaded.
 
+**Documents.** Archives and documents are opened by `extract`: zip and Parquet by range
+requests, compressed streams by their start, and documents (PDF, Office, EPUB) in a
+separate worker process limited in memory and CPU time, started in its own process
+group. The scanned pages of a PDF without a text layer are drawn by Poppler's `pdftoppm`
+and read by Tesseract, two programs the worker starts with the document on a pipe: they
+inherit its limits, and a timeout or a cancelled verification kills the whole group.
+`ProbeContext.extractor()` resolves once what OCR can do (programs, installed models of
+the wanted languages) and gives probes one way to extract documents.
+
 **Re-scoring.** `rescore` runs the second half only: it loads each source's latest
 stored evidence and evaluates the criteria again, without probes or network access.
 Changed parameters, rules and weights take effect immediately, and the new results

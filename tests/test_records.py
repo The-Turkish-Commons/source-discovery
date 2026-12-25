@@ -595,7 +595,10 @@ def test_zenodo_record_of_documents(make_pipeline: Callable[..., Pipeline], web:
     assert content.data["opened"][0]["pages"] == 3
     scanned_volume = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/51").id)["volume"]
     assert scanned_volume.status.value == "unknown"
-    assert scanned_volume.message == (f"no text layer: {len(scanned):,} bytes of scanned documents (text needs OCR)")
+    assert scanned_volume.message == (
+        f"no text layer: {len(scanned):,} bytes of scanned documents "
+        "(text needs OCR: turned off in verification.extraction.ocr)"
+    )
 
 
 def zenodo_search(web: MockWeb, hit: dict[str, Any]) -> None:

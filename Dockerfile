@@ -14,13 +14,16 @@ COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 # Optional dependencies to include: all (default), lang, extract, pdf, zstd, render, or none.
 # For JavaScript pages build with --build-arg EXTRAS=all,render: Chromium is then
-# installed too (about 400 MB more).
+# installed too (about 400 MB more). Scanned PDFs are read with Tesseract when the pdf
+# extra is included: --build-arg OCR_MODELS="tur eng deu" picks its models, "" none.
 ARG EXTRAS=all
 RUN if [ "$EXTRAS" = none ] || [ -z "$EXTRAS" ]; then spec=.; else spec=".[$EXTRAS]"; fi \
     && pip wheel --wheel-dir /wheels "$spec"
 
 FROM python:${PYTHON_VERSION}-slim
 ARG EXTRAS=all
+# Tesseract models for reading scanned PDFs (OCR), with Poppler; empty for none.
+ARG OCR_MODELS="eng tur"
 LABEL org.opencontainers.image.title="Source Discovery" \
       org.opencontainers.image.description="Discover, verify, evaluate and prioritise sources on the web, with verifiable evidence." \
       org.opencontainers.image.source="https://github.com/The-Turkish-Commons/source-discovery" \
@@ -32,6 +35,12 @@ ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
 RUN --mount=type=bind,from=build,source=/wheels,target=/wheels \
     if [ "$EXTRAS" = none ] || [ -z "$EXTRAS" ]; then spec=source-discovery; else spec="source-discovery[$EXTRAS]"; fi \
     && pip install --no-index --find-links /wheels "$spec" \
+    && if [ -n "$OCR_MODELS" ] && python -c "import pypdf" 2>/dev/null; then \
+         models=$(for m in $OCR_MODELS; do printf ' tesseract-ocr-%s' "$(echo "$m" | tr '[:upper:]_' '[:lower:]-')"; done) \
+         && apt-get update -qq \
+         && apt-get install -y -qq --no-install-recommends poppler-utils tesseract-ocr $models \
+         && rm -rf /var/lib/apt/lists/*; \
+       fi \
     && if python -c "import playwright" 2>/dev/null; then \
          python -m playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*; \
        fi \

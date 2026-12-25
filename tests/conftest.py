@@ -39,7 +39,8 @@ def make_pipeline(tmp_path: Path, web: MockWeb) -> Iterator[Callable[..., Pipeli
     ) -> Pipeline:
         # No browser unless a test brings its own renderer, whether or not Playwright is installed.
         kwargs.setdefault("renderer_factory", lambda fetcher, config: None)
-        items = ["http.per_host_delay=0", "http.retries=0"]
+        # No OCR unless a test turns it on, whether or not Tesseract is installed.
+        items = ["http.per_host_delay=0", "http.retries=0", "verification.extraction.ocr.enabled=false"]
         if seeds:
             items.append(f"discovery.discoverers.seeds.params.urls={SEED_URLS}")
         items += overrides or []
