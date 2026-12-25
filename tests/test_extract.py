@@ -9,6 +9,8 @@ import gzip
 import io
 import lzma
 import random
+import subprocess
+import sys
 import tarfile
 import zipfile
 from typing import Any
@@ -113,6 +115,19 @@ def test_isolated_extraction() -> None:
     assert broken.error
     inline = run(extract_isolated("a.pdf", data, isolate=False))
     assert inline.text == result.text
+
+
+def test_isolated_extraction_of_a_large_document() -> None:
+    # Sent to the worker in pieces: a piece lost or out of order would break the archive.
+    document = docfiles.docx(["Büyük belgenin sonunda okunan metin."])
+    with zipfile.ZipFile(io.BytesIO(document)) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    noise = random.Random(7).randbytes(6_000_000)  # incompressible: the file stays large
+    data = docfiles.zipped({"word/media/image1.bin": noise, **members}, compression=zipfile.ZIP_STORED)
+    assert len(data) > 6_000_000
+    result = run(extract_isolated("rapor.docx", data, timeout=30))
+    assert result.error is None, result.error
+    assert "Büyük belgenin sonunda okunan metin." in result.text
 
 
 # -- remote files ---------------------------------------------------------------------
@@ -240,6 +255,97 @@ def opened(name: str, data: bytes, **limits: Any) -> Any:
         )
     )
     return result, server
+
+
+def test_large_files_are_read_whole_one_slot_at_a_time() -> None:
+    documents = {f"rapor{i}.docx": docfiles.docx([f"Belge {i} metni."]) for i in range(3)}
+    held: set[str] = set()  # files between their first request and the end of their parsing
+    most = 0
+
+    def fetcher(name: str, data: bytes) -> Any:
+        inner = fake_fetch(RangeServer(data))
+
+        async def fetch(url: str, headers: Any, max_bytes: int) -> Any:
+            nonlocal most
+            held.add(name)
+            most = max(most, len(held))
+            await asyncio.sleep(0.01)  # the download takes a while
+            return await inner(url, headers, max_bytes)  # type: ignore[operator]
+
+        return fetch
+
+    async def extract(name: str, data: bytes) -> Any:
+        await asyncio.sleep(0.01)
+        held.discard(name)
+        return extract_document(name, data)
+
+    async def scenario(slots: int | None, large_file: int) -> int:
+        nonlocal most
+        most = 0
+        limits = OpenLimits(large_file=large_file, slots=asyncio.Semaphore(slots) if slots else None)
+        results = await asyncio.gather(
+            *(
+                open_remote(
+                    name,
+                    f"https://files.example/{name}",
+                    len(data),
+                    fetch=fetcher(name, data),
+                    extract=extract,
+                    limits=limits,
+                )
+                for name, data in documents.items()
+            )
+        )
+        assert [r.error for r in results] == [None, None, None]
+        return most
+
+    assert run(scenario(slots=1, large_file=100)) == 1
+    assert run(scenario(slots=None, large_file=100)) == 3  # without slots they are all held at once
+    assert run(scenario(slots=1, large_file=8_000_000)) == 3  # small files need no slot
+
+
+def test_document_of_unknown_size_takes_a_slot_only_when_large() -> None:
+    document = docfiles.docx(["Sayfada bağlantısı verilen belge."])
+
+    async def scenario(large_file: int, max_download: int) -> tuple[Any, bool]:
+        slots = asyncio.Semaphore(1)
+        held = False
+
+        async def extract(name: str, data: bytes) -> Any:
+            nonlocal held
+            held = slots.locked()
+            return extract_document(name, data)
+
+        limits = OpenLimits(large_file=large_file, max_download=max_download, slots=slots)
+        result = await open_remote(
+            "belge.docx",
+            "https://files.example/belge.docx",
+            None,  # the size is not known beforehand: a document linked from a page
+            fetch=fake_fetch(RangeServer(document)),  # type: ignore[arg-type]
+            extract=extract,
+            limits=limits,
+        )
+        return result, held
+
+    result, held = run(scenario(large_file=len(document), max_download=50_000_000))
+    assert result.error is None
+    assert held is False  # its size was learnt first: small enough to need no slot
+    result, held = run(scenario(large_file=len(document) - 1, max_download=50_000_000))
+    assert result.error is None
+    assert held is True
+    result, _held = run(scenario(large_file=100, max_download=100))
+    assert result.error == f"not downloaded: {len(document):,} bytes, more than the limit of 100"
+    assert result.unopened_bytes == len(document)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the OOM score is a Linux setting")
+def test_extraction_worker_is_the_first_to_go_when_memory_runs_out() -> None:
+    code = (
+        "from source_discovery.extract.worker import _expendable; _expendable(); "
+        "print(open('/proc/self/oom_score_adj').read())"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=60)
+    assert done.stdout.strip() == "1000"
 
 
 def test_open_zip_counts_text_members_without_downloading() -> None:

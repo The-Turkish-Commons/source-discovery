@@ -287,6 +287,14 @@ class RenderConfig(_Section):
     )
     max_requests: int = Field(default=80, ge=1, description="Requests one rendered page may make.")
     concurrency: int = Field(default=2, ge=1, description="Pages rendered at the same time (all sources).")
+    close_after: float = Field(
+        default=60.0,
+        ge=0,
+        description=(
+            "Seconds without a page to render after which the browser is closed, freeing its memory; "
+            "it starts again when a page needs it. 0 keeps it open until verification ends."
+        ),
+    )
     block_resources: list[str] = Field(
         default_factory=lambda: ["image", "media", "font", "stylesheet"],
         description="Resource types not loaded: they hold no text.",
@@ -441,6 +449,14 @@ class ReportingConfig(_Section):
     include_unverified: bool = False
     top: int | None = None
     latest_link: bool = Field(default=True, description="Maintain a 'reports/latest' copy.")
+    keep: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "Report directories kept: the newest of those named after their run (as by default, "
+            "'reports/{run_id}'); older ones are deleted when a report is written. 0 keeps all."
+        ),
+    )
     reporters: list[PluginInstance] = Field(default_factory=list)
 
 

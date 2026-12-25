@@ -35,7 +35,11 @@ def playwright_available() -> bool:
 
 
 class BrowserRenderer:
-    """Renders pages in one headless Chromium, started on first use."""
+    """Renders pages in one headless Chromium, started on first use.
+
+    The browser is closed after ``close_after`` seconds without a page to render (most
+    sources need none, and it holds a few hundred MB) and started again when needed.
+    """
 
     def __init__(self, fetcher: Fetcher, config: RenderConfig) -> None:
         self.fetcher = fetcher
@@ -46,7 +50,10 @@ class BrowserRenderer:
         self._browser: Any = None
         self._proxy: GuardProxy | None = None
         self._failed: str | None = None
-        self.stats: dict[str, int] = {"pages": 0, "errors": 0, "blocked_requests": 0}
+        self._active = 0  # pages being rendered or waiting to be
+        self._idle: asyncio.TimerHandle | None = None
+        self._closing: asyncio.Task[None] | None = None
+        self.stats: dict[str, int] = {"pages": 0, "errors": 0, "blocked_requests": 0, "starts": 0}
 
     async def _ensure_browser(self) -> Any:
         async with self._start_lock:
@@ -76,6 +83,7 @@ class BrowserRenderer:
                 if self.config.executable_path:
                     options["executable_path"] = self.config.executable_path
                 self._browser = await self._playwright.chromium.launch(**options)
+                self.stats["starts"] += 1
             except Exception as exc:  # no browser binary, missing system libraries …
                 self._failed = (
                     f"the browser could not start ({type(exc).__name__}: {_first_line(exc, 200)}); "
@@ -88,9 +96,28 @@ class BrowserRenderer:
             return self._browser
 
     async def render(self, url: str) -> RenderedPage:
-        browser = await self._ensure_browser()
-        async with self._slots:
-            return await self._render(browser, url)
+        self._active += 1
+        if self._idle is not None:
+            self._idle.cancel()
+            self._idle = None
+        try:
+            browser = await self._ensure_browser()
+            async with self._slots:
+                return await self._render(browser, url)
+        finally:
+            self._active -= 1
+            if not self._active and self._browser is not None and self.config.close_after > 0:
+                self._idle = asyncio.get_running_loop().call_later(self.config.close_after, self._close_if_idle)
+
+    def _close_if_idle(self) -> None:
+        self._idle = None
+        if not self._active and self._browser is not None and (self._closing is None or self._closing.done()):
+            self._closing = asyncio.ensure_future(self._close_idle())
+
+    async def _close_idle(self) -> None:
+        async with self._start_lock:
+            if not self._active:  # no page started meanwhile
+                await self._shutdown()
 
     async def _render(self, browser: Any, url: str) -> RenderedPage:
         from playwright.async_api import Error as PlaywrightError
@@ -166,6 +193,17 @@ class BrowserRenderer:
             self._playwright = None
 
     async def close(self) -> None:
+        if self._idle is not None:
+            self._idle.cancel()
+            self._idle = None
+        if self._closing is not None:
+            with contextlib.suppress(Exception):
+                await self._closing
+            self._closing = None
+        async with self._start_lock:
+            await self._shutdown()
+
+    async def _shutdown(self) -> None:
         if self._browser is not None:
             with contextlib.suppress(Exception):
                 await self._browser.close()

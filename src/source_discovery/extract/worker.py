@@ -6,7 +6,8 @@ Reads one JSON line with the request (``name``, ``max_chars``, ``max_pages``,
 limits its own memory and CPU time, and writes the
 :class:`~source_discovery.extract.documents.Extracted` result as JSON to stdout. A
 document that makes the parser exhaust a limit kills only this process; the OCR programs
-it starts inherit the limits.
+it starts inherit the limits. When the machine (or the service's cgroup) runs out of
+memory, the kernel ends this process first, not the engine.
 """
 
 from __future__ import annotations
@@ -27,7 +28,21 @@ def _limit(memory_mb: int, cpu_seconds: int) -> None:
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
 
 
+def _expendable() -> None:
+    """Be the first process the kernel ends when memory runs out, not the engine (Linux).
+
+    The OCR programs this worker starts inherit it. Raising one's own score needs no
+    privilege; elsewhere, or when /proc is not writable, nothing changes.
+    """
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
+            handle.write("1000")
+    except OSError:
+        pass
+
+
 def main() -> int:
+    _expendable()
     stream = sys.stdin.buffer
     request = json.loads(stream.readline().decode("utf-8"))
     data = stream.read()

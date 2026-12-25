@@ -18,6 +18,8 @@ Every number that was extrapolated instead of counted is marked (``exact=False``
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -52,6 +54,8 @@ class OpenLimits:
     max_chars: int = 40_000
     min_text_average: float = 20.0  # Parquet: average bytes of a string column's values to count as text
     prefer_languages: tuple[str, ...] = ()  # archive members in these languages are sampled first
+    large_file: int = 8_000_000  # a larger file read whole is read while holding one of `slots`
+    slots: asyncio.Semaphore | None = None  # limits the large files held in memory at once
 
 
 @dataclass
@@ -266,8 +270,9 @@ async def _open_zip(opened: OpenedFile, remote: RemoteFile, extract: ExtractFn, 
         chosen = min(fits, key=lambda m: (order.get(m.name, True), -m.size)) if fits else None
         if chosen is not None:
             try:
-                data, whole = await read_zip_member(remote, chosen, max_output=chosen.size)
-                extracted = await extract(chosen.name, data) if whole else None
+                async with _large_file_slot(limits, chosen.size):
+                    data, whole = await read_zip_member(remote, chosen, max_output=chosen.size)
+                    extracted = await extract(chosen.name, data) if whole else None
             except RemoteError as exc:
                 opened.error = f"{chosen.name}: {exc}"
         if chosen is None or extracted is None or extracted.error or not chosen.size:
@@ -408,15 +413,26 @@ async def _open_parquet(opened: OpenedFile, remote: RemoteFile, limits: OpenLimi
 
 
 # -- documents ------------------------------------------------------------------------
+def _large_file_slot(limits: OpenLimits, size: int | None) -> contextlib.AbstractAsyncContextManager[None]:
+    """What to hold while a file of *size* bytes (``None``: not known yet) is read whole and parsed."""
+    if limits.slots is None or (size is not None and size <= limits.large_file):
+        return contextlib.nullcontext()
+    return limits.slots
+
+
 async def _open_document(opened: OpenedFile, remote: RemoteFile, extract: ExtractFn, limits: OpenLimits) -> None:
+    if opened.size is None:  # a linked document: its first block (read anyway, and kept) tells
+        opened.size = await remote.ensure_size()
     size = opened.size
-    if size is not None and size > limits.max_download:
+    if size > limits.max_download:
         opened.unopened_bytes = size
         opened.error = f"not downloaded: {size:,} bytes, more than the limit of {limits.max_download:,}"
         _count(opened.unopened_formats, opened.name)
         return
-    data = await remote.download(limits.max_download)
-    _document_result(opened, await extract(opened.name, data), len(data), "")
+    async with _large_file_slot(limits, size):
+        data = await remote.download(limits.max_download)
+        extracted, length = await extract(opened.name, data), len(data)
+    _document_result(opened, extracted, length, "")
 
 
 def _document_result(opened: OpenedFile, extracted: Extracted, size: int, inner: str) -> None:

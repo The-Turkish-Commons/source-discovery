@@ -185,7 +185,8 @@ echo PLAYWRIGHT_BROWSERS_PATH=/opt/source-discovery/browsers | sudo tee -a /etc/
 ```
 
 A rendered page takes a few seconds (up to `render.timeout` plus `render.idle_timeout`),
-and the browser runs only while sources are being verified. Verifying the TDK
+and the browser runs only while pages need it: it is closed after a minute without one
+(`render.close_after`) and started again for the next. Verifying the TDK
 dictionary (five pages rendered, one at a time) peaked at about 480 MB for the engine
 and the browser together, against about 165 MB without rendering; at most
 `render.concurrency` pages (2) are open at once, and only pages that need it are
