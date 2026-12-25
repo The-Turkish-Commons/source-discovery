@@ -175,6 +175,11 @@ All notable changes to this project are documented here. The format follows
   JSON Lines reports are compressed (`reporting.compress_older`, default true), to about
   7 KB per source. The `latest` copy links to the newest files instead of copying them.
   6,000 sources now take about 2 GB.
+* Times are now written with six decimals. Python leaves out a fraction of zero, and the
+  databases compare times as text, where `12:00:00Z` came after `12:00:00.500000Z`. A
+  source verified in the first millisecond of a second was therefore not due again later
+  in that second. A record stored then also counted as newer than one stored later in
+  the same second. This hit one time in a thousand, and made a test flaky.
 * A run stopped by systemd (`systemctl stop`, or the 12-hour time limit) stayed
   "running" for ever. SIGTERM ended the process at once: the evidence the run had stored
   was never sealed, and the browser and the connections were not closed. In the Docker
