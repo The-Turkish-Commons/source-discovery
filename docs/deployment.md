@@ -42,6 +42,11 @@ core install without extras takes about 100 MB less. What makes the peak:
 * JavaScript rendering, when installed, adds a headless Chromium: about 250–300 MB for
   one page at a time, more with `verification.render.concurrency` above 1. It is
   closed after a minute without a page to render (`verification.render.close_after`).
+* The report, written at the end of a run, holds every verified source (the excluded
+  ones too, unless `reporting.include_excluded: false`): about 170 KB each while it is
+  written. The catalog grows with each run, to about 6,000 verified sources at 200
+  verifications a day and `verification.reverify_after: 30d`, so set `reporting.top` to
+  bound the report. The HTML and Markdown reports show at most 2,000 and 200 rows anyway.
 
 The service unit lets the service use 1.5 GB before the kernel slows it down and takes
 memory back (`MemoryHigh`), and 2 GB at most (`MemoryMax`); on a machine with less than
@@ -63,6 +68,8 @@ verification:
     memory_mb: 512
   render:
     concurrency: 1
+reporting:
+  top: 1000
 ```
 
 CPU is mostly idle: the engine waits for polite per-host delays.
@@ -75,8 +82,8 @@ its source is verified again: verifying the 200 sources of the run above once mo
 about 20 GB a year; a catalog of 1,000 sources verified again every 30 days
 (`verification.reverify_after`), about 3.5 GB. Plan the volume accordingly, or set
 `verification.store_bodies: false` to keep only evidence records. Reports take about
-11 MB per run for a catalog of 900 sources (and as much again for the `latest` copy);
-`reporting.keep` (30) bounds them.
+55 KB per reported source and run, and as much again for the `latest` copy:
+`reporting.keep` (30 runs) and `reporting.top` bound them.
 
 Throughput is limited by politeness, not hardware: with `per_host_delay: 1` and a dozen
 requests per source, verifying a few thousand sources per day is realistic.

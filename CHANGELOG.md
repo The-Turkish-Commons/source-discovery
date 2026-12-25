@@ -136,6 +136,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* A report needs less memory. It used to take 113 MB for 287 sources, and the catalog
+  keeps growing (about 6,000 verified sources after a month of daily runs). The same
+  report now takes 47 MB:
+  * Rows carried the data of each source's evidence. Only a JSON reporter with
+    `include_evidence_data` writes that data, so rows now leave it out unless a reporter
+    needs it (`Reporter.needs_evidence_data()`).
+  * The JSON report was built as one string. It is now written row by row; the document
+    is the same.
+  * `reporting.top` built every row and then dropped the ones past the limit. It now
+    stops at the limit, and `install.sh` sets it to 1,000 on machines with less than 2 GB.
 * `evidence verify` and the evidence exports read records a page at a time. They used to
   read every record at once, and a year of 200 sources a day is about 2 GB of JSON. The
   weekly integrity check is the main user: on 60,000 records, its peak fell from 146 MB

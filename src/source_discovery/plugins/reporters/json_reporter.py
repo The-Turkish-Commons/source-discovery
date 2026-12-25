@@ -24,12 +24,37 @@ class JsonReporter(Reporter):
     Params = JsonParams
     params: JsonParams
 
+    def needs_evidence_data(self) -> bool:
+        return self.params.include_evidence_data
+
     def write(self, report: ReportData, output_dir: Path) -> list[Path]:
+        """Write the header, then the rows one at a time: the same document as one ``json.dumps``
+        of :meth:`ReportData.to_dict`, without the dictionary and the string of all rows."""
         path = output_dir / self.params.filename
-        data = report.to_dict(include_evidence_data=self.params.include_evidence_data)
-        path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=self.params.indent, sort_keys=False) + "\n", encoding="utf-8"
-        )
+        indent = self.params.indent
+        head = json.dumps(report.header(), ensure_ascii=False, indent=indent)
+        with path.open("w", encoding="utf-8") as handle:
+            if not report.rows:
+                data = {**report.header(), "rows": []}
+                handle.write(json.dumps(data, ensure_ascii=False, indent=indent) + "\n")
+                return [path]
+            if indent is None:
+                handle.write(head[:-1] + ', "rows": [')
+                separator, end = ", ", "]}"
+            else:
+                pad = " " * indent
+                handle.write(f'{head[:-2]},\n{pad}"rows": [\n')
+                separator, end = ",\n", f"\n{pad}]\n}}"
+            for number, row in enumerate(report.rows):
+                text = json.dumps(
+                    row.to_dict(include_evidence_data=self.params.include_evidence_data),
+                    ensure_ascii=False,
+                    indent=indent,
+                )
+                if indent is not None:  # a row is two levels deep; JSON strings hold no line breaks
+                    text = "\n".join(pad * 2 + line for line in text.split("\n"))
+                handle.write((separator if number else "") + text)
+            handle.write(end + "\n")
         return [path]
 
 
@@ -45,6 +70,9 @@ class JsonLinesReporter(Reporter):
     version: ClassVar[str] = "1.0.0"
     Params = JsonLinesParams
     params: JsonLinesParams
+
+    def needs_evidence_data(self) -> bool:
+        return self.params.include_evidence_data
 
     def write(self, report: ReportData, output_dir: Path) -> list[Path]:
         path = output_dir / self.params.filename
