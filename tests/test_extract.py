@@ -12,6 +12,7 @@ import random
 import subprocess
 import sys
 import tarfile
+import tracemalloc
 import zipfile
 from typing import Any
 
@@ -85,6 +86,41 @@ def test_office_and_ebook_documents() -> None:
     assert book.pages == 2
     assert "Bir zamanlar." in book.text
     assert "Bölüm 2" in book.text
+
+
+def test_large_office_document_is_read_a_piece_at_a_time() -> None:
+    # 6 MB of shared strings: read whole, the part took several copies of itself (a 30 MB
+    # part made the worker use 340 MB); a piece at a time, the text and length are the same.
+    cells = [f"Satır {i}: Türkçe sözlük maddesi, ılık bir sonbahar günü üzüm topladık." for i in range(80_000)]
+    data = docfiles.xlsx(cells)
+    tracemalloc.start()
+    try:
+        result = extract_document("sozluk.xlsx", data, max_chars=1000)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    whole = "\n".join(cells)
+    assert result.error is None
+    assert result.text == whole[:1000]
+    assert result.total_chars == len(whole)
+    assert peak < 25_000_000, peak
+
+
+def test_spreadsheet_sheets_and_deleted_text() -> None:
+    row = "<table:table-row><table:table-cell><text:p>Hücredeki metin</text:p></table:table-cell></table:table-row>"
+    sheet = f'<table:table table:name="Sayfa{{}}"><table:table-column/>{row * 3}</table:table>'
+    content = f"<office:document-content><office:body><office:spreadsheet>{sheet.format(1)}{sheet.format(2)}"
+    ods = docfiles.zipped({"content.xml": content + "</office:spreadsheet></office:body></office:document-content>"})
+    result = extract_document("tablo.ods", ods)
+    assert result.pages == 2  # rows, columns and cells are not sheets
+    assert result.text.count("Hücredeki metin") == 6
+    # An empty (self-closing) deleted run removed everything up to the next deleted run.
+    body = (
+        "<w:p><w:r><w:delText/></w:r><w:r><w:t>Kalan metin.</w:t></w:r></w:p>"
+        "<w:p><w:del><w:r><w:delText>Silinen metin.</w:delText></w:r></w:del><w:r><w:t>Son.</w:t></w:r></w:p>"
+    )
+    docx = docfiles.zipped({"word/document.xml": f"<w:document><w:body>{body}</w:body></w:document>"})
+    assert extract_document("rapor.docx", docx).text == "Kalan metin.\nSon."
 
 
 def test_rtf_text() -> None:

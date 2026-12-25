@@ -9,7 +9,7 @@ import json
 import re
 from typing import Any
 
-from source_discovery.core.text import decode_bytes
+from source_discovery.core.text import decode_bytes, strip_tags
 
 # File extensions by what a record's file can say about its text.
 TEXT_EXTENSIONS = frozenset(
@@ -30,7 +30,6 @@ _META_FILE = re.compile(
     r"^(?:readme|license|licence|copying|citation|changelog|codemeta|metadata|notice|authors)\b", re.IGNORECASE
 )
 _JSON_STRING = re.compile(r'"((?:[^"\\]|\\.){20,})"')
-_TAG = re.compile(r"<[^>]+>")
 
 
 def file_role(name: str) -> str:
@@ -106,7 +105,7 @@ def file_text(name: str, body: str, *, max_chars: int, complete: bool = True) ->
         literals = (_unescape_literal(match.group(1)) for match in _RDF_LITERAL.finditer(body[: max_chars * 20]))
         return "\n".join(lit for lit in literals if any(ch.isalpha() for ch in lit))[:max_chars]
     if extension in ("xml", "tei", "sgml", "rdf", "owl"):
-        text = html.unescape(_TAG.sub(" ", body))
+        text = html.unescape(strip_tags(body))
     elif extension == "jsonld":
         return file_text("data.json", body, max_chars=max_chars, complete=complete)
     else:
