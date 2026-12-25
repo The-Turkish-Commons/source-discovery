@@ -12,11 +12,13 @@ are read with Tesseract when an :class:`~source_discovery.extract.ocr.OcrPlan` i
 
 from __future__ import annotations
 
+import codecs
 import html
 import io
 import logging
 import re
 import zipfile
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -42,7 +44,7 @@ DOCUMENT_KINDS: dict[str, str] = {
 }
 
 MAX_PART_BYTES = 30_000_000  # decompressed bytes read from one part of a zipped document
-_WS = re.compile(r"[ \t\u00a0]+")
+_WS = re.compile(r"[ \t\u00a0]{2,}|[\t\u00a0]")  # a lone space is left alone: no piece per word
 _BLANK_LINES = re.compile(r"\n\s*\n+")
 
 
@@ -199,14 +201,84 @@ def _read_scans(result: Extracted, data: bytes, plan: OcrPlan, max_chars: int) -
 
 
 # -- zipped XML (Office Open XML, OpenDocument, EPUB) -----------------------------
+_PIECE_CHARS = 1 << 18  # characters of a part's XML converted at a time
+_ODS_SHEET = re.compile(r"<table:table[\s/>]")  # not table:table-row, -column or -cell
+# Deleted text and field codes; a self-closing tag holds none (and must not reach the next closing one).
+_DELETED = re.compile(r"<w:(?:delText|instrText)\b[^>]*(?<!/)>.*?</w:(?:delText|instrText)>", re.DOTALL)
+
+
 def _read_part(archive: zipfile.ZipFile, name: str) -> str:
     with archive.open(name) as handle:
         data = handle.read(MAX_PART_BYTES)
     return data.decode("utf-8", errors="replace")
 
 
+def _part_pieces(archive: zipfile.ZipFile, name: str, paragraphs: tuple[str, ...]) -> Iterator[str]:
+    """The XML of a part (its first ``MAX_PART_BYTES``, as ``_read_part``), a piece at a time.
+
+    A piece ends after a paragraph, so no element that ``_xml_text`` converts is cut in two;
+    the pieces' texts make the text of the whole part. A part read whole took several copies
+    of itself: a spreadsheet's 30 MB of shared strings made the worker use 340 MB.
+    """
+    ends = [f"</{tag}>" for tag in paragraphs]
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    left = MAX_PART_BYTES
+    pending = ""
+    with archive.open(name) as handle:
+        while left > 0:
+            block = handle.read(min(_PIECE_CHARS, left))
+            if not block:
+                break
+            left -= len(block)
+            pending += decoder.decode(block)
+            if len(pending) >= _PIECE_CHARS:
+                cut = max((at + len(end) for end in ends if (at := pending.rfind(end)) >= 0), default=0)
+                if cut:  # else one long paragraph: it is read on
+                    yield pending[:cut]
+                    pending = pending[cut:]
+    pending += decoder.decode(b"", final=True)
+    if pending:
+        yield pending
+
+
+class _Text:
+    """A document's text added piece by piece and cleaned as ``clean()`` would clean it whole.
+
+    Only its first ``keep`` characters are kept; ``length`` counts all. The whitespace at the
+    end of a piece waits for the next one, so no run of it is cleaned in two halves.
+    """
+
+    def __init__(self, keep: int) -> None:
+        self.keep = keep
+        self.length = 0
+        self._kept: list[str] = []
+        self._kept_chars = 0
+        self._pending = ""
+        self._started = False
+
+    def add(self, text: str) -> None:
+        text = self._pending + text
+        head = text.rstrip()
+        self._pending = text[len(head) :]
+        if not self._started:
+            head = head.lstrip()
+            self._started = bool(head)
+        if not head:
+            return
+        out = _BLANK_LINES.sub("\n\n", _WS.sub(" ", head.replace("\r\n", "\n").replace("\r", "\n")))
+        self.length += len(out)
+        if self._kept_chars < self.keep:
+            out = out[: self.keep - self._kept_chars]
+            self._kept.append(out)
+            self._kept_chars += len(out)
+
+    @property
+    def text(self) -> str:
+        return "".join(self._kept)
+
+
 def _xml_text(xml: str, paragraphs: tuple[str, ...], breaks: tuple[str, ...], spaces: tuple[str, ...]) -> str:
-    xml = re.sub(r"<w:(?:delText|instrText)\b[^>]*>.*?</w:(?:delText|instrText)>", "", xml, flags=re.DOTALL)
+    xml = _DELETED.sub("", xml)
     for tag in paragraphs:
         xml = xml.replace(f"</{tag}>", "\n")
     for tag in breaks:
@@ -221,44 +293,54 @@ def _natural(name: str) -> list[Any]:
 
 
 def _zipped(kind: str, data: bytes, max_chars: int) -> Extracted:
+    text = _Text(max_chars)
+    count = None
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         names = archive.namelist()
-        texts: list[str] = []
-        count = None
+
+        def read(part: str, paragraphs: tuple[str, ...], breaks: tuple[str, ...], spaces: tuple[str, ...]) -> None:
+            text.add("\n\n")
+            for piece in _part_pieces(archive, part, paragraphs):
+                text.add(_xml_text(piece, paragraphs, breaks, spaces))
+
         if kind == "docx":
             notes = sorted((n for n in names if re.fullmatch(r"word/(?:footnotes|endnotes)\.xml", n)), key=_natural)
-            parts = ["word/document.xml", *notes]
-            for part in parts:
+            for part in ["word/document.xml", *notes]:
                 if part in names:
-                    texts.append(_xml_text(_read_part(archive, part), ("w:p",), ("w:br", "w:cr"), ("w:tab",)))
+                    read(part, ("w:p",), ("w:br", "w:cr"), ("w:tab",))
         elif kind in ("odt", "ods", "odp"):
             if "content.xml" in names:
-                xml = _read_part(archive, "content.xml")
-                count = len(re.findall(r"<table:table\b", xml)) or None if kind == "ods" else None
-                texts.append(_xml_text(xml, ("text:p", "text:h"), ("text:line-break",), ("text:tab", "text:s")))
+                sheets = 0
+                text.add("\n\n")
+                for piece in _part_pieces(archive, "content.xml", ("text:p", "text:h")):
+                    sheets += len(_ODS_SHEET.findall(piece))
+                    text.add(_xml_text(piece, ("text:p", "text:h"), ("text:line-break",), ("text:tab", "text:s")))
+                count = (sheets or None) if kind == "ods" else None
         elif kind == "xlsx":
-            sheets = [n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)]
-            count = len(sheets) or None
+            sheet_parts = [n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)]
+            count = len(sheet_parts) or None
             if "xl/sharedStrings.xml" in names:
-                texts.append(_xml_text(_read_part(archive, "xl/sharedStrings.xml"), ("si",), (), ()))
-            for sheet in sorted(sheets, key=_natural)[:20]:  # strings typed into cells directly
-                inline = re.findall(r"<is>(.*?)</is>", _read_part(archive, sheet), flags=re.DOTALL)
-                if inline:
-                    texts.append(_xml_text("</si>".join(inline) + "</si>", ("si",), (), ()))
+                read("xl/sharedStrings.xml", ("si",), (), ())
+            for sheet in sorted(sheet_parts, key=_natural)[:20]:  # strings typed into cells directly
+                text.add("\n\n")
+                for piece in _part_pieces(archive, sheet, ("row",)):
+                    inline = re.findall(r"<is>(.*?)</is>", piece, flags=re.DOTALL)
+                    if inline:
+                        text.add(_xml_text("</si>".join(inline) + "</si>", ("si",), (), ()))
         elif kind == "pptx":
             slides = sorted((n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)), key=_natural)
             count = len(slides) or None
             for slide in slides:
-                texts.append(_xml_text(_read_part(archive, slide), ("a:p",), ("a:br",), ("a:tab",)))
+                read(slide, ("a:p",), ("a:br",), ("a:tab",))
         elif kind == "epub":
             from source_discovery.core.text import HtmlDocument
 
             chapters = sorted((n for n in names if n.lower().endswith((".xhtml", ".html", ".htm"))), key=_natural)
             count = len(chapters) or None
             for chapter in chapters:
-                texts.append(HtmlDocument(_read_part(archive, chapter)).visible_text())
-    text = clean("\n\n".join(texts), 10**9)
-    return Extracted(text=text[:max_chars], kind=kind, pages=count, total_chars=len(text))
+                text.add("\n\n")
+                text.add(HtmlDocument(_read_part(archive, chapter)).visible_text())
+    return Extracted(text=text.text, kind=kind, pages=count, total_chars=text.length)
 
 
 # -- RTF --------------------------------------------------------------------------

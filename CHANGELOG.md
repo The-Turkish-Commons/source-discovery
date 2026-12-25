@@ -141,6 +141,12 @@ All notable changes to this project are documented here. The format follows
   time: a 600 KB file of `a < b` took half a minute and a few MB took hours, while the
   whole run waited (the event loop was blocked, so no time limit applied). archive.org
   text pages (`<pre>`) and Office documents had the same pattern.
+* Large word-processing documents, spreadsheets and presentations are read a piece at a
+  time. A part of one was read whole and copied several times over: a spreadsheet with
+  30 MB of shared strings made the document worker use 340 MB; it now takes 45 MB, for
+  the same text and count. An OpenDocument spreadsheet's rows, columns and cells were
+  counted as sheets, and an empty deleted run in a Word document (`<w:delText/>`)
+  removed the text up to the next deleted run.
 * Memory: the responses shared within a run are kept in a bounded cache (`http.cache_mb`,
   48 MB, least recently used out first; a response over a quarter of it is not kept).
   Every response of a run was kept until its end, so memory grew with each source: a
