@@ -213,6 +213,18 @@ class ReportingEngine:
             logger.info("compressed %d older reports (reporting.compress_older)", len(compressed))
         return compressed
 
+    def generated(self, profile: str) -> tuple[Path, list[Path]]:
+        """Where reports are written, and the directories there that reports made.
+
+        Those are the directories named after a run and ``latest``, as ``reporting.keep``
+        counts them; anything else in that place is not the reports' own.
+        """
+        root = self.output_dir(None, profile).parent
+        if not root.is_dir():
+            return root, []
+        made = [p for p in root.iterdir() if p.is_dir() and (p.name == "latest" or _RUN_DIRECTORY.fullmatch(p.name))]
+        return root, sorted(made)
+
     def prune(self, current: Path) -> list[Path]:
         """Delete the oldest report directories beside *current* beyond ``reporting.keep``.
 
