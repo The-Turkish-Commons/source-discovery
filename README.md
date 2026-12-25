@@ -33,6 +33,12 @@ without writing code, or your own plugins with a few lines of Python.
 * **Polite and safe by default.** robots.txt (RFC 9309) is honoured, requests are rate
   limited per host and honour `Crawl-delay` and `Retry-After`, private networks are
   blocked, response sizes are capped and XML is parsed with entity expansion disabled.
+* **Reads what a reader would.** Pages that scripts fill in are rendered in an optional
+  headless browser, under the same robots.txt and network rules. PDF, Word, OpenDocument
+  and EPUB files and archives (zip, gzip, tar, Parquet) are opened and sampled; scanned
+  PDFs are read with Tesseract OCR. On a multilingual site the version in a wanted
+  language (`hreflang`, `/tr/…`) is the one sampled. A check that a page down for now cut
+  short does not undo an earlier verdict.
 * **Zero cost.** Only free, key-less public APIs (Common Crawl, Wikidata, Zenodo, Hugging
   Face, DOAJ, Internet Archive, CKAN, OAI-PMH, your own SearXNG). Runs on a single small
   ARM64 or x86-64 VM such as an Oracle Cloud *Always Free* instance; SQLite and plain files,
@@ -87,7 +93,10 @@ pipx install "git+https://github.com/The-Turkish-Commons/source-discovery"
 pipx install "source-discovery[all] @ git+https://github.com/The-Turkish-Commons/source-discovery"
 ```
 
-The command is `source-discovery` (short alias: `sdisc`).
+The command is `source-discovery` (short alias: `sdisc`). Pages written by JavaScript
+need a browser (the `render` extra and Chromium) and scanned PDFs need Tesseract: both are
+optional, see [JavaScript pages](docs/deployment.md#javascript-pages) and
+[scanned documents](docs/deployment.md#scanned-documents-ocr).
 
 Evaluate a few sites right away with a built-in profile:
 
@@ -113,6 +122,10 @@ robots        pass    1.00   allowed for SourceDiscoveryBot (Allow: /)
 usage_rights  pass    1.00   ai_training: permitted by CC-BY-4.0 (conditions: attribution)
 volume        pass    0.08   estimated 925,250 text_bytes
 ```
+
+The built-in profiles want English text. For another language, set it for sampling and
+for the `language` criterion:
+`--set vars.languages=[tr] --set verification.criteria.language.params.languages=[tr]`.
 
 Start a project of your own:
 

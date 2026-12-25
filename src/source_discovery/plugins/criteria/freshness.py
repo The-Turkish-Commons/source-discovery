@@ -11,6 +11,7 @@ from source_discovery.config.schema import parse_duration
 from source_discovery.core.dates import parse_any_datetime
 from source_discovery.core.models import CriterionResult, Status, utcnow
 from source_discovery.core.plugin import Params
+from source_discovery.core.text import counted
 from source_discovery.verification.base import Criterion, CriterionContext
 
 
@@ -65,7 +66,7 @@ class FreshnessCriterion(Criterion):
         half_life = max(_seconds(self.params.half_life), 1.0)
         score = math.pow(0.5, age / half_life)
         details = {"date": best[1].isoformat(), "origin": best[0], "age_days": round(age / 86400, 1)}
-        message = f"updated {details['age_days']:.0f} days ago ({best[0]})"
+        message = f"updated {counted(round(age / 86400), 'day')} ago ({best[0]})"
         if age > _seconds(self.params.max_age):
             return self.result(
                 self.params.on_stale,

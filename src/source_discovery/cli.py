@@ -31,6 +31,7 @@ from source_discovery.core.errors import ConfigError, ExpressionError, PluginErr
 from source_discovery.core.hashing import to_jsonable
 from source_discovery.core.models import isoformat
 from source_discovery.core.plugin import PluginKind, PluginRegistry
+from source_discovery.core.text import counted
 from source_discovery.core.yamlio import safe_dump
 from source_discovery.pipeline import DEFAULT_STAGES, STAGES, Pipeline, RunResult, resolve_workspace
 
@@ -217,23 +218,23 @@ def print_run(result: RunResult, *, as_json: bool) -> None:
     if "discover" in stats:
         d = stats["discover"]
         click.echo(
-            f"  discover:   {d.get('emitted', 0)} candidates, {d.get('new', 0)} new, "
-            f"{len(d.get('errors', []))} discoverer errors"
+            f"  discover:   {counted(d.get('emitted', 0), 'candidate')}, {d.get('new', 0)} new, "
+            f"{counted(len(d.get('errors', [])), 'discoverer error')}"
         )
         for error in d.get("errors", [])[:5]:
             click.echo(f"    ! {error[:160]}")
     if "verify" in stats:
         v = stats["verify"]
-        click.echo(f"  verify:     {v.get('verified', 0)} verified, {v.get('errors', 0)} errors")
+        click.echo(f"  verify:     {v.get('verified', 0)} verified, {counted(v.get('errors', 0), 'error')}")
     if "rescore" in stats:
         r = stats["rescore"]
-        click.echo(f"  rescore:    {r.get('verified', 0)} sources re-judged from stored evidence")
+        click.echo(f"  rescore:    {counted(r.get('verified', 0), 'source')} re-judged from stored evidence")
     if "classify" in stats:
-        click.echo(f"  classify:   {stats['classify'].get('classified', 0)} sources")
+        click.echo(f"  classify:   {counted(stats['classify'].get('classified', 0), 'source')}")
     if "prioritize" in stats:
         tiers = ", ".join(f"{k}: {v}" for k, v in sorted(stats["prioritize"].get("tiers", {}).items()))
         suffix = f" ({tiers})" if tiers else ""
-        click.echo(f"  prioritize: {stats['prioritize'].get('prioritized', 0)} sources{suffix}")
+        click.echo(f"  prioritize: {counted(stats['prioritize'].get('prioritized', 0), 'source')}{suffix}")
     prune = stats.get("prune") or {}
     if prune.get("artifacts"):
         click.echo(f"  prune:      {prune['artifacts']} old artifact(s) deleted, {prune['bytes'] / 1e6:.1f} MB freed")

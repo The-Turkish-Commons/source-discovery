@@ -170,6 +170,11 @@ All notable changes to this project are documented here. The format follows
   directly, as httpx does.
 * The Turkish Commons profile said an official work's licence was "behind a site-wide
   rights notice" also when no licence had been found, or the page not read.
+* Messages counted "1 days ago", "1 errors" and "1 sources"; a count of one now takes
+  the singular, in verdicts and in the run summary.
+* The README did not mention JavaScript pages, scanned PDFs (OCR), documents, archives or
+  multilingual sites, nor that the built-in profiles want English text; the Turkish
+  README also lacked the note that page bodies are deleted after 90 days.
 * A page served at a sitemap's address was reported as an unparseable sitemap, as if the
   site's sitemap were broken. Resmî Gazete and Mevzuat answer `/sitemap.xml` with a page.
   It is now reported as "not a sitemap: an HTML page". A sitemap served as `text/html`
