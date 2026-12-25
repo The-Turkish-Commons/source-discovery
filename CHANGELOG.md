@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+* Old reports are deleted: `reporting.keep` (30) report directories are kept, the newest
+  of those named after their run. A daily run wrote 11 MB of reports for a catalog of 900
+  sources, more as it grows, and none were ever removed.
 * Archives and documents are opened (`source_discovery.extract`,
   `verification.extraction`). Zip archives and Parquet files are read by HTTP range
   requests: their central directory or footer gives the exact size of the text inside,

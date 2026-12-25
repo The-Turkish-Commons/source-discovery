@@ -441,6 +441,14 @@ class ReportingConfig(_Section):
     include_unverified: bool = False
     top: int | None = None
     latest_link: bool = Field(default=True, description="Maintain a 'reports/latest' copy.")
+    keep: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "Report directories kept: the newest of those named after their run (as by default, "
+            "'reports/{run_id}'); older ones are deleted when a report is written. 0 keeps all."
+        ),
+    )
     reporters: list[PluginInstance] = Field(default_factory=list)
 
 

@@ -39,6 +39,19 @@ def report_rows(pipeline: Pipeline, run_id: str) -> dict[str, dict[str, Any]]:
     return {row["source"]["host"]: row for row in report["rows"]}
 
 
+def test_old_report_directories_are_deleted(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    pipeline = make_pipeline("default", overrides=["reporting.keep=3"])
+    reports = pipeline.workspace / "reports"
+    older = [f"2026120{day}T020000Z-{day:06x}" for day in range(1, 6)]  # five earlier runs
+    for name in [*older, "notes", "2026-12-01"]:  # and directories that are not run reports
+        (reports / name).mkdir(parents=True)
+        (reports / name / "report.md").write_text("#")
+    outcome = run(pipeline)
+    kept = sorted(p.name for p in reports.iterdir())
+    assert kept == sorted([*older[-2:], outcome.run.id, "notes", "2026-12-01", "latest"])
+    assert (reports / outcome.run.id / "report.json").exists()
+
+
 def test_default_profile(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
     pipeline = make_pipeline("default")
     assert pipeline.validate() == []

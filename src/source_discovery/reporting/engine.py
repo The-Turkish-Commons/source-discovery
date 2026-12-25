@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,10 @@ from source_discovery.storage.catalog import Catalog
 __all__ = ["ReportingEngine"]
 
 logger = logging.getLogger(__name__)
+
+# The name of a report directory named after its run (``reports/{run_id}``), or after the
+# time it was written when there was no run: only these are deleted by ``reporting.keep``.
+_RUN_DIRECTORY = re.compile(r"\d{8}T\d{6}Z(?:-[0-9a-f]+)?")
 
 DEFAULT_REPORTERS = ("json", "csv", "markdown", "html")
 
@@ -121,4 +126,30 @@ class ReportingEngine:
                 for path in written:
                     if path.is_file() and path.parent == output_dir:
                         shutil.copy2(path, latest / path.name)
+        if self.config.keep and written:
+            self.prune(output_dir)
         return written
+
+    def prune(self, current: Path) -> list[Path]:
+        """Delete the oldest report directories beside *current* beyond ``reporting.keep``.
+
+        Only directories named after a run (as ``reports/{run_id}`` names them) are
+        counted and deleted, never *current*, ``latest`` or anything else; run names start
+        with their UTC time, so they sort from the oldest.
+        """
+        if not self.config.keep or not current.parent.is_dir():
+            return []
+        runs = sorted(p for p in current.parent.iterdir() if p.is_dir() and _RUN_DIRECTORY.fullmatch(p.name))
+        removed: list[Path] = []
+        for path in runs[: max(0, len(runs) - self.config.keep)]:
+            if path.resolve() == current.resolve():
+                continue
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                logger.warning("could not delete the old report directory %s: %s", path, exc)
+                continue
+            removed.append(path)
+        if removed:
+            logger.info("deleted %d old report directories (reporting.keep: %d)", len(removed), self.config.keep)
+        return removed

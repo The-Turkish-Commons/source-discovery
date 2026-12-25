@@ -355,6 +355,7 @@ prioritization:
 | `include_unverified` | `false` | list sources without results |
 | `top` | none | limit to the N best sources |
 | `latest_link` | `true` | keep a copy in `reports/latest` |
+| `keep` | `30` | report directories kept: when a report is written, the oldest of those named after their run (`reports/{run_id}`) beyond this number are deleted; other directories are never touched; `0` keeps all |
 | `reporters` | json, jsonl, csv, markdown, html | reporter instances |
 
 ### `evidence`
