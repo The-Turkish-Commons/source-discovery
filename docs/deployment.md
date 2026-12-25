@@ -318,7 +318,7 @@ or copy them: `rsync -a your-vm:/var/lib/source-discovery/workspace/reports/late
 
 **Backups.** The workspace is plain files: `catalog.sqlite`, `evidence/evidence.sqlite`
 and the `evidence/blobs/` tree (immutable, content-addressed: incremental backups are
-cheap). Back up between runs, or take consistent SQLite copies while a run is going:
+cheap; without `--delete`, `rsync` keeps the artefacts pruned since in the backup). Back up between runs, or take consistent SQLite copies while a run is going:
 
 ```bash
 cd /var/lib/source-discovery/workspace
@@ -344,6 +344,14 @@ and list it under `data.ai_agents`.
 
 **Integrity.** The weekly verify timer fails visibly (`systemctl --failed`) if any
 evidence record, artefact or run root no longer matches its digest.
+
+**Stopping a run.** `sudo systemctl stop source-discovery.service` sends SIGTERM, as the
+12-hour limit (`TimeoutStartSec`) does. The run stops within seconds while it verifies;
+in the stages after verification, which do not wait on the network, at the end of the
+current one. It is recorded as `interrupted`, the evidence it stored is sealed, the
+browser and the connections are closed, and the next run goes on from the catalog. A run
+killed outright (over `MemoryMax`, or not stopped within 90 seconds of SIGTERM) cannot do
+that: the next run seals its evidence, marks it `interrupted` and logs a warning.
 
 ## Hardening
 

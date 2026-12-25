@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import gzip
 import hashlib
@@ -267,7 +268,7 @@ class TestArtifactRetention:
     def test_a_store_from_before_retention_is_upgraded(self, tmp_path: Path) -> None:
         old = tmp_path / "old"
         (old / "evidence").mkdir(parents=True)
-        with sqlite3.connect(old / "evidence" / "evidence.sqlite") as db:
+        with contextlib.closing(sqlite3.connect(old / "evidence" / "evidence.sqlite")) as db, db:
             db.execute(
                 "CREATE TABLE artifacts (sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, media_type TEXT,"
                 " url TEXT, created_at TEXT NOT NULL)"
@@ -458,5 +459,5 @@ class TestCatalog:
 
     def test_database_is_plain_sqlite(self, catalog: Catalog, tmp_path: Path) -> None:
         catalog.upsert_source(candidate_to_source(Candidate(uri="https://example.org/")))
-        with sqlite3.connect(tmp_path / "catalog.sqlite") as connection:
+        with contextlib.closing(sqlite3.connect(tmp_path / "catalog.sqlite")) as connection:
             assert connection.execute("SELECT count(*) FROM sources").fetchone()[0] == 1
