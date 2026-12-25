@@ -96,6 +96,11 @@ def test_sources_add_remove(runner: CliRunner) -> None:
     assert "exists" in invoke(runner, "sources", "add", "https://example.org/a").output
     invoke(runner, "sources", "remove", "https://example.org/a")
     assert "example.org" not in invoke(runner, "sources", "list").output
+    # Not a web address: a usage error, not a traceback, and nothing added.
+    refused = invoke(runner, "sources", "add", "mailto:someone@example.org", code=2)
+    assert "not a web address: unsupported URL scheme 'mailto'" in refused.output
+    assert "unsupported URL scheme" in invoke(runner, "evaluate", "ftp://example.org/x", code=2).output
+    assert "example.org" not in invoke(runner, "sources", "list").output
 
 
 def test_plugins_and_config(runner: CliRunner) -> None:

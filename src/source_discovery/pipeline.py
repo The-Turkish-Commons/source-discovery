@@ -255,7 +255,10 @@ class Pipeline:
                 title=title,
                 provenance=Provenance(discoverer="manual", plugin="manual"),
             )
-            source = candidate_to_source(candidate, unit=unit, discoverer_id="manual")
+            try:
+                source = candidate_to_source(candidate, unit=unit, discoverer_id="manual")
+            except ValueError as exc:
+                raise ConfigError(f"not a web address: {exc}") from exc
             added.append(self.catalog.upsert_source(source, candidate.provenance))
         return added
 
