@@ -304,6 +304,40 @@ def test_large_files_are_read_whole_one_slot_at_a_time() -> None:
     assert run(scenario(slots=1, large_file=8_000_000)) == 3  # small files need no slot
 
 
+def test_document_of_unknown_size_takes_a_slot_only_when_large() -> None:
+    document = docfiles.docx(["Sayfada bağlantısı verilen belge."])
+
+    async def scenario(large_file: int, max_download: int) -> tuple[Any, bool]:
+        slots = asyncio.Semaphore(1)
+        held = False
+
+        async def extract(name: str, data: bytes) -> Any:
+            nonlocal held
+            held = slots.locked()
+            return extract_document(name, data)
+
+        limits = OpenLimits(large_file=large_file, max_download=max_download, slots=slots)
+        result = await open_remote(
+            "belge.docx",
+            "https://files.example/belge.docx",
+            None,  # the size is not known beforehand: a document linked from a page
+            fetch=fake_fetch(RangeServer(document)),  # type: ignore[arg-type]
+            extract=extract,
+            limits=limits,
+        )
+        return result, held
+
+    result, held = run(scenario(large_file=len(document), max_download=50_000_000))
+    assert result.error is None
+    assert held is False  # its size was learnt first: small enough to need no slot
+    result, held = run(scenario(large_file=len(document) - 1, max_download=50_000_000))
+    assert result.error is None
+    assert held is True
+    result, _held = run(scenario(large_file=100, max_download=100))
+    assert result.error == f"not downloaded: {len(document):,} bytes, more than the limit of 100"
+    assert result.unopened_bytes == len(document)
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the OOM score is a Linux setting")
 def test_extraction_worker_is_the_first_to_go_when_memory_runs_out() -> None:
     code = (

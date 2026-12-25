@@ -421,8 +421,10 @@ def _large_file_slot(limits: OpenLimits, size: int | None) -> contextlib.Abstrac
 
 
 async def _open_document(opened: OpenedFile, remote: RemoteFile, extract: ExtractFn, limits: OpenLimits) -> None:
+    if opened.size is None:  # a linked document: its first block (read anyway, and kept) tells
+        opened.size = await remote.ensure_size()
     size = opened.size
-    if size is not None and size > limits.max_download:
+    if size > limits.max_download:
         opened.unopened_bytes = size
         opened.error = f"not downloaded: {size:,} bytes, more than the limit of {limits.max_download:,}"
         _count(opened.unopened_formats, opened.name)
