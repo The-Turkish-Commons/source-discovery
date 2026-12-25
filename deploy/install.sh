@@ -41,6 +41,10 @@ done
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 
+# Memory of this machine, in MB: limits and settings for small machines follow from it.
+MEM_MB=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || true)
+MEM_MB=${MEM_MB:-0}
+
 if [ "$INSTALL_PACKAGES" -eq 1 ]; then
   if command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq
@@ -140,14 +144,45 @@ discovery:
       params:
         urls: []
 PROFILE
+  if [ "$MEM_MB" -gt 0 ] && [ "$MEM_MB" -lt 2048 ]; then
+    cat >> "$CONF_DIR/profile.yaml" <<'PROFILE'
+# Less than 2 GB of memory: fewer things at once (see docs/deployment.md#sizing).
+http:
+  cache_mb: 16
+verification:
+  concurrency: 2
+  extraction:
+    concurrency: 1
+    memory_mb: 512
+  render:
+    concurrency: 1
+PROFILE
+  fi
   chmod 0644 "$CONF_DIR/profile.yaml"
   echo "created $CONF_DIR/profile.yaml — add seeds and discoverers"
+elif [ "$MEM_MB" -gt 0 ] && [ "$MEM_MB" -lt 2048 ]; then
+  echo "note: this machine has $MEM_MB MB of memory; see docs/deployment.md#sizing for settings that fit" >&2
 fi
 
-# systemd units.
+# systemd units. Their memory limits (1.5 GB, at most 2 GB) are lowered to fit a machine
+# with less than 3 GB, in a drop-in that `systemctl edit` overrides.
 install -m 0644 "$HERE"/systemd/source-discovery.service "$HERE"/systemd/source-discovery.timer \
   "$HERE"/systemd/source-discovery-verify.service "$HERE"/systemd/source-discovery-verify.timer \
   /etc/systemd/system/
+DROP_IN=/etc/systemd/system/source-discovery.service.d/memory.conf
+if [ "$MEM_MB" -gt 0 ] && [ "$MEM_MB" -lt 3072 ]; then
+  install -d -m 0755 "$(dirname "$DROP_IN")"
+  cat > "$DROP_IN" <<LIMITS
+# Written by install.sh for a machine with $MEM_MB MB of memory. To change it, use
+# 'systemctl edit source-discovery.service': the override it writes wins over this file.
+[Service]
+MemoryHigh=$((MEM_MB * 60 / 100))M
+MemoryMax=$((MEM_MB * 75 / 100))M
+LIMITS
+  chmod 0644 "$DROP_IN"
+else
+  rm -f "$DROP_IN"
+fi
 systemctl daemon-reload
 if [ "$ENABLE_TIMER" -eq 1 ]; then
   systemctl enable --now source-discovery.timer source-discovery-verify.timer
