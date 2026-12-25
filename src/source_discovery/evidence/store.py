@@ -178,20 +178,26 @@ class LocalEvidenceStore(EvidenceStore):
                 )
         return ArtifactRef(sha256=digest, size=len(content), media_type=media_type, url=url)
 
+    def _pruned_at(self, sha256: str) -> str | None:
+        """When the artifact was pruned (a prune marks it before its blob is deleted), or None."""
+        return (self.artifact_info(sha256) or {}).get("pruned_at")
+
     def get_artifact(self, sha256: str) -> bytes:
         path = self._find_blob(sha256)
-        if path is None:
-            pruned = (self.artifact_info(sha256) or {}).get("pruned_at")
+        try:
+            if path is None:
+                raise FileNotFoundError(sha256)
+            data = path.read_bytes()
+            if path.suffix == ".gz":
+                data = gzip.decompress(data)
+        except FileNotFoundError:  # never stored, or pruned: perhaps while it was being read
+            pruned = self._pruned_at(sha256)
             if pruned:
                 raise StorageError(
                     f"artifact {sha256} was pruned on {pruned[:10]}: its content had not been stored for "
                     "a while and no current evidence cited it (evidence.keep_artifacts_for)"
-                )
-            raise StorageError(f"artifact {sha256} not found")
-        try:
-            data = path.read_bytes()
-            if path.suffix == ".gz":
-                data = gzip.decompress(data)
+                ) from None
+            raise StorageError(f"artifact {sha256} not found") from None
         except _DAMAGED as exc:
             raise IntegrityError(f"artifact {sha256} is unreadable: {exc}") from exc
         if self.params.verify_on_read and sha256_hex(data) != sha256:
@@ -422,19 +428,22 @@ class LocalEvidenceStore(EvidenceStore):
                 artifact_refs.add(excerpt)
         for sha in sorted(artifact_refs):
             path = self._find_blob(sha)
-            if path is None:
-                if (self.artifact_info(sha) or {}).get("pruned_at"):
-                    report.artifacts_pruned += 1  # deleted on purpose (evidence.keep_artifacts_for)
-                    continue
-                report.artifacts_checked += 1
-                report.problems.append(f"artifact {sha}: missing")
-                continue
-            report.artifacts_checked += 1
             try:
+                if path is None:
+                    raise FileNotFoundError(sha)
                 digest = self._blob_digest(path)
+            except FileNotFoundError:  # never stored, or pruned: perhaps while the check ran
+                if self._pruned_at(sha):
+                    report.artifacts_pruned += 1  # deleted on purpose (evidence.keep_artifacts_for)
+                else:
+                    report.artifacts_checked += 1
+                    report.problems.append(f"artifact {sha}: missing")
+                continue
             except _DAMAGED:  # a cut or damaged gzip stream raised EOFError or zlib.error, and stopped the check
+                report.artifacts_checked += 1
                 report.problems.append(f"artifact {sha}: unreadable")
                 continue
+            report.artifacts_checked += 1
             if digest != sha:
                 report.problems.append(f"artifact {sha}: content hash mismatch")
         with self._lock:

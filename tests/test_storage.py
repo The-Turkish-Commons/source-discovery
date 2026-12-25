@@ -232,6 +232,28 @@ class TestArtifactRetention:
         assert store.has_artifact(first["licence"])
         assert store.has_artifact(page.sha256)
 
+    def test_an_artifact_pruned_while_it_is_read(
+        self, store: LocalEvidenceStore, clock: Clock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # The weekly integrity check can overlap the daily run's prune: a blob found and then
+        # deleted was "unreadable", and the export stopped.
+        first = verify_source(store, "s1", "run-1", page=b"page 1", robots=b"robots", licence=b"licence")
+        clock.now += dt.timedelta(days=100)
+        second = verify_source(store, "s1", "run-2", page=b"page 2", robots=b"robots", licence=b"licence")
+        found = store._find_blob(first["page"])
+        assert store.prune_artifacts(clock.now - dt.timedelta(days=90))["artifacts"] == 1
+        find = store._find_blob
+        monkeypatch.setattr(store, "_find_blob", lambda sha: found if sha == first["page"] else find(sha))
+
+        integrity = store.verify()
+        assert integrity.ok, integrity.problems
+        assert integrity.artifacts_pruned == 1
+        with pytest.raises(StorageError, match="pruned on"):
+            store.get_artifact(first["page"])
+        export_bagit(store, tmp_path / "bag")
+        exported = {path.name for path in (tmp_path / "bag" / "data" / "artifacts").iterdir()}
+        assert exported == {second["page"]}
+
     def test_a_store_from_before_retention_is_upgraded(self, tmp_path: Path) -> None:
         old = tmp_path / "old"
         (old / "evidence").mkdir(parents=True)
