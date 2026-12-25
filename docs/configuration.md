@@ -237,6 +237,7 @@ documents linked from pages, are opened:
 | `max_stream_bytes` | `8MB` | compressed bytes read from the start of a gzip, bzip2, xz or zstd file |
 | `max_output_bytes` | `16MB` | decompressed bytes from one stream or Parquet page: the guard against decompression bombs |
 | `max_pages` | `30` | PDF pages read; the text of the others is extrapolated |
+| `ocr` | | reading scanned pages, see below |
 
 Zip archives and Parquet files are read by HTTP range requests: their directory or footer
 gives the exact size of the text inside, and only the members or pages sampled are
@@ -244,6 +245,32 @@ transferred, so a multi-gigabyte corpus is judged after a few megabytes. Servers
 range support are read whole when the file is under `max_download_bytes`. PDF needs the
 `pdf` extra (`pypdf`); zstd-compressed files and Parquet pages need the `zstd` extra (or
 Python 3.14); both are part of `all`.
+
+**`verification.extraction.ocr`** — a PDF whose pages carry (almost) no text is a scan:
+images of pages. When the programs `tesseract` and `pdftoppm` (Poppler) are installed with
+a Tesseract model of the wanted languages (see
+[deployment](deployment.md#scanned-documents-ocr)), a few of its pages are drawn and read:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | read scanned pages when the programs are installed; without them such PDFs are reported as needing OCR, with the reason |
+| `languages` | `[]` | Tesseract models to read with (`tur`, `eng`, `script/Arabic` …); empty: the models of the profile's `languages` that are installed (`tr` → `tur`, `ota` → `script/Arabic`) |
+| `max_pages` | `3` | pages read per document, spread over it (the middles of equal parts); the text of the others is extrapolated |
+| `dpi` | `200` | resolution the pages are drawn at |
+| `max_side` | `5000` | largest side of a drawn page in pixels; a larger page is cropped to its top left square |
+| `timeout` | `60` | seconds to read the pages of one document, on top of `extraction.timeout` |
+| `min_confidence` | `30` | words Tesseract is less sure of (0–100) are left out of the text: smudges, ornaments, photographs |
+| `tesseract`, `pdftoppm` | the names | the programs: names on `PATH` or paths |
+| `tessdata` | | directory of the Tesseract models, if not Tesseract's own |
+
+The programs run inside the extraction process, so they share its memory and CPU limits
+and are killed with it; the document reaches them through a pipe and is never written to
+disk. Each reads with one thread (`OMP_THREAD_LIMIT=1`): documents are read in parallel
+instead (`extraction.concurrency`). The text read counts like any other text: its
+language and quality are judged, and its size is extrapolated to the document's other
+pages. The volume verdict of a record says how much of its text was read by OCR and with
+what mean confidence. Reading with a model of another language works poorly (a Turkish
+model drops French accents), so add the models of the languages your sources hold.
 
 **`verification.render`** — pages whose text is written by scripts (an empty
 `<div id="root">`, an Angular `<app-root>`, a "please enable JavaScript" notice) hold no

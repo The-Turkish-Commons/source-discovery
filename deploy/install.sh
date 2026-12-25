@@ -4,13 +4,16 @@
 # to upgrade. See docs/deployment.md.
 #
 #   sudo ./deploy/install.sh [--python /usr/bin/python3.12] [--source PATH|URL]
-#                            [--extras all|none] [--render] [--no-packages] [--no-timer]
+#                            [--extras all|none] [--render] [--ocr] [--ocr-models "tur eng"]
+#                            [--no-packages] [--no-timer]
 set -euo pipefail
 
 PYTHON=python3
 SOURCE="git+https://github.com/The-Turkish-Commons/source-discovery"
 EXTRAS=all
 RENDER=0
+OCR=0
+OCR_MODELS="tur eng"
 INSTALL_PACKAGES=1
 ENABLE_TIMER=1
 APP_DIR=/opt/source-discovery
@@ -27,6 +30,8 @@ while [ $# -gt 0 ]; do
     --source) SOURCE="$2"; shift 2 ;;
     --extras) EXTRAS="$2"; shift 2 ;;
     --render) RENDER=1; shift ;;
+    --ocr) OCR=1; shift ;;
+    --ocr-models) OCR=1; OCR_MODELS="$2"; shift 2 ;;
     --no-packages) INSTALL_PACKAGES=0; shift ;;
     --no-timer) ENABLE_TIMER=0; shift ;;
     -h|--help) usage 0 ;;
@@ -45,6 +50,30 @@ if [ "$INSTALL_PACKAGES" -eq 1 ]; then
   else
     echo "no apt-get or dnf found; install Python >= 3.10 and git, then use --no-packages" >&2
     exit 1
+  fi
+fi
+
+# Poppler and Tesseract with its language models, to read scanned PDFs (OCR).
+if [ "$OCR" -eq 1 ] && [ "$INSTALL_PACKAGES" -eq 1 ]; then
+  if command -v apt-get >/dev/null 2>&1; then
+    packages="poppler-utils tesseract-ocr"
+    for model in $OCR_MODELS; do packages="$packages tesseract-ocr-$(echo "$model" | tr '[:upper:]_' '[:lower:]-')"; done
+    # shellcheck disable=SC2086
+    apt-get install -y -qq --no-install-recommends $packages >/dev/null
+  else
+    # Tesseract comes from EPEL on Oracle Linux and the other EL systems.
+    # shellcheck source=/dev/null
+    . /etc/os-release
+    release="${VERSION_ID:-}"
+    case "${ID:-}" in
+      ol) dnf install -y -q "oracle-epel-release-el${release%%.*}" >/dev/null || true ;;
+      rocky|almalinux|centos) dnf install -y -q epel-release >/dev/null || true ;;
+    esac
+    packages="poppler-utils tesseract"
+    for model in $OCR_MODELS; do packages="$packages tesseract-langpack-$model"; done
+    # shellcheck disable=SC2086
+    dnf install -y -q $packages >/dev/null ||
+      echo "warning: could not install $packages; install Poppler and Tesseract yourself (see docs/deployment.md)" >&2
   fi
 fi
 
@@ -131,5 +160,12 @@ if ! (cd "$DATA_DIR" && set -a && . "$CONF_DIR/env" && set +a &&
   echo "warning: the profile does not validate yet; fix it before the first run" >&2
 fi
 "$APP_DIR/venv/bin/source-discovery" version
+if [ "$OCR" -eq 1 ]; then
+  if command -v tesseract >/dev/null 2>&1 && command -v pdftoppm >/dev/null 2>&1; then
+    echo "OCR: $(tesseract --version 2>&1 | head -n 1); models: $(tesseract --list-langs 2>/dev/null | tail -n +2 | tr '\n' ' ')"
+  else
+    echo "warning: tesseract or pdftoppm is missing: scanned PDFs will be reported as needing OCR" >&2
+  fi
+fi
 echo "installed. Start a run now with: systemctl start source-discovery.service"
 echo "follow it with: journalctl -fu source-discovery.service"

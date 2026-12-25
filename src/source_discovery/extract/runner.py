@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import signal
 import sys
 import weakref
 from pathlib import Path
 
 import source_discovery
 from source_discovery.extract.documents import Extracted, extract_document
+from source_discovery.extract.ocr import OcrPlan
 
 # The worker is started from the directory that holds the package, so that the module
 # search path starts with trusted code, never with the caller's working directory.
@@ -36,29 +40,39 @@ async def extract_isolated(
     memory_mb: int = 1024,
     isolate: bool = True,
     concurrency: int = 2,
+    ocr: OcrPlan | None = None,
 ) -> Extracted:
     """Extract the text of a document; with *isolate*, in a child process with limits.
 
     The child may use *memory_mb* of address space and ``timeout`` seconds of CPU and is
-    killed after *timeout* seconds of wall time. Without *isolate* (or on Windows) the
+    killed, with the programs it started, after *timeout* seconds of wall time (plus
+    ``ocr.timeout`` when scanned pages may be read). Without *isolate* (or on Windows) the
     extraction runs in a thread of this process, with the readers' own size caps only.
     At most *concurrency* extractions run at once.
     """
     async with _slots(concurrency):
-        return await _extract(name, data, max_chars, max_pages, timeout, memory_mb, isolate)
+        return await _extract(name, data, max_chars, max_pages, timeout, memory_mb, isolate, ocr)
 
 
 async def _extract(
-    name: str, data: bytes, max_chars: int, max_pages: int, timeout: float, memory_mb: int, isolate: bool
+    name: str,
+    data: bytes,
+    max_chars: int,
+    max_pages: int,
+    timeout: float,
+    memory_mb: int,
+    isolate: bool,
+    ocr: OcrPlan | None,
 ) -> Extracted:
     if not isolate or sys.platform == "win32":
-        return await asyncio.to_thread(extract_document, name, data, max_chars=max_chars, max_pages=max_pages)
+        return await asyncio.to_thread(extract_document, name, data, max_chars=max_chars, max_pages=max_pages, ocr=ocr)
     request = {
         "name": name,
         "max_chars": max_chars,
         "max_pages": max_pages,
         "memory_mb": memory_mb,
         "cpu_seconds": max(1, int(timeout)),
+        "ocr": ocr.to_dict() if ocr else None,
     }
     try:
         process = await asyncio.create_subprocess_exec(
@@ -69,16 +83,21 @@ async def _extract(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=_PACKAGE_ROOT,
+            start_new_session=True,  # its own process group: killed with the OCR programs it runs
         )
     except OSError as exc:
         return Extracted(error=f"could not start the extraction worker: {exc}")
     payload = json.dumps(request).encode("utf-8") + b"\n" + data
+    limit = timeout + (ocr.timeout if ocr else 0.0)
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(payload), timeout=timeout)
+        stdout, stderr = await asyncio.wait_for(process.communicate(payload), timeout=limit)
     except asyncio.TimeoutError:
-        process.kill()
+        _kill_group(process)
         await process.wait()
-        return Extracted(error=f"extraction took longer than {timeout:g} s")
+        return Extracted(error=f"extraction took longer than {limit:g} s")
+    except asyncio.CancelledError:
+        _kill_group(process)
+        raise
     if process.returncode != 0 or not stdout:
         reason = stderr.decode("utf-8", errors="replace").strip().splitlines()[-1:] or [f"exit {process.returncode}"]
         if process.returncode and process.returncode < 0:
@@ -88,3 +107,12 @@ async def _extract(
         return Extracted.from_dict(json.loads(stdout.decode("utf-8")))
     except ValueError as exc:
         return Extracted(error=f"extraction failed: {exc}")
+
+
+def _kill_group(process: asyncio.subprocess.Process) -> None:
+    """Kill the worker and every program it started (they share its process group)."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, AttributeError):
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()

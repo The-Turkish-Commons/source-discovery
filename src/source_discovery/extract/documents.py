@@ -6,7 +6,8 @@ through :func:`source_discovery.extract.runner.extract_isolated` to also cap mem
 CPU time (a separate process).
 
 PDF needs the optional ``pypdf`` package (``pip install source-discovery[pdf]``); the
-other formats need only the standard library.
+other formats need only the standard library. Scanned pages (a PDF without a text layer)
+are read with Tesseract when an :class:`~source_discovery.extract.ocr.OcrPlan` is given.
 """
 
 from __future__ import annotations
@@ -17,7 +18,10 @@ import logging
 import re
 import zipfile
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from source_discovery.extract.ocr import OcrPlan
 
 DOCUMENT_KINDS: dict[str, str] = {
     "pdf": "pdf",
@@ -67,6 +71,14 @@ class Extracted:
     no_text_layer: bool = False  # a PDF whose pages carry (almost) no text: scanned images
     total_chars: int | None = None  # characters of the whole document (estimated from the pages read)
     exact: bool = True  # total_chars was counted, not estimated
+    ocr_pages: int = 0  # scanned pages read with OCR: the text is theirs
+    ocr_confidence: float | None = None  # mean confidence of the words OCR read (0–100)
+    ocr_error: str | None = None  # why scanned pages were not read, or not all of them
+
+    @property
+    def needs_ocr(self) -> bool:
+        """Scanned pages whose text was not read."""
+        return self.no_text_layer and not self.ocr_pages
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -77,7 +89,7 @@ class Extracted:
             value = data.get(key)
             return int(value) if isinstance(value, int | float) else None
 
-        error = data.get("error")
+        error, ocr_error, confidence = data.get("error"), data.get("ocr_error"), data.get("ocr_confidence")
         return cls(
             text=str(data.get("text") or ""),
             kind=str(data.get("kind") or ""),
@@ -87,6 +99,9 @@ class Extracted:
             no_text_layer=bool(data.get("no_text_layer")),
             total_chars=number("total_chars"),
             exact=bool(data.get("exact", True)),
+            ocr_pages=number("ocr_pages") or 0,
+            ocr_confidence=float(confidence) if isinstance(confidence, int | float) else None,
+            ocr_error=str(ocr_error) if ocr_error else None,
         )
 
 
@@ -95,12 +110,17 @@ def clean(text: str, max_chars: int) -> str:
     return _BLANK_LINES.sub("\n\n", text).strip()[:max_chars]
 
 
-def extract_document(name: str, data: bytes, *, max_chars: int = 40_000, max_pages: int = 30) -> Extracted:
-    """Extract up to *max_chars* of text from the document *data* named *name*."""
+def extract_document(
+    name: str, data: bytes, *, max_chars: int = 40_000, max_pages: int = 30, ocr: OcrPlan | None = None
+) -> Extracted:
+    """Extract up to *max_chars* of text from the document *data* named *name*.
+
+    With *ocr*, the scanned pages of a PDF without a text layer are read as well.
+    """
     kind = document_kind(name) or ""
     try:
         if kind == "pdf":
-            return _pdf(data, max_chars, max_pages)
+            return _pdf(data, max_chars, max_pages, ocr)
         if kind in ("docx", "odt", "ods", "odp", "xlsx", "pptx", "epub"):
             return _zipped(kind, data, max_chars)
         if kind == "rtf":
@@ -112,7 +132,7 @@ def extract_document(name: str, data: bytes, *, max_chars: int = 40_000, max_pag
 
 
 # -- PDF --------------------------------------------------------------------------
-def _pdf(data: bytes, max_chars: int, max_pages: int) -> Extracted:
+def _pdf(data: bytes, max_chars: int, max_pages: int, ocr: OcrPlan | None = None) -> Extracted:
     try:
         from pypdf import PdfReader
     except ImportError:
@@ -140,7 +160,7 @@ def _pdf(data: bytes, max_chars: int, max_pages: int) -> Extracted:
     text = clean("\n\n".join(parts), 10**9)
     # The pages not read are assumed to hold as much text as the pages read.
     total = len(text) if read >= pages else round(len(text) / read * pages) if read else 0
-    return Extracted(
+    result = Extracted(
         text=text[:max_chars],
         kind="pdf",
         pages=pages,
@@ -149,6 +169,25 @@ def _pdf(data: bytes, max_chars: int, max_pages: int) -> Extracted:
         total_chars=total,
         exact=read >= pages,
     )
+    if result.no_text_layer and ocr is not None:
+        _read_scans(result, data, ocr, max_chars)
+    return result
+
+
+def _read_scans(result: Extracted, data: bytes, plan: OcrPlan, max_chars: int) -> None:
+    """Read some scanned pages with Tesseract; the others hold as much text as those."""
+    from source_discovery.extract.ocr import ocr_pdf
+
+    pages = result.pages or 0
+    found = ocr_pdf(data, pages, plan)
+    result.ocr_pages, result.ocr_confidence, result.ocr_error = len(found.pages), found.confidence, found.error
+    if not found.pages:
+        return
+    text = clean(found.text, 10**9)
+    read = len(found.pages)
+    result.text = text[:max_chars]
+    result.total_chars = len(text) if read >= pages else round(len(text) / read * pages)
+    result.exact = read >= pages
 
 
 # -- zipped XML (Office Open XML, OpenDocument, EPUB) -----------------------------

@@ -304,10 +304,17 @@ never the declared size of all files (that would count audio and images as text)
   `SizeStatistics`); a **PDF** by its first `max_pages` pages, extrapolated to the
   others; Word, OpenDocument, EPUB, RTF, Excel and PowerPoint files whole. Files not
   opened are extrapolated from the opened files of the same format;
-* a PDF without a text layer (scanned pages) is reported as such: its text needs OCR.
+* a PDF without a text layer (scanned pages) is read with OCR when Tesseract is
+  installed (`verification.extraction.ocr`): a few pages spread over it, extrapolated to
+  the others. The message says how much of the text was read by OCR and with what mean
+  confidence; without OCR, the record's scanned documents are reported with the reason
+  ("text needs OCR: tesseract and pdftoppm not found"), and a scan in which OCR found no
+  text is reported as such.
 
 `details` say which part was counted and which extrapolated (`plain_text_bytes`,
-`contained_text_bytes`, `estimated`, `scanned_bytes`, `unopened_bytes`). A record whose
+`contained_text_bytes`, `estimated`, `scanned_bytes`, `unopened_bytes`, `ocr_bytes`, and
+`ocr` with the pages read, their mean confidence and the models, or the reason OCR was
+not possible). A record whose
 text is too small but whose unopened files (old binary Office formats, 7z, rar …) could
 hold the rest is reported as `on_unknown` ("at least …", with the formats); a record
 none of whose files holds text (audio, images, code, archives of those) fails with "no

@@ -139,6 +139,7 @@ class QualityProbe(Probe):
             "pages": len(samples),
             "scope": ctx.scope,
             "basis": "content" if any(s.kind == "content" for s in samples) else "pages",
+            "ocr_samples": sum(1 for s in samples if s.ocr),
             "language": primary,
             "metrics": metrics,
             "failed_checks": failed,

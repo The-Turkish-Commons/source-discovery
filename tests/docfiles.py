@@ -5,15 +5,28 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
+# Turkish letters missing from WinAnsiEncoding, on byte codes it leaves to /Differences.
+_TURKISH_CODES = {"ş": (0x80, "scedilla"), "Ş": (0x81, "Scedilla"), "ğ": (0x82, "gbreve")}
+_TURKISH_CODES |= {"Ğ": (0x83, "Gbreve"), "ı": (0x84, "dotlessi"), "İ": (0x85, "Idotaccent")}
 
-def pdf(pages: list[str]) -> bytes:
-    """A minimal PDF with one Helvetica text line per line of each page (cp1252 text)."""
+
+def _pdf_string(line: str) -> bytes:
+    encoded = bytearray()
+    for char in line:
+        code = _TURKISH_CODES.get(char)
+        encoded += bytes([code[0]]) if code else char.encode("cp1252", errors="replace")
+    return bytes(encoded).replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+
+
+def pdf(pages: list[str], *, size: int = 11) -> bytes:
+    """A minimal PDF with one Helvetica text line per line of each page (Turkish letters too)."""
     objects: list[bytes] = [b"<< /Type /Catalog /Pages 2 0 R >>"]
     kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(len(pages)))
     objects.append(f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>".encode())
@@ -23,14 +36,16 @@ def pdf(pages: list[str]) -> bytes:
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font} 0 R >> >> "
             f"/Contents {4 + 2 * i} 0 R >>".encode()
         )
-        ops = ["BT", "/F1 11 Tf", "13 TL", "40 760 Td"]
-        for line in text.split("\n"):
-            escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-            ops.append(f"({escaped}) Tj T*")
-        ops.append("ET")
-        stream = "\n".join(ops).encode("cp1252", errors="replace")
+        ops = [b"BT", b"/F1 %d Tf" % size, b"%d TL" % round(size * 1.2), b"40 760 Td"]
+        ops += [b"(" + _pdf_string(line) + b") Tj T*" for line in text.split("\n")]
+        ops.append(b"ET")
+        stream = b"\n".join(ops)
         objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
-    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    differences = " ".join(f"{code} /{name}" for code, name in _TURKISH_CODES.values())
+    objects.append(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding "
+        b"/BaseEncoding /WinAnsiEncoding /Differences [%s] >> >>" % differences.encode()
+    )
     out = io.BytesIO()
     out.write(b"%PDF-1.4\n")
     offsets = []
@@ -54,6 +69,42 @@ def image_pdf(pages: int) -> bytes:
         objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {4 + 2 * i} 0 R >>".encode())
         stream = b"0.5 g 50 50 500 700 re f"
         objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+    out = io.BytesIO()
+    out.write(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(out.tell())
+        out.write(f"{number} 0 obj\n".encode() + body + b"\nendobj\n")
+    xref = out.tell()
+    out.write(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    for offset in offsets:
+        out.write(f"{offset:010d} 00000 n \n".encode())
+    out.write(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return out.getvalue()
+
+
+def scanned_pdf(images: list[tuple[int, int, bytes]], dpi: int = 200) -> bytes:
+    """A PDF of page images (``(width, height, 8-bit gray pixels)``) and no text layer: a scan."""
+    objects: list[bytes] = [b"<< /Type /Catalog /Pages 2 0 R >>", b""]
+    kids = []
+    for width, height, pixels in images:
+        number = len(objects) + 1
+        kids.append(f"{number} 0 R")
+        page_width, page_height = width * 72 / dpi, height * 72 / dpi
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width:.2f} {page_height:.2f}] "
+            f"/Resources << /XObject << /Im0 {number + 1} 0 R >> >> /Contents {number + 2} 0 R >>".encode()
+        )
+        image = zlib.compress(pixels, 6)
+        objects.append(
+            f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray "
+            f"/BitsPerComponent 8 /Filter /FlateDecode /Length {len(image)} >>\nstream\n".encode()
+            + image
+            + b"\nendstream"
+        )
+        content = f"q {page_width:.2f} 0 0 {page_height:.2f} 0 0 cm /Im0 Do Q".encode()
+        objects.append(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
+    objects[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>".encode()
     out = io.BytesIO()
     out.write(b"%PDF-1.4\n")
     offsets = []

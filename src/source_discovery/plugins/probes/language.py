@@ -48,15 +48,16 @@ class LanguageProbe(Probe):
                 text, ctx.knowledge.stopwords, backend=self.params.backend, candidates=candidates
             )
             chars = len(text)
-            per_page.append(
-                {
-                    "url": sample.url,
-                    "language": detection.language,
-                    "confidence": round(detection.confidence, 3),
-                    "chars": chars,
-                    "method": detection.method,
-                }
-            )
+            entry: dict[str, Any] = {
+                "url": sample.url,
+                "language": detection.language,
+                "confidence": round(detection.confidence, 3),
+                "chars": chars,
+                "method": detection.method,
+            }
+            if sample.ocr:
+                entry["ocr"] = True  # read from scanned pages
+            per_page.append(entry)
             if detection.language:
                 weight = chars * max(detection.confidence, 0.1)
                 shares[detection.language] = shares.get(detection.language, 0.0) + weight
@@ -95,6 +96,7 @@ class LanguageProbe(Probe):
             "alternate_sampled": ctx.scratch.get("alternate_sampled"),
             "render": ctx.render_state(),
             "sitemap_sampled": ctx.scratch.get("sitemap_sampled", 0),
+            "ocr_samples": sum(1 for s in samples if s.ocr),
             "scope": ctx.scope,
             "basis": "content" if any(s.kind == "content" for s in samples) else "pages",
         }
