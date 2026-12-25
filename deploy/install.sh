@@ -156,8 +156,6 @@ verification:
     memory_mb: 512
   render:
     concurrency: 1
-reporting:
-  top: 1000  # the reports hold the best 1,000 sources, about 170 KB each while written
 PROFILE
   fi
   chmod 0644 "$CONF_DIR/profile.yaml"

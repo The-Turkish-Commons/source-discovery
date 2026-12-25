@@ -79,6 +79,7 @@ class LocalEvidenceStore(EvidenceStore):
         self.root = base
         self._db: sqlite3.Connection | None = None
         self._lock = threading.RLock()
+        self._json = False
 
     # -- lifecycle --------------------------------------------------------------
     def open(self) -> None:
@@ -95,6 +96,11 @@ class LocalEvidenceStore(EvidenceStore):
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA busy_timeout = 10000")
         self._db.executescript(_SCHEMA)
+        try:  # SQLite's JSON functions are built in since 3.38, and usually were before
+            self._db.execute("SELECT json_remove('{}', '$.data')")
+            self._json = True
+        except sqlite3.OperationalError:
+            self._json = False
 
     def close(self) -> None:
         with self._lock:
@@ -213,9 +219,19 @@ class LocalEvidenceStore(EvidenceStore):
         return self._decode(row) if row else None
 
     def latest(self, source_id: str, kinds: Iterable[str] | None = None) -> dict[str, Evidence]:
+        return self._latest(source_id, kinds, record="e.record")
+
+    def latest_without_data(self, source_id: str) -> dict[str, Evidence]:
+        self.open()  # which finds out whether SQLite has its JSON functions
+        if not self._json:
+            return super().latest_without_data(source_id)
+        # SQLite takes the data out before the record is decoded: the data is most of it.
+        return self._latest(source_id, None, record="json_remove(e.record, '$.data')")
+
+    def _latest(self, source_id: str, kinds: Iterable[str] | None, *, record: str) -> dict[str, Evidence]:
         wanted = list(kinds) if kinds is not None else None
         sql = (
-            "SELECT e.record FROM evidence e JOIN (SELECT kind, MAX(retrieved_at) AS latest "
+            f"SELECT {record} AS record FROM evidence e JOIN (SELECT kind, MAX(retrieved_at) AS latest "
             "FROM evidence WHERE source_id = ? GROUP BY kind) m "
             "ON e.kind = m.kind AND e.retrieved_at = m.latest WHERE e.source_id = ?"
         )

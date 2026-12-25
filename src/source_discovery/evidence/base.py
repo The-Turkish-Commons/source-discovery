@@ -91,6 +91,13 @@ class EvidenceStore(Plugin, abc.ABC):
     @abc.abstractmethod
     def latest(self, source_id: str, kinds: Iterable[str] | None = None) -> dict[str, Evidence]: ...
 
+    def latest_without_data(self, source_id: str) -> dict[str, Evidence]:
+        """The records of ``latest()`` without their data, for what only lists or cites them.
+
+        The data is most of a record. A store may override this to leave it unread.
+        """
+        return {kind: ev.model_copy(update={"data": {}}) for kind, ev in self.latest(source_id).items()}
+
     @abc.abstractmethod
     def history(self, source_id: str, kind: str | None = None, limit: int = 50) -> list[Evidence]: ...
 

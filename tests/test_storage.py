@@ -129,6 +129,15 @@ class TestEvidenceStore:
         assert store.verify().evidence_checked == 7
         assert export_jsonl(store, store.root / "all.jsonl") == 7
 
+    def test_latest_records_without_their_data(self, store: LocalEvidenceStore) -> None:
+        add_evidence(store)
+        full = store.latest("src1")
+        light = store.latest_without_data("src1")
+        assert full["page"].data
+        assert light == {"page": full["page"].model_copy(update={"data": {}})}
+        store._json = False  # an SQLite without its JSON functions: the data is read, then left out
+        assert store.latest_without_data("src1") == light
+
     def test_missing_artifact(self, store: LocalEvidenceStore) -> None:
         _, artifact = add_evidence(store)
         path = store._find_blob(artifact.sha256)
@@ -244,6 +253,50 @@ class TestCatalog:
         # results are replaced per run, not accumulated
         catalog.save_results(source.id, [result("quality", "warn", 0.5)], "run-2")
         assert set(catalog.results(source.id)) == {"quality"}
+
+    def test_sources_by_id_a_batch_at_a_time(self, catalog: Catalog) -> None:
+        # The stages after verification read the ids of every verified source, then the
+        # sources a batch at a time: the sources of a large catalog do not fit in memory.
+        ids = []
+        for n in range(7):
+            source, _ = catalog.upsert_source(candidate_to_source(Candidate(uri=f"https://example.org/{n}")))
+            catalog.update_source_status(source.id, status="verified", last_verified=utcnow())
+            ids.append(source.id)
+        catalog.save_priorities(
+            [
+                PriorityResult(source_id=ids[0], score=95.0, excluded=True),
+                PriorityResult(source_id=ids[1], score=90.0, tier="A"),
+            ],
+            "run-1",
+        )
+        for order in ("uri", "priority", "newest"):
+            assert catalog.source_ids(status=["verified"], order=order) == [
+                s.id for s in catalog.sources(status=["verified"], order=order)
+            ]
+        ranked = catalog.source_ids(status="verified")
+        assert (ranked[0], ranked[-1]) == (ids[1], ids[0])  # excluded last, whatever its score
+        assert catalog.source_ids(excluded=True) == [ids[0]]
+        assert catalog.source_ids(excluded=False) == ranked[:-1]
+        assert catalog.source_ids(limit=2) == ranked[:2]
+        assert catalog.source_ids(status="new") == []
+
+        catalog.delete_source(ids[3])
+        backwards = ids[::-1]
+        assert [s.id for s in catalog.iter_sources(backwards, batch=2)] == [i for i in backwards if i != ids[3]]
+        assert list(catalog.iter_sources([])) == []
+
+        assert catalog.priority_states(ids) == {ids[0]: (True, None), ids[1]: (False, "A")}
+        catalog.save_priorities([PriorityResult(source_id=ids[5], score=90.0, tier="A")], "run-1")
+        assert [p.source_id for p in catalog.best_priorities()] == sorted([ids[1], ids[5]])  # ties by id
+        assert [p.source_id for p in catalog.best_priorities(min_score=95.0)] == []  # excluded: left out
+        assert len(catalog.best_priorities(limit=1)) == 1
+        catalog.set_ranks([(ids[1], 1), (ids[0], None), (ids[2], 5)])  # ids[2] has no priority
+        assert [catalog.priority(i).rank for i in ids[:2]] == [None, 1]  # type: ignore[union-attr]
+        assert catalog.priority(ids[2]) is None
+        catalog.save_labels(ids[2], [label("sector", "kamu"), label("access", "open")], "run-1")
+        catalog.save_labels(ids[4], [label("sector", "özel")], "run-1")
+        assert catalog.label_names(ids) == ["access", "sector"]
+        assert catalog.label_names(ids[4:]) == ["sector"]
 
     def test_runs(self, catalog: Catalog) -> None:
         run = RunInfo(id="r1", started_at=utcnow(), stages=["discover"], profile="default")

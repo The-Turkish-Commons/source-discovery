@@ -195,11 +195,17 @@ give JSON-ready structures. Reporters must not change state. Neutralise untruste
 for the target format (the built-in CSV reporter guards against spreadsheet formula
 injection, the HTML reporter escapes everything).
 
-A report holds every row at once, and the data of the rows' evidence is most of its
-memory. Return `False` from `needs_evidence_data()` if your reporter does not read
-`row.evidence[kind].data`. When no configured reporter needs that data, rows carry
-evidence without it. The default is `True`, so a reporter that reads the data keeps
-working.
+`report.rows` is a sequence that does not hold its rows. A report of a large catalog would
+not fit in memory, so the rows are read from the catalog as they are used: each pass over
+them, each slice you go through and each row you take by index reads them again. Write
+row by row instead of collecting the rows. For counts, use `report.summary()` (rows in
+all, ranked, excluded, not prioritised, and by tier); for the label columns, use
+`report.label_names()`. Neither reads the rows.
+
+The data of the rows' evidence is most of a row. Return `False` from
+`needs_evidence_data()` if your reporter does not read `row.evidence[kind].data`. When no
+configured reporter needs that data, rows carry evidence without it. The default is
+`True`, so a reporter that reads the data keeps working.
 
 ## Evidence stores
 

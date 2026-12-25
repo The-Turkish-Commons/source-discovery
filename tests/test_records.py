@@ -507,15 +507,19 @@ def test_large_files_are_read_only_as_far_as_their_sample() -> None:
         "sayfa.html": "<html><body>" + f"<p>{sentence}</p>" * 60_000 + "</body></html>",
     }
     for name, body in bodies.items():
-        tracemalloc.start()
+        # Timed without tracemalloc, which makes allocations ten times slower: a CI runner with
+        # coverage took over a second for what takes 30 ms.
         started = time.perf_counter()
+        text = file_text(name, body, max_chars=40_000)
+        elapsed = time.perf_counter() - started
+        tracemalloc.start()
         try:
-            text = file_text(name, body, max_chars=40_000)
+            file_text(name, body, max_chars=40_000)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
         assert len(text) == 40_000, name
-        assert time.perf_counter() - started < 1, name
+        assert elapsed < 1, (name, elapsed)
         assert peak < 5_000_000, (name, peak)
     # The items of a top-level JSON array are its rows, as the lines of JSON Lines (only
     # its first 50 were read).

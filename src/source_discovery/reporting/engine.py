@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import logging
+import os
 import re
 import shutil
 from pathlib import Path
@@ -13,7 +15,7 @@ from source_discovery.config.schema import ReportingConfig
 from source_discovery.core.models import RunInfo, utcnow
 from source_discovery.core.plugin import PluginEnv, PluginKind, PluginRegistry
 from source_discovery.evidence.base import EvidenceStore
-from source_discovery.reporting.base import ReportData, Reporter, ReportRow
+from source_discovery.reporting.base import ReportData, Reporter, ReportRow, ReportRows
 from source_discovery.storage.catalog import Catalog
 
 __all__ = ["ReportingEngine"]
@@ -25,6 +27,21 @@ logger = logging.getLogger(__name__)
 _RUN_DIRECTORY = re.compile(r"\d{8}T\d{6}Z(?:-[0-9a-f]+)?")
 
 DEFAULT_REPORTERS = ("json", "csv", "markdown", "html")
+
+# The reports of older runs that ``reporting.compress_older`` compresses.
+_COMPRESSED = {".json", ".jsonl"}
+
+
+def _copy(path: Path, target: Path, *, link: bool) -> None:
+    """Copy *path* to *target*: as a hard link if *link* and the file system has them."""
+    if link:
+        try:
+            os.link(path, target)
+        except OSError:
+            pass
+        else:
+            return
+    shutil.copy2(path, target)
 
 
 class ReportingEngine:
@@ -70,31 +87,30 @@ class ReportingEngine:
         top: int | None = None,
     ) -> ReportData:
         statuses = None if self.config.include_unverified else ["verified", "error"]
-        sources = self.catalog.sources(status=statuses, order="priority")
-        # The data of the evidence (all of each source's latest records) was most of the
-        # memory of a report: 56 MB for 287 sources, which would not fit a few thousand.
-        with_data = any(reporter.needs_evidence_data() for reporter in self.reporters)
         limit = top if top is not None else self.config.top
-        rows: list[ReportRow] = []
-        for source in sources:
-            if limit is not None and len(rows) >= limit:
-                break  # the rows past the limit were built and then dropped
-            priority = self.catalog.priority(source.id)
-            if priority is not None and priority.excluded and not self.config.include_excluded:
-                continue
-            evidence = self.store.latest(source.id)
-            if not with_data:
-                evidence = {kind: ev.model_copy(update={"data": {}}) for kind, ev in evidence.items()}
-            rows.append(
-                ReportRow(
-                    source=source,
-                    priority=priority,
-                    results=self.catalog.results(source.id),
-                    labels=self.catalog.labels(source.id),
-                    evidence=evidence,
-                    discoveries=self.catalog.discoveries(source.id),
-                )
-            )
+        # The rows of a large catalog do not fit in memory: the report holds the ids of its
+        # sources, and the reporters read the rows as they write them (ReportRows).
+        ids = self.catalog.source_ids(
+            status=statuses,
+            order="priority",
+            excluded=None if self.config.include_excluded else False,
+            limit=limit,
+        )
+        # The data of the evidence (each source's latest records) is most of a row.
+        with_data = any(reporter.needs_evidence_data() for reporter in self.reporters)
+        counts: dict[str, Any] = {"total": len(ids), "ranked": 0, "excluded": 0, "unscored": 0, "tiers": {}}
+        states = self.catalog.priority_states(ids)
+        for source_id in ids:
+            state = states.get(source_id)
+            if state is None:
+                counts["unscored"] += 1
+            elif state[0]:
+                counts["excluded"] += 1
+            else:
+                counts["ranked"] += 1
+                if state[1]:
+                    counts["tiers"][state[1]] = counts["tiers"].get(state[1], 0) + 1
+        counts["tiers"] = dict(sorted(counts["tiers"].items()))
         title = self.config.title or f"Source Discovery report — {profile}"
         return ReportData(
             title=title,
@@ -104,10 +120,32 @@ class ReportingEngine:
             profile_digest=profile_digest,
             run=run,
             criteria=list(self.criteria),
-            rows=rows,
+            rows=ReportRows(ids, lambda chunk: self.rows(chunk, with_evidence_data=with_data)),
             criteria_descriptions=self.criteria_descriptions,
             stats=stats or {},
+            labels=self.catalog.label_names(ids),
+            counts=counts,
         )
+
+    def rows(self, ids: list[str], *, with_evidence_data: bool = True) -> list[ReportRow]:
+        """The report rows of the sources of ``ids`` that are in the catalog, in that order."""
+        rows = []
+        for source in self.catalog.iter_sources(ids):
+            if with_evidence_data:
+                evidence = self.store.latest(source.id)
+            else:
+                evidence = self.store.latest_without_data(source.id)
+            rows.append(
+                ReportRow(
+                    source=source,
+                    priority=self.catalog.priority(source.id),
+                    results=self.catalog.results(source.id),
+                    labels=self.catalog.labels(source.id),
+                    evidence=evidence,
+                    discoveries=self.catalog.discoveries(source.id),
+                )
+            )
+        return rows
 
     def output_dir(self, run: RunInfo | None, profile: str) -> Path:
         run_id = run.id if run else utcnow().strftime("%Y%m%dT%H%M%SZ")
@@ -129,12 +167,51 @@ class ReportingEngine:
                 if latest.exists():
                     shutil.rmtree(latest)
                 latest.mkdir(parents=True)
+                # A directory named after its run is written once: its files can be linked,
+                # and the copy takes no space. Another may be written again in place.
+                link = _RUN_DIRECTORY.fullmatch(output_dir.name) is not None
                 for path in written:
                     if path.is_file() and path.parent == output_dir:
-                        shutil.copy2(path, latest / path.name)
+                        _copy(path, latest / path.name, link=link)
         if self.config.keep and written:
             self.prune(output_dir)
+        if self.config.compress_older and written:
+            self.compress_older(output_dir)
         return written
+
+    def compress_older(self, current: Path) -> list[Path]:
+        """Compress the JSON and JSON Lines reports of the report directories beside *current*.
+
+        They hold every reported source: tens of kilobytes per source, for every run kept.
+        As for ``prune``, only directories named after a run are touched, never *current*.
+        A file is replaced by ``<name>.gz`` once that is complete.
+        """
+        if not current.parent.is_dir():
+            return []
+        compressed: list[Path] = []
+        for directory in sorted(current.parent.iterdir()):
+            if not directory.is_dir() or not _RUN_DIRECTORY.fullmatch(directory.name):
+                continue
+            if directory.resolve() == current.resolve():
+                continue
+            for path in sorted(directory.iterdir()):
+                if not path.is_file() or path.suffix not in _COMPRESSED:
+                    continue
+                target = path.with_name(path.name + ".gz")
+                partial = path.with_name(path.name + ".gz.partial")
+                try:
+                    with path.open("rb") as raw, gzip.open(partial, "wb", compresslevel=6) as packed:
+                        shutil.copyfileobj(raw, packed, 1 << 20)
+                    os.replace(partial, target)
+                    path.unlink()
+                except OSError as exc:
+                    partial.unlink(missing_ok=True)
+                    logger.warning("could not compress the old report %s: %s", path, exc)
+                    continue
+                compressed.append(target)
+        if compressed:
+            logger.info("compressed %d older reports (reporting.compress_older)", len(compressed))
+        return compressed
 
     def prune(self, current: Path) -> list[Path]:
         """Delete the oldest report directories beside *current* beyond ``reporting.keep``.

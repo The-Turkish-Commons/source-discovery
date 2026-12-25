@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -288,7 +288,7 @@ class VerificationEngine:
             criterion_ctx.results[slot.id] = result
         return results
 
-    def reevaluate(self, sources: list[Source], run_id: str) -> VerificationStats:
+    def reevaluate(self, sources: Iterable[Source], run_id: str) -> VerificationStats:
         """Judge sources again from their latest stored evidence (offline: no probes run).
 
         Use it after changing criteria parameters or rules; evidence ids cited by the new

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, overload
 
 from source_discovery.core.hashing import to_jsonable
 from source_discovery.core.models import (
@@ -20,7 +21,7 @@ from source_discovery.core.models import (
 )
 from source_discovery.core.plugin import Plugin, PluginKind
 
-__all__ = ["ReportData", "ReportRow", "Reporter"]
+__all__ = ["ReportData", "ReportRow", "ReportRows", "Reporter"]
 
 
 @dataclass
@@ -93,6 +94,43 @@ class ReportRow:
         return record
 
 
+class ReportRows(Sequence[ReportRow]):
+    """The rows of a report, read when they are used.
+
+    A report of a large catalog does not fit in memory. So the rows are not held: each pass
+    over them, and each row taken by index, reads them again through ``load``, a batch of
+    ids at a time. A slice is rows of this kind too. ``load`` leaves out the sources that
+    are no longer in the catalog.
+    """
+
+    def __init__(self, ids: Sequence[str], load: Callable[[list[str]], list[ReportRow]], *, batch: int = 100) -> None:
+        self._ids = ids
+        self._load = load
+        self._batch = batch
+
+    def __len__(self) -> int:
+        return len(self._ids)
+
+    @overload
+    def __getitem__(self, index: int) -> ReportRow: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> ReportRows: ...
+
+    def __getitem__(self, index: int | slice) -> ReportRow | ReportRows:
+        if isinstance(index, slice):
+            return ReportRows(self._ids[index], self._load, batch=self._batch)
+        source_id = self._ids[index]
+        rows = self._load([source_id])
+        if not rows:
+            raise LookupError(f"source {source_id} is no longer in the catalog")
+        return rows[0]
+
+    def __iter__(self) -> Iterator[ReportRow]:
+        for start in range(0, len(self._ids), self._batch):
+            yield from self._load(list(self._ids[start : start + self._batch]))
+
+
 @dataclass
 class ReportData:
     title: str
@@ -102,15 +140,40 @@ class ReportData:
     profile_digest: str
     run: RunInfo | None
     criteria: list[str]
-    rows: list[ReportRow]
+    rows: Sequence[ReportRow]
     criteria_descriptions: dict[str, str] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
+    labels: list[str] | None = None
+    """The names of the rows' labels, when they are known without reading the rows."""
+    counts: dict[str, Any] | None = None
+    """What ``summary()`` returns, when it is known without reading the rows."""
 
     def label_names(self) -> list[str]:
+        if self.labels is not None:
+            return list(self.labels)
         names: set[str] = set()
         for row in self.rows:
             names.update(row.labels)
         return sorted(names)
+
+    def summary(self) -> dict[str, Any]:
+        """Rows in all, ranked, excluded and not prioritised, and the ranked rows by tier."""
+        if self.counts is not None:
+            return {**self.counts, "tiers": dict(self.counts["tiers"])}
+        counts: dict[str, Any] = {"total": 0, "ranked": 0, "excluded": 0, "unscored": 0, "tiers": {}}
+        for row in self.rows:
+            counts["total"] += 1
+            priority = row.priority
+            if priority is None:
+                counts["unscored"] += 1
+            elif priority.excluded:
+                counts["excluded"] += 1
+            else:
+                counts["ranked"] += 1
+                if priority.tier:
+                    counts["tiers"][priority.tier] = counts["tiers"].get(priority.tier, 0) + 1
+        counts["tiers"] = dict(sorted(counts["tiers"].items()))
+        return counts
 
     def header(self) -> dict[str, Any]:
         return {
