@@ -133,6 +133,33 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* Memory: the responses shared within a run are kept in a bounded cache (`http.cache_mb`,
+  48 MB, least recently used out first; a response over a quarter of it is not kept).
+  Every response of a run was kept until its end, so memory grew with each source: a
+  Turkish Commons run of 200 sources ended at 755 MB.
+* robots.txt is fetched once per site and run; the `terms` probe fetched it again.
+* Response time (`availability`) counts the HTTP exchanges only. It included the waits
+  for robots.txt, the host's turn and retries: a fast site read "HTTP 200 in 6251 ms".
+* A discoverer whose query, pattern or endpoint fails goes on with the others: an
+  overloaded Common Crawl index (HTTP 504 for `*.gov.tr`) lost the five other patterns.
+  After two failures in a row the rest is not queried; every failure is listed in the
+  run's discovery errors (Common Crawl, OAI-PMH, SearXNG). An OAI-PMH endpoint that
+  answers with an HTML page is an error, not a repository.
+* Hugging Face datasets whose viewer gives no sample (viewer disabled, no configuration
+  named on the page, a configuration without rows) are sampled from a data file of their
+  repository (`content.hf_files`): one in a wanted language first; documentation,
+  metadata files and other languages' files are left out, and the files of gated
+  datasets are not requested. The viewer's reason for refusing is recorded. In a
+  Turkish Commons run, 60 of 152 datasets had no content sample, so their quality was
+  not judged.
+* Records added by hand or evaluated directly, which no discoverer described, are
+  described by their platform's API (Zenodo, Hugging Face, Internet Archive;
+  `declared.record_apis`): the licence of a Zenodo record was "unknown".
+* A probe that raises is logged as a warning naming the probe, the source and the error;
+  it was logged at debug level only.
+* `sources add` and `evaluate` refuse addresses that are not web addresses with a usage
+  error: `mailto:someone@example.org` was added as `https://example.org/`, and
+  `ftp://…` ended in a traceback.
 * A cancelled document extraction (a source over its time limit) no longer leaves its
   worker process running: the worker and the programs it started are killed together.
 * Temporary failures (timeouts, connection errors, 429 and 5xx answers, an unavailable
