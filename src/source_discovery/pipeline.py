@@ -319,7 +319,9 @@ class Pipeline:
         reverify: bool = False,
         discoverers: Sequence[str] | None = None,
         top: int | None = None,
+        force_report: bool = False,
     ) -> RunResult:
+        """Run *stages* in their order; *force_report* writes reports even with ``reporting.enabled`` off."""
         unknown = [s for s in stages if s not in STAGES]
         if unknown:
             raise ConfigError(f"unknown stage(s): {', '.join(unknown)}")
@@ -336,6 +338,7 @@ class Pipeline:
                 reverify=reverify,
                 discoverers=discoverers,
                 top=top,
+                force_report=force_report,
             )
 
     def _seal(self, run_id: str) -> str | None:
@@ -379,6 +382,7 @@ class Pipeline:
         reverify: bool,
         discoverers: Sequence[str] | None,
         top: int | None,
+        force_report: bool = False,
     ) -> RunResult:
         self._close_unfinished_runs()
         run = RunInfo(
@@ -454,7 +458,7 @@ class Pipeline:
             run.status = "completed"
             run.finished_at = utcnow()
             await asyncio.sleep(0)
-            if "report" in ordered and self.profile.reporting.enabled:
+            if "report" in ordered and (self.profile.reporting.enabled or force_report):
                 engine = self.reporting_engine()
                 report = engine.build(
                     run, profile=self.profile.name, profile_digest=self.loaded.digest, stats=stats, top=top

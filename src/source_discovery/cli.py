@@ -310,6 +310,7 @@ def _run_stages(
     discoverers: Sequence[str] = (),
     top: int | None = None,
     as_json: bool = False,
+    force_report: bool = False,
 ) -> RunResult:
     pipeline = _state(ctx).pipeline()
     result = _run_async(
@@ -320,6 +321,7 @@ def _run_stages(
             reverify=reverify,
             discoverers=list(discoverers) or None,
             top=top,
+            force_report=force_report,
         )
     )
     print_run(result, as_json=as_json)
@@ -433,7 +435,7 @@ def rescore(ctx: click.Context, sources: tuple[str, ...], write_report: bool, to
 @handle_errors
 def report(ctx: click.Context, top: int | None, as_json: bool) -> None:
     """Write reports for the current catalog state."""
-    _run_stages(ctx, ["report"], top=top, as_json=as_json)
+    _run_stages(ctx, ["report"], top=top, as_json=as_json, force_report=True)
 
 
 @main.command()
@@ -449,7 +451,7 @@ def evaluate(ctx: click.Context, urls: tuple[str, ...], kind: str, write_report:
     added = pipeline.add_sources(list(urls), kind=kind)
     refs = [source.id for source, _ in added]
     stages = ["verify", "classify", "prioritize"] + (["report"] if write_report else [])
-    result = _run_async(pipeline.run(stages, source_refs=refs, reverify=True))
+    result = _run_async(pipeline.run(stages, source_refs=refs, reverify=True, force_report=write_report))
     rows = []
     payload = []
     for ref in refs:
