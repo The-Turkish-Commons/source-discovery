@@ -386,7 +386,16 @@ class VerificationConfig(_Section):
         default=86400,
         description=(
             "Sources whose last verification failed for a temporary reason (timeout, connection "
-            "failure, HTTP 5xx/429, unavailable robots.txt) are verified again after this long."
+            "failure, HTTP 5xx/429, unavailable robots.txt, a page the browser could not show) are "
+            "verified again after this long."
+        ),
+    )
+    keep_verdicts_for: float = Field(
+        default=90 * 86400,
+        description=(
+            "A verification cut short (the landing page could not be fetched for a temporary "
+            "reason, or the browser could not show it) leaves criteria undecided: they keep the "
+            "verdict of an earlier verification if it is not older than this. 0: they do not."
         ),
     )
     order: Literal["priority", "oldest", "newest", "random"] = "priority"
@@ -420,7 +429,7 @@ class VerificationConfig(_Section):
     probes: list[PluginInstance] = Field(default_factory=list)
     criteria: list[CriterionConfig] = Field(default_factory=list)
 
-    @field_validator("reverify_after", "retry_errors_after", "source_timeout", mode="before")
+    @field_validator("reverify_after", "retry_errors_after", "keep_verdicts_for", "source_timeout", mode="before")
     @classmethod
     def _duration(cls, value: Any) -> float:
         return parse_duration(value)
