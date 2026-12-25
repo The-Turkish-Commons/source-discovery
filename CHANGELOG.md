@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-25
+
+Archives, documents, JavaScript pages and scanned PDFs are read; multilingual sites and
+records are judged by their part in the wanted languages; a source down for a while keeps
+its verdicts; evidence and reports no longer fill the disk; and many fixes found by
+running the engine on real Turkish sites.
+
+Upgrading from 0.1.0: workspaces and profiles work as they are. The first time 0.2.0
+opens a workspace it adds two columns to the evidence database; nothing else needs
+migrating. Verdicts change where 0.2.0 judges differently (see Changed and Fixed), and
+three defaults now delete or compress data: stored pages and files not seen again for 90
+days are deleted after a run (`evidence.keep_artifacts_for`, 0 keeps all), 30 report
+directories are kept (`reporting.keep`) and older runs' JSON reports are compressed
+(`reporting.compress_older`).
+
 ### Added
 
 * Old reports are deleted: `reporting.keep` (30) report directories are kept, the newest
@@ -458,5 +473,6 @@ First public version.
   Oracle Cloud Always Free VMs (ARM64 and x86-64).
 * Example profile for The Turkish Commons and an example plugin package.
 
-[Unreleased]: https://github.com/The-Turkish-Commons/source-discovery/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/The-Turkish-Commons/source-discovery/releases/tag/v0.1.0
+[Unreleased]: https://github.com/The-Turkish-Commons/source-discovery/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/The-Turkish-Commons/source-discovery/compare/f1cbe3d2012bb088fd879b3507d5af11542e80c6...v0.2.0
+[0.1.0]: https://github.com/The-Turkish-Commons/source-discovery/tree/f1cbe3d2012bb088fd879b3507d5af11542e80c6

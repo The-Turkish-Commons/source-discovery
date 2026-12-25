@@ -5,6 +5,6 @@ storage, classification, prioritisation, reporting) that only share the data mod
 and plugin API in :mod:`source_discovery.core`.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["__version__"]
