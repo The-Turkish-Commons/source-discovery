@@ -20,6 +20,10 @@ if TYPE_CHECKING:
     from source_discovery.config.schema import RenderConfig
     from source_discovery.http.fetcher import Fetcher
 
+# Seconds to close the browser and to stop Playwright, which give no answer once their
+# processes are gone (systemd stops every process of the service at once).
+_CLOSE_TIMEOUT = 10.0
+
 
 def _first_line(exc: BaseException, limit: int) -> str:
     lines = str(exc).strip().splitlines()
@@ -189,7 +193,7 @@ class BrowserRenderer:
     async def _stop_playwright(self) -> None:
         if self._playwright is not None:
             with contextlib.suppress(Exception):
-                await self._playwright.stop()
+                await asyncio.wait_for(self._playwright.stop(), timeout=_CLOSE_TIMEOUT)
             self._playwright = None
 
     async def close(self) -> None:
@@ -205,8 +209,10 @@ class BrowserRenderer:
 
     async def _shutdown(self) -> None:
         if self._browser is not None:
+            # Within a time limit: a browser whose driver is gone, or whose messages nobody
+            # reads any more, never answers.
             with contextlib.suppress(Exception):
-                await self._browser.close()
+                await asyncio.wait_for(self._browser.close(), timeout=_CLOSE_TIMEOUT)
             self._browser = None
         await self._stop_playwright()
         if self._proxy is not None:

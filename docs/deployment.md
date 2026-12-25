@@ -207,7 +207,10 @@ docker run --rm -v "$PWD/sd-data:/data" source-discovery --profile my-profile ru
 
 Inside the container the workspace is `/data/workspace` and profile names are also
 searched in `/data/profiles`. Schedule runs with the host's systemd timer or cron
-calling `docker run`. The image includes Poppler and Tesseract with its English and
+calling `docker run`. `docker stop` stops a run as `systemctl stop` does (see
+[Operations](#operations)): the run is recorded as `interrupted` and the container exits
+with code 143. Docker kills the container after 10 seconds; `docker stop -t 30` leaves
+more time to close a browser. The image includes Poppler and Tesseract with its English and
 Turkish models to read scanned PDFs; `--build-arg OCR_MODELS="tur eng deu"` picks other
 models. Without OCR (`--build-arg OCR_MODELS=`) the image is about 235 MB; the OCR
 packages add a few tens of megabytes (the CI job prints the image size). Build with
@@ -318,7 +321,7 @@ or copy them: `rsync -a your-vm:/var/lib/source-discovery/workspace/reports/late
 
 **Backups.** The workspace is plain files: `catalog.sqlite`, `evidence/evidence.sqlite`
 and the `evidence/blobs/` tree (immutable, content-addressed: incremental backups are
-cheap). Back up between runs, or take consistent SQLite copies while a run is going:
+cheap; without `--delete`, `rsync` keeps the artefacts pruned since in the backup). Back up between runs, or take consistent SQLite copies while a run is going:
 
 ```bash
 cd /var/lib/source-discovery/workspace
@@ -344,6 +347,14 @@ and list it under `data.ai_agents`.
 
 **Integrity.** The weekly verify timer fails visibly (`systemctl --failed`) if any
 evidence record, artefact or run root no longer matches its digest.
+
+**Stopping a run.** `sudo systemctl stop source-discovery.service` sends SIGTERM, as the
+12-hour limit (`TimeoutStartSec`) does. The run stops within seconds while it verifies;
+in the stages after verification, which do not wait on the network, at the end of the
+current one. It is recorded as `interrupted`, the evidence it stored is sealed, the
+browser and the connections are closed, and the next run goes on from the catalog. A run
+killed outright (over `MemoryMax`, or not stopped within 90 seconds of SIGTERM) cannot do
+that: the next run seals its evidence, marks it `interrupted` and logs a warning.
 
 ## Hardening
 

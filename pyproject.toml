@@ -162,7 +162,8 @@ addopts = "-ra --strict-markers -m 'not network'"
 markers = [
   "network: tests that need real internet access (deselected by default)",
 ]
-filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning"]
+# A database, file or socket left open is an error (ResourceWarning is ignored by default).
+filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning", "error::ResourceWarning"]
 
 [tool.coverage.run]
 source = ["source_discovery"]

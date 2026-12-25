@@ -127,6 +127,13 @@ class EvidenceStore(Plugin, abc.ABC):
     @abc.abstractmethod
     def seal_run(self, run_id: str) -> str: ...
 
+    def run_root(self, run_id: str) -> str | None:
+        """The manifest root the run was sealed with, or None if it was not.
+
+        The default cannot tell: a run that did not end is sealed again, which gives the same root.
+        """
+        return None
+
     @abc.abstractmethod
     def verify(self, run_id: str | None = None) -> IntegrityReport: ...
 
