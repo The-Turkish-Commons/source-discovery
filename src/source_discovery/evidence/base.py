@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import Iterable, Iterator
+import datetime as dt
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -50,6 +51,7 @@ class IntegrityReport:
     evidence_checked: int = 0
     artifacts_checked: int = 0
     runs_checked: int = 0
+    artifacts_pruned: int = 0  # cited, but deleted on purpose: not checked, not a problem
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -62,12 +64,14 @@ class IntegrityReport:
             "evidence_checked": self.evidence_checked,
             "artifacts_checked": self.artifacts_checked,
             "runs_checked": self.runs_checked,
+            "artifacts_pruned": self.artifacts_pruned,
             "problems": list(self.problems),
         }
 
 
 class EvidenceStore(Plugin, abc.ABC):
-    """Append-only store of evidence records and content-addressed artifacts."""
+    """Append-only store of evidence records, and content-addressed artifacts (pruned after a
+    while when no current evidence cites them)."""
 
     kind: ClassVar[PluginKind] = PluginKind.EVIDENCE_STORE
 
@@ -80,6 +84,21 @@ class EvidenceStore(Plugin, abc.ABC):
 
     @abc.abstractmethod
     def has_artifact(self, sha256: str) -> bool: ...
+
+    def prune_artifacts(
+        self,
+        older_than: dt.datetime,
+        *,
+        also_keep: Collection[str] = (),
+        sources: Collection[str] | None = None,
+    ) -> dict[str, int]:
+        """Delete the artifacts whose content was not stored since *older_than* and that neither
+        the latest evidence of *sources* (by default, of any source) cites, nor *also_keep*
+        lists; return ``{"artifacts": n, "bytes": freed}``.
+
+        A store that keeps every artifact need not override this: the default deletes nothing.
+        """
+        return {"artifacts": 0, "bytes": 0}
 
     # evidence
     @abc.abstractmethod

@@ -368,7 +368,13 @@ evidence:
   store:
     plugin: local
     params: {path: evidence, compress: true, verify_on_read: true}
+  keep_artifacts_for: 90d
 ```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `store` | `local` | the evidence store plugin and its parameters |
+| `keep_artifacts_for` | `90d` | after a run that discovers or verifies, the raw artefacts (pages, files, API responses) whose content was not stored again for this long are deleted, unless the latest evidence of a source or a discovery in the catalog cites them; evidence records, with the artefacts' digests, are kept; `0` keeps every artefact ([retention](evidence.md#retention)) |
 
 ## Plugin instances
 

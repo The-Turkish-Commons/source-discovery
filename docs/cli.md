@@ -69,7 +69,7 @@ sdisc -p ai-training evaluate https://example.org/ https://example.net/ --json
 | `sources list [--status S] [--order priority\|newest\|oldest\|uri] [--limit N] [--json]` | list catalog sources, best first |
 | `sources show REF [--json]` | results, labels, priority explanation, evidence index and provenance of a source |
 | `sources add URL… [--kind K] [--title T] [--unit keep\|site\|page]` | add sources manually |
-| `sources remove REF…` | remove sources from the catalog (their evidence is kept) |
+| `sources remove REF…` | remove sources from the catalog (their evidence records are kept; their artefacts go after `evidence.keep_artifacts_for`) |
 
 ## Evidence
 
@@ -78,6 +78,7 @@ sdisc -p ai-training evaluate https://example.org/ https://example.net/ --json
 | `evidence show REF [--kind K] [--history]` | an evidence record by id, or the latest evidence of a source, as JSON |
 | `evidence artifact SHA256 [-o FILE]` | print or save an archived artefact (hash-checked) |
 | `evidence verify [--run ID] [--json]` | check record digests, artefact hashes and run roots; exit 1 on problems |
+| `evidence prune [--older-than 30d] [--yes] [--json]` | delete the artefacts not stored again for that long (default `evidence.keep_artifacts_for`) that no current evidence or discovery cites; records are kept ([retention](evidence.md#retention)) |
 | `evidence export --format jsonl\|bagit\|warc -o PATH [--run ID]` | export evidence ([evidence.md](evidence.md#exports)) |
 
 ## Runs

@@ -12,6 +12,7 @@ import datetime as dt
 import logging
 import os
 import secrets
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,7 +24,7 @@ from source_discovery import __version__
 from source_discovery.classification.engine import ClassificationEngine
 from source_discovery.config.loader import LoadedProfile
 from source_discovery.config.schema import HttpConfig, RenderConfig
-from source_discovery.core.errors import ConfigError
+from source_discovery.core.errors import ConfigError, SourceDiscoveryError
 from source_discovery.core.hashing import manifest_root
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.languages import normalize_languages
@@ -297,6 +298,16 @@ class Pipeline:
             limit=min(limit or config.max_sources, config.max_sources),
         )
 
+    def prune_artifacts(self, older_than: float | None = None) -> dict[str, int]:
+        """Delete the raw artifacts whose content was not stored again for *older_than* seconds
+        (by default ``evidence.keep_artifacts_for``) and that neither the latest evidence of a
+        source in the catalog nor a discovery cites."""
+        seconds = self.profile.evidence.keep_artifacts_for if older_than is None else older_than
+        cutoff = utcnow() - dt.timedelta(seconds=seconds)
+        return self.store.prune_artifacts(
+            cutoff, also_keep=self.catalog.discovery_artifacts(), sources=set(self.catalog.source_ids())
+        )
+
     # -- runs --------------------------------------------------------------------------
     async def run(
         self,
@@ -393,6 +404,14 @@ class Pipeline:
             stats["catalog"] = self.catalog.status_counts()
             root = self.store.seal_run(run.id)
             run.evidence_root = root if root != _NO_EVIDENCE else None  # a rescore or a report adds none
+            # Every source verified stores about 290 KB of raw artifacts (21 GB a year at 200 a
+            # day): those no longer stored again or cited are deleted after a while.
+            if self.profile.evidence.keep_artifacts_for and ("discover" in ordered or "verify" in ordered):
+                try:
+                    stats["prune"] = self.prune_artifacts()
+                except (OSError, ValueError, sqlite3.Error, SourceDiscoveryError) as exc:  # not the run's failure
+                    logger.warning("could not prune old artifacts: %s", exc)
+                    stats["prune"] = {"error": f"{type(exc).__name__}: {exc}"}
             run.stats = stats
             run.status = "completed"
             run.finished_at = utcnow()
