@@ -183,6 +183,10 @@ All notable changes to this project are documented here. The format follows
   directly, as httpx does.
 * The Turkish Commons profile said an official work's licence was "behind a site-wide
   rights notice" also when no licence had been found, or the page not read.
+* A power loss or a forced reboot could leave a recorded artifact empty: its row was
+  committed (SQLite syncs every commit) but its file not yet written to disk, and
+  `evidence verify` then reported it damaged. A new artifact is now synced to disk, with
+  its directory, before it is recorded.
 * With `reporting.enabled: false`, `report` and `evaluate --report` wrote no report and
   said nothing about it. Reports asked for are now written; the setting, now documented,
   turns off those of `run` and `rescore`.
