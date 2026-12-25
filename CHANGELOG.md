@@ -136,6 +136,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* A source found under two spellings of its address (`http://` and `https://`, or a site
+  with and without `www.`) became two sources, and was verified and reported twice. In the
+  Turkish Commons catalog, 3 of the 84 websites had 4 extra entries this way. A new
+  spelling now updates the source already stored. Duplicates already in a catalog stay;
+  `sources remove` deletes one.
 * A sitemap larger than 20 MB, compressed or not, or whose download was cut, was
   "unparseable": its XML does not end. It is now read as it is parsed, keeps its entries
   before the cut and is marked as cut short; no tree is built (a tree of a 20 MB sitemap

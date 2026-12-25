@@ -162,6 +162,31 @@ class TestCatalog:
         assert catalog.count_sources() == 1
         assert catalog.known_hosts() == {"example.org"}
 
+    def test_other_spellings_of_a_uri_are_one_source(self, catalog: Catalog) -> None:
+        # Wikidata and DOAJ listed sites as both http:// and https://, and with and without
+        # www.: each spelling became a source of its own, verified and reported twice.
+        site, created = catalog.upsert_source(
+            candidate_to_source(Candidate(uri="https://www.muze.gov.tr/", kind="website"), discoverer_id="seeds")
+        )
+        assert created
+        for uri in ("http://www.muze.gov.tr", "https://muze.gov.tr/", "http://muze.gov.tr/"):
+            stored, created = catalog.upsert_source(
+                candidate_to_source(Candidate(uri=uri, title="Müzeler"), discoverer_id="wikidata"),
+                Provenance(discoverer="wikidata", plugin="wikidata"),
+            )
+            assert not created, uri
+            assert (stored.id, stored.uri) == (site.id, site.uri)
+        assert catalog.get_source(site.id).title == "Müzeler"  # type: ignore[union-attr]
+        assert set(catalog.get_source(site.id).metadata["claims"]) == {"seeds", "wikidata"}  # type: ignore[union-attr]
+        # Below the root only the scheme is another spelling; other hosts and paths are not.
+        record, _ = catalog.upsert_source(candidate_to_source(Candidate(uri="http://zenodo.org/records/1")))
+        assert (
+            catalog.upsert_source(candidate_to_source(Candidate(uri="https://zenodo.org/records/1")))[0].id == record.id
+        )
+        for uri in ("https://www.zenodo.org/records/1", "https://zenodo.org/records/2", "https://tr.muze.gov.tr/"):
+            assert catalog.upsert_source(candidate_to_source(Candidate(uri=uri)))[1], uri
+        assert catalog.count_sources() == 5
+
     def test_lookup_status_and_delete(self, catalog: Catalog) -> None:
         source, _ = catalog.upsert_source(candidate_to_source(Candidate(uri="https://example.org/")))
         assert catalog.get_source("https://example.org/") == catalog.get_source(source.id)
