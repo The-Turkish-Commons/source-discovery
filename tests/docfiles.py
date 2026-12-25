@@ -60,15 +60,29 @@ def pdf(pages: list[str], *, size: int = 11) -> bytes:
     return out.getvalue()
 
 
-def image_pdf(pages: int) -> bytes:
-    """A PDF whose pages draw only a rectangle: like scanned pages, no text layer."""
+def image_pdf(pages: int, *, cover: list[str] | None = None) -> bytes:
+    """A PDF whose pages draw only a rectangle: like scanned pages, no text layer.
+
+    With *cover*, the first page holds these lines of text instead, like the cover sheet
+    a journal or an archive adds to a scan.
+    """
     objects: list[bytes] = [b"<< /Type /Catalog /Pages 2 0 R >>"]
     kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(pages))
     objects.append(f"<< /Type /Pages /Kids [{kids}] /Count {pages} >>".encode())
+    font = 3 + 2 * pages
     for i in range(pages):
-        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {4 + 2 * i} 0 R >>".encode())
-        stream = b"0.5 g 50 50 500 700 re f"
+        resources = f" /Resources << /Font << /F1 {font} 0 R >> >>" if cover and i == 0 else ""
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]{resources} /Contents {4 + 2 * i} 0 R >>".encode()
+        )
+        if cover and i == 0:
+            shown = b" ".join(b"(" + _pdf_string(line) + b") '" for line in cover)
+            stream = b"BT /F1 11 Tf 72 720 Td 14 TL " + shown + b" ET"
+        else:
+            stream = b"0.5 g 50 50 500 700 re f"
         objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+    if cover:
+        objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
     out = io.BytesIO()
     out.write(b"%PDF-1.4\n")
     offsets = []

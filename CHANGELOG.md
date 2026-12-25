@@ -60,8 +60,9 @@ All notable changes to this project are documented here. The format follows
   `tesseract` and `pdftoppm` (Poppler) are installed with a model of the wanted
   languages (`tr` → `tur`), a few pages of a PDF without a text layer are drawn and read
   inside the extraction worker, under its limits, and the text of the other pages is
-  extrapolated. Their text is judged like any other, the `volume` verdict says how much
-  was read by OCR and with what confidence, and language and quality evidence mark OCR
+  extrapolated. A PDF counts as a scan when most of its pages have no text, so a scan
+  with a cover sheet is read too. Their text is judged like any other, the `volume`
+  verdict says how much was read by OCR and with what confidence, and language and quality evidence mark OCR
   samples. Without the programs, the verdicts say why the text was not read.
   `install.sh --ocr` and the Docker image (`OCR_MODELS`) install them.
 

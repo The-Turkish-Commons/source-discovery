@@ -196,6 +196,44 @@ def test_scanned_pages_are_read(fake_ocr: Path) -> None:
     assert extract_document("tutanak.pdf", report, ocr=fake_plan(fake_ocr)).ocr_pages == 0
 
 
+# The cover sheet an archive adds to a scan: a text layer on the first page only.
+COVER = [
+    "Bu belge, kutuphanemizdeki basili nushadan taranarak dijital ortama aktarilmistir.",
+    "Kaynak gosterilerek bilimsel ve egitsel amaclarla serbestce kullanilabilir.",
+    "Taranan sayfalar ozgun baskinin goruntuleridir; metin katmani icermezler.",
+    "Belgenin kunyesi: Dergi, cilt 1, sayi 1, sayfa 1-10, yayin yili 1943.",
+    "Arsiv numarasi, tarama tarihi ve teknik bilgiler katalog kaydinda yer alir.",
+    "Sorulariniz icin arsiv biriminin iletisim adresine yazabilirsiniz.",
+]
+
+
+@needs_pypdf
+@posix_only
+def test_scan_with_a_cover_sheet_is_read(fake_ocr: Path) -> None:
+    scan = docfiles.image_pdf(10, cover=COVER)
+    assert len("".join(COVER)) > 40 * 10  # more text than a scan's, on one page
+    without = extract_document("dergi.pdf", scan)
+    assert without.no_text_layer
+    assert without.needs_ocr
+    result = extract_document("dergi.pdf", scan, ocr=fake_plan(fake_ocr))
+    assert result.ocr_pages == 3
+    assert result.text == "\n\n".join(page_text(page) for page in (2, 6, 9))
+    # A document with some pages without text (blank pages, plates) is not a scan.
+    book = docfiles.pdf(["Bu kitap, Türkçenin söz varlığını örneklerle anlatan bir derlemedir. " * 3] * 6 + [""] * 4)
+    assert not extract_document("kitap.pdf", book, ocr=fake_plan(fake_ocr)).no_text_layer
+
+
+def test_ocr_confidence_of_an_archive_is_weighted_by_pages() -> None:
+    from source_discovery.extract.opener import _note_ocr
+
+    opened = OpenedFile(name="taramalar.zip", url="https://example.org/taramalar.zip", size=1000, kind="zip")
+    _note_ocr(opened, Extracted(kind="pdf", no_text_layer=True, ocr_pages=3, ocr_confidence=90.0), 3000)
+    _note_ocr(opened, Extracted(kind="pdf", no_text_layer=True, ocr_pages=1, ocr_confidence=50.0), 1000)
+    assert opened.ocr_pages == 4
+    assert opened.ocr_bytes == 4000
+    assert opened.ocr_confidence == 80.0
+
+
 def _words(page: int) -> list[tuple[str, float]]:
     words = [("Sayfa", 95.0), (str(page), 90.0), (SMUDGE, 12.0)]
     return words + [(word, 90.0) for sentence in SENTENCES for word in sentence.split()]

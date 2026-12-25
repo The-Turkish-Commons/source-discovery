@@ -132,6 +132,9 @@ def extract_document(
 
 
 # -- PDF --------------------------------------------------------------------------
+_PAGE_TEXT = 40  # characters: a page with less text is taken for a scanned page
+
+
 def _pdf(data: bytes, max_chars: int, max_pages: int, ocr: OcrPlan | None = None) -> Extracted:
     try:
         from pypdf import PdfReader
@@ -146,7 +149,7 @@ def _pdf(data: bytes, max_chars: int, max_pages: int, ocr: OcrPlan | None = None
             return Extracted(kind="pdf", error="encrypted PDF")
     pages = len(reader.pages)
     parts: list[str] = []
-    total = read = 0
+    total = read = textless = 0
     for index in range(min(pages, max_pages)):
         try:
             text = reader.pages[index].extract_text() or ""
@@ -155,6 +158,7 @@ def _pdf(data: bytes, max_chars: int, max_pages: int, ocr: OcrPlan | None = None
         read += 1
         parts.append(text)
         total += len(text)
+        textless += len(text.strip()) < _PAGE_TEXT
         if total >= max_chars:
             break
     text = clean("\n\n".join(parts), 10**9)
@@ -165,7 +169,9 @@ def _pdf(data: bytes, max_chars: int, max_pages: int, ocr: OcrPlan | None = None
         kind="pdf",
         pages=pages,
         pages_read=read,
-        no_text_layer=read > 0 and len(text) < 40 * read,
+        # A scan: little text on the pages read, or most of them without text (a scan
+        # often comes with a cover sheet that has a text layer).
+        no_text_layer=read > 0 and (len(text) < _PAGE_TEXT * read or 2 * textless > read),
         total_chars=total,
         exact=read >= pages,
     )

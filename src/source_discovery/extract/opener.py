@@ -159,9 +159,12 @@ def _utf8_bytes(extracted: Extracted) -> int:
 def _note_ocr(opened: OpenedFile, extracted: Extracted, text_bytes: int) -> None:
     """Record what OCR read (*text_bytes* of the file's text), or why it did not."""
     if extracted.ocr_pages:
+        if extracted.ocr_confidence is not None:  # the mean of the documents read, by their pages
+            before = opened.ocr_pages if opened.ocr_confidence is not None else 0
+            weighted = (opened.ocr_confidence or 0.0) * before + extracted.ocr_confidence * extracted.ocr_pages
+            opened.ocr_confidence = round(weighted / (before + extracted.ocr_pages), 1)
         opened.ocr_bytes += text_bytes
         opened.ocr_pages += extracted.ocr_pages
-        opened.ocr_confidence = extracted.ocr_confidence
     if extracted.ocr_error:
         opened.ocr_note = extracted.ocr_error
 
