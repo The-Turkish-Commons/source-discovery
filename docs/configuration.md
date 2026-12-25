@@ -120,8 +120,10 @@ holds `catalog.sqlite`, `evidence/` and `reports/`.
 | Key | Default | Meaning |
 |---|---|---|
 | `user_agent` | `SourceDiscoveryBot/<version> (+https://github.com/The-Turkish-Commons/source-discovery)` | User-Agent sent with every request |
+| `api_user_agent` | the user agent without `Bot` (`SourceDiscovery/<version> (…)`) | User-Agent of API requests (discovery back-ends, platform APIs): documented programmatic interfaces, not crawling; some APIs (Zenodo, DOAJ) refuse agents containing "Bot" |
 | `contact` | none | appended to the User-Agent (`; contact`); please set it |
 | `robots_agent` | `SourceDiscoveryBot` | product token matched against robots.txt groups |
+| `accept_language` | `auto` | `Accept-Language` header: `auto` builds it from `vars.languages` (`tr` → `tr, *;q=0.5`), so that sites negotiating the language serve the wanted one; `null` or `""` sends none. An `Accept-Language` in `headers` wins |
 | `respect_robots` | `true` | obey robots.txt for verification fetches; disable only for your own sites |
 | `respect_robots_for_apis` | `false` | also apply robots.txt to documented discovery APIs |
 | `respect_crawl_delay`, `max_crawl_delay` | `true`, `30` | honour `Crawl-delay` up to this many seconds |
@@ -179,7 +181,8 @@ Installed packages that declare entry points are found automatically; see
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | |
-| `max_candidates` | `1000` | per run, across discoverers |
+| `max_candidates` | `1000` | new sources per run, shared by all discoverers |
+| `reserve_share` | `0.5` | share of `max_candidates` kept for the discoverers that have not run yet, split equally among them, so that the first discoverers cannot use up the budget |
 | `concurrency` | `2` | discoverers running in parallel |
 | `unit` | `keep` | `site` normalises every candidate to its site root, `page` keeps URLs |
 | `include_hosts`, `exclude_hosts` | `[]` | host suffix patterns: `gov.tr`, `.gov.tr` and `*.gov.tr` match `gov.tr` and its sub-domains; `=www.example.org` matches one host |
@@ -200,16 +203,89 @@ provenance and the metadata claims of each.
 | `max_sources` | `200` | sources verified per run |
 | `order` | `priority` | `priority` (discovery hint), `oldest`, `newest`, `random` |
 | `reverify_after` | `30d` | sources verified more recently are skipped unless `--reverify` |
+| `retry_errors_after` | `1d` | sources that were temporarily unreachable (timeouts, 5xx, robots.txt unavailable) are verified again after this delay |
 | `concurrency` | `4` | sources verified in parallel (per-host politeness still applies) |
 | `source_timeout` | `300` | seconds per source |
 | `sample_pages` | `3` | internal pages sampled besides the landing page (language, quality, privacy) |
+| `scope` | `auto` | `site`: a source stands for its whole host; `record`: for one page or catalogue record (a dataset, an archived item); `auto`: a URL with a path is a record; a site root, or a single home or language segment (`/tr`, `/en-us`, `/index.php`, `/anasayfa`), is a site |
+| `record_sample_pages` | `2` | pages of a record sampled when its content cannot be sampled directly |
+| `document_samples` | `1` | documents (PDF, Word, OpenDocument, EPUB, RTF) linked from the sampled pages that are opened and sampled too (`0`: pages only) |
+| `extraction` | | opening archives and documents, see below |
+| `render` | | rendering JavaScript pages in a headless browser, see below |
 | `store_bodies` | `true` | store fetched bodies as artefacts |
 | `max_artifact_bytes` | `5MB` | larger bodies are not archived |
 | `probes` | all built-ins | probe instances; configure parameters or disable probes here |
 | `criteria` | | criterion instances with extra keys `description` and `applies_when` |
 
 Only the probes required by enabled criteria run; a probe that is not listed is created
-with default parameters when needed. A criterion with `applies_when` is evaluated only
+with default parameters when needed.
+
+**`verification.extraction`** — how the archives and documents of records, and the
+documents linked from pages, are opened:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false`: archives and documents are reported by size only |
+| `isolate` | `true` | parse documents in a separate process with memory and CPU limits (POSIX) |
+| `timeout` | `60` | seconds one document may take to parse |
+| `memory_mb` | `1024` | address space of the parsing process |
+| `concurrency` | `2` | documents parsed at the same time (all sources of a run) |
+| `max_files` | `3` | archives and documents opened per record (the largest first); the others are extrapolated by format from the opened ones |
+| `max_download_bytes` | `50MB` | largest document, or document inside a zip archive, downloaded to read it |
+| `max_requests_per_file` | `16` | range requests per archive or document |
+| `max_member_bytes` | `4MB` | decompressed bytes sampled from one member of an archive |
+| `max_stream_bytes` | `8MB` | compressed bytes read from the start of a gzip, bzip2, xz or zstd file |
+| `max_output_bytes` | `16MB` | decompressed bytes from one stream or Parquet page: the guard against decompression bombs |
+| `max_pages` | `30` | PDF pages read; the text of the others is extrapolated |
+
+Zip archives and Parquet files are read by HTTP range requests: their directory or footer
+gives the exact size of the text inside, and only the members or pages sampled are
+transferred, so a multi-gigabyte corpus is judged after a few megabytes. Servers without
+range support are read whole when the file is under `max_download_bytes`. PDF needs the
+`pdf` extra (`pypdf`); zstd-compressed files and Parquet pages need the `zstd` extra (or
+Python 3.14); both are part of `all`.
+
+**`verification.render`** — pages whose text is written by scripts (an empty
+`<div id="root">`, an Angular `<app-root>`, a "please enable JavaScript" notice) hold no
+text until a browser runs them. With the `render` extra and a browser installed
+(`pip install 'source-discovery[render]'`, then `playwright install --with-deps chromium`;
+see [deployment](deployment.md#javascript-pages)) such pages are opened in headless
+Chromium and judged by what the browser shows:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | render when the browser is installed; without it such pages are reported as unrendered |
+| `mode` | `auto` | `auto`: pages that look like an application shell (less than `min_text_chars` of text, scripts, and an empty mount point or a JavaScript notice); `always`: every HTML page; `never` |
+| `hosts` | `[]` | host patterns whose pages are always rendered |
+| `min_text_chars` | `300` | a page with more visible text is never taken for a shell |
+| `timeout` | `30` | seconds to load a page |
+| `idle_timeout` | `6` | seconds to wait for the page's network to fall quiet once loaded |
+| `max_pages` | `6` | pages rendered per source: the landing page, its version in a wanted language and the sampled pages |
+| `max_requests` | `80` | requests one rendered page may make |
+| `concurrency` | `2` | pages rendered at the same time (all sources of a run) |
+| `block_resources` | `[image, media, font, stylesheet]` | resource types not loaded: they hold no text |
+| `executable_path` | | a Chromium binary other than Playwright's |
+
+The browser follows the crawler's rules. It sends the crawler's user agent and
+`Accept-Language`; the page's own requests for content (documents, XHR and `fetch`,
+everything from the page's own site) are refused when robots.txt disallows them, so an
+API the site keeps out of reach of robots stays out of reach; scripts and styles from
+other hosts (CDNs) are loaded without consulting their robots.txt, as they are code, not
+content. All the browser's connections, redirects included, pass through a guard on
+`127.0.0.1` that refuses private and local addresses like the fetcher does (see
+`http.block_private_networks`) and connects to the address it checked; service workers,
+downloads and QUIC are off and TLS errors are never ignored. The rendered page is
+archived next to the page as served, and the `page` evidence lists the requests each
+rendered page made and the ones refused (`render`). A page that needed rendering but
+could not be rendered is named in the `language` and `quality` verdicts, so an empty
+result is not mistaken for an empty site.
+
+**Sites and records.** A site is sampled across its host and its volume is estimated
+from its sitemaps. A record — a dataset on Hugging Face, an item on the Internet
+Archive, a page below a site — is judged by its own content: the `content` probe reads
+the record's text or rows and the sizes the platform declares for it, and only pages
+that belong to the record are sampled when that is not possible. Unrelated pages of the
+platform and the platform's sitemaps are never used for a record. A criterion with `applies_when` is evaluated only
 when the condition is true (`skipped` when false or undecidable), for example:
 
 ```yaml

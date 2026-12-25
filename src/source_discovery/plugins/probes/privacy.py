@@ -64,10 +64,21 @@ class Detector(BaseModel):
     enabled: bool = True
 
 
+#: Card numbers as they are written: an issuer prefix (Visa, Mastercard, Amex, Discover,
+#: JCB, UnionPay, Troy) and 4-4-4-4 (Amex: 4-6-5) digits with one consistent separator.
+#: Any long digit run passes the Luhn check one time in ten, so the format matters.
+PAYMENT_CARD_PATTERN = (
+    r"(?<![\w.,/-])(?:"
+    r"(?:4\d{3}|5[1-5]\d{2}|2(?:22[1-9]|2[3-9]\d|[3-6]\d{2}|7[01]\d|720)|6(?:011|5\d{2}|4[4-9]\d)|"
+    r"9792|35(?:2[89]|[3-8]\d)|62\d{2})([ -]?)\d{4}\1\d{4}\1\d{4}"
+    r"|3[47]\d{2}([ -]?)\d{6}\2\d{5}"
+    r")(?!\w|[ .,/-]\d)"
+)
+
 DEFAULT_DETECTORS = [
     Detector(name="email", pattern=r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}"),
     Detector(name="phone", pattern=r"(?<![\w+])\+\d{1,3}[\s.\-]?\(?\d{1,4}\)?(?:[\s.\-]?\d{2,4}){2,4}(?!\d)"),
-    Detector(name="payment_card", pattern=r"(?<!\d)(?:\d[ \-]?){13,19}(?!\d)", validator="luhn"),
+    Detector(name="payment_card", pattern=PAYMENT_CARD_PATTERN, validator="luhn"),
     Detector(name="iban", pattern=r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,3})?\b", validator="iban"),
 ]
 
@@ -127,7 +138,7 @@ class PrivacyProbe(Probe):
             examples: list[str] = []
             for text in texts:
                 for match in pattern.finditer(text):
-                    value = match.group(0)
+                    value = match.group(0).strip()
                     if validator is not None and not validator(value):
                         continue
                     if value in seen:
@@ -160,6 +171,8 @@ class PrivacyProbe(Probe):
                     ugc_signals.append(f"forum software: {name}")
         data: dict[str, Any] = {
             "pages": len(samples),
+            "scope": ctx.scope,
+            "basis": "content" if any(s.kind == "content" for s in samples) else "pages",
             "chars": chars,
             "detectors": results,
             "total": total,

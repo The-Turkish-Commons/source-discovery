@@ -22,6 +22,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
 import httpx
@@ -46,6 +47,12 @@ logger = logging.getLogger(__name__)
 Resolver = Callable[[str], Awaitable[list[str]]]
 
 _REDIRECTS = {301, 302, 303, 307, 308}
+_VARYING_HEADERS = frozenset({"accept", "accept-language", "range"})
+#: Error kinds that say nothing about the source itself (the network, the server or its
+#: robots.txt were temporarily unavailable): such sources are verified again sooner.
+TRANSIENT_ERROR_KINDS = frozenset({"timeout", "connect", "protocol", "robots_unavailable", "http"})
+#: HTTP statuses that are temporary by definition.
+TRANSIENT_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 507, 509, 520, 521, 522, 523, 524})
 _RETRY_STATUSES = {429, 502, 503, 504}
 _DEFAULT_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
@@ -182,7 +189,7 @@ class Fetcher:
         self._robots: dict[str, RobotsFetch] = {}
         self._robots_locks: dict[str, asyncio.Lock] = {}
         self._host_checks: dict[str, str | None] = {}
-        self._cache: dict[tuple[str, str], tuple[FetchResult, int]] = {}
+        self._cache: dict[tuple[str, str, tuple[tuple[str, str], ...]], tuple[FetchResult, int]] = {}
         self.stats: dict[str, int] = {"requests": 0, "errors": 0, "cache_hits": 0, "robots_blocked": 0}
 
     # -- lifecycle ------------------------------------------------------------
@@ -203,6 +210,9 @@ class Fetcher:
                 verify=self.config.verify_tls,
                 trust_env=self.config.trust_env,
                 headers={"User-Agent": self.config.full_user_agent},
+                # Cookies live for one fetch (its redirect chain) only: a language or session
+                # cookie set by one page must not change what later pages return.
+                cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
             )
         return self._client
 
@@ -241,6 +251,35 @@ class Fetcher:
                     error = f"host {host} resolves to non-public address {private[0]}"
         self._host_checks[host] = error
         return error
+
+    def private_host_allowed(self, host: str) -> bool:
+        """Whether *host* is exempt from the private-network guard (``allow_private_hosts``)."""
+        lowered = host.lower().strip("[]")
+        return any(host_matches(lowered, p) for p in self.config.allow_private_hosts)
+
+    async def public_addresses(self, host: str) -> tuple[list[str], str | None]:
+        """The addresses to connect to for *host*, resolved and checked, or why not.
+
+        For connections made outside the HTTP client (the browser's proxy): connecting to
+        an address checked here leaves no room for a second, different DNS answer.
+        """
+        problem = await self.check_host(host)
+        if problem:
+            return [], problem
+        lowered = host.lower().strip("[]")
+        if is_ip_address(lowered):
+            return [lowered], None
+        try:
+            addresses = await self._resolver(lowered)
+        except (OSError, UnicodeError) as exc:
+            return [], f"cannot resolve {host}: {exc}"
+        if not addresses:
+            return [], f"cannot resolve {host}"
+        if self.config.block_private_networks and not self.private_host_allowed(host):
+            private = [a for a in addresses if not ip_is_public(a)]
+            if private:
+                return [], f"host {host} resolves to non-public address {private[0]}"
+        return addresses, None
 
     # -- robots.txt -----------------------------------------------------------
     async def robots(self, url: str) -> RobotsFetch:
@@ -323,6 +362,8 @@ class Fetcher:
             target = normalize_url(target, strip_tracking=False)
         except (ValueError, httpx.InvalidURL) as exc:
             return FetchResult(url=url, final_url=url, error=str(exc), error_kind="invalid_url", method=method)
+        if purpose == "api" and not any(key.lower() == "user-agent" for key in headers or {}):
+            headers = {**(headers or {}), "User-Agent": self.config.full_api_user_agent}
         return await self._fetch(
             target,
             method=method.upper(),
@@ -363,7 +404,11 @@ class Fetcher:
         headers: Mapping[str, str] | None = None,
         use_cache: bool = True,
     ) -> FetchResult:
-        cache_key = (method, url)
+        # Headers that change the response are part of the key; a range is never cached.
+        varying = tuple(sorted((k.lower(), v) for k, v in (headers or {}).items() if k.lower() in _VARYING_HEADERS))
+        if any(name == "range" for name, _ in varying):
+            use_cache = False
+        cache_key = (method, url, varying)
         if use_cache and cache_key in self._cache:
             cached, cached_limit = self._cache[cache_key]
             if not cached.truncated or cached_limit >= max_bytes:
@@ -375,6 +420,7 @@ class Fetcher:
         current = url
         current_method = method
         result: FetchResult | None = None
+        cookies = httpx.Cookies()
         for _ in range(self.config.max_redirects + 1):
             host = _host(current)
             problem = await self.check_host(host)
@@ -387,15 +433,28 @@ class Fetcher:
                 allowed, reason = await self.allowed_by_robots(current)
                 if not allowed:
                     self.stats["robots_blocked"] += 1
-                    result = FetchResult(
-                        url=url,
-                        final_url=current,
-                        error=f"robots.txt: {reason}",
-                        error_kind="blocked_robots",
-                        method=method,
-                    )
+                    robots = (await self.robots(current)).robots
+                    if robots.mode == "disallow_all":
+                        # RFC 9309 §2.3.1.4: an unreachable robots.txt means "complete
+                        # disallow" for now. That is not a refusal by the site: say so.
+                        why = robots.warnings[0] if robots.warnings else "robots.txt unavailable"
+                        result = FetchResult(
+                            url=url,
+                            final_url=current,
+                            error=f"not fetched: {why}",
+                            error_kind="robots_unavailable",
+                            method=method,
+                        )
+                    else:
+                        result = FetchResult(
+                            url=url,
+                            final_url=current,
+                            error=f"robots.txt: {reason}",
+                            error_kind="blocked_robots",
+                            method=method,
+                        )
                     break
-            result = await self._request_with_retries(current, current_method, max_bytes, headers)
+            result = await self._request_with_retries(current, current_method, max_bytes, headers, cookies)
             result.url = url
             if result.error is None and result.status in _REDIRECTS:
                 location = result.header("location")
@@ -427,13 +486,18 @@ class Fetcher:
         return result
 
     async def _request_with_retries(
-        self, url: str, method: str, max_bytes: int, headers: Mapping[str, str] | None
+        self,
+        url: str,
+        method: str,
+        max_bytes: int,
+        headers: Mapping[str, str] | None,
+        cookies: httpx.Cookies | None = None,
     ) -> FetchResult:
         host = _host(url)
         attempt = 0
         while True:
             async with self.limiter.slot(host):
-                result = await self._request_once(url, method, max_bytes, headers)
+                result = await self._request_once(url, method, max_bytes, headers, cookies)
             retryable = result.error_kind in ("timeout", "connect", "protocol") or (
                 result.error is None and result.status in _RETRY_STATUSES
             )
@@ -451,13 +515,25 @@ class Fetcher:
             attempt += 1
 
     async def _request_once(
-        self, url: str, method: str, max_bytes: int, headers: Mapping[str, str] | None
+        self,
+        url: str,
+        method: str,
+        max_bytes: int,
+        headers: Mapping[str, str] | None,
+        cookies: httpx.Cookies | None = None,
     ) -> FetchResult:
         client = self._ensure_client()
         self.stats["requests"] += 1
         request_headers = self._headers_for(_host(url), headers)
+        if cookies is not None and "cookie" not in {key.lower() for key in request_headers}:
+            probe = httpx.Request(method, url)
+            cookies.set_cookie_header(probe)
+            if probe.headers.get("cookie"):
+                request_headers["Cookie"] = probe.headers["cookie"]
         try:
             async with client.stream(method, url, headers=request_headers) as response:
+                if cookies is not None:
+                    cookies.extract_cookies(response)
                 chunks: list[bytes] = []
                 total = 0
                 truncated = False

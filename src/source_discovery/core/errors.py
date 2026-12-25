@@ -29,3 +29,7 @@ class StorageError(SourceDiscoveryError):
 
 class IntegrityError(StorageError):
     """Stored evidence does not match its recorded digest."""
+
+
+class WorkspaceBusy(StorageError):
+    """Another run is using the workspace."""

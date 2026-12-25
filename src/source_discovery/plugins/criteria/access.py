@@ -76,6 +76,14 @@ class AccessCriterion(Criterion):
             "best_method_score": round(best, 4),
         }
         blocking = [b for b in barriers if b in self.params.fail_on]
+        if not methods and data.get("landing_error"):
+            return self.result(
+                Status.UNKNOWN,
+                confidence=0.2,
+                details={**details, "landing_error": data.get("landing_error")},
+                evidence=cite,
+                message=f"landing page not fetched ({data['landing_error']})",
+            )
         if not methods:
             return self.result(Status.FAIL, score=0.0, details=details, evidence=cite, message="no access method found")
         if blocking:

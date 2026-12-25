@@ -132,6 +132,10 @@ def _loads(value: str | None, default: Any) -> Any:
         return default
 
 
+#: Prefix of ``sources.last_error`` for failures that say nothing about the source.
+TRANSIENT_PREFIX = "transient: "
+
+
 class Catalog:
     """Thread-safe wrapper around a SQLite database."""
 
@@ -358,6 +362,7 @@ class Catalog:
         limit: int | None = None,
         order: str = "priority",
         verified_before: datetime | None = None,
+        retry_before: datetime | None = None,
         unverified_only: bool = False,
     ) -> list[Source]:
         clauses: list[str] = []
@@ -374,6 +379,12 @@ class Catalog:
             params.extend(id_list)
         if unverified_only:
             clauses.append("s.last_verified IS NULL")
+        elif verified_before is not None and retry_before is not None:
+            clauses.append(
+                "(s.last_verified IS NULL OR s.last_verified < ? "
+                f"OR (s.last_error LIKE '{TRANSIENT_PREFIX}%' AND s.last_verified < ?))"
+            )
+            params.extend([isoformat(verified_before), isoformat(retry_before)])
         elif verified_before is not None:
             clauses.append("(s.last_verified IS NULL OR s.last_verified < ?)")
             params.append(isoformat(verified_before))

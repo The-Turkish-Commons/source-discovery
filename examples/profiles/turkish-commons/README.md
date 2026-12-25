@@ -22,10 +22,11 @@ for a profile of your own.
 | Discoverer | Finds |
 |---|---|
 | `seeds` | the sites in `seeds.txt` (Vikipedi and sister projects, DergiPark, İBB open data, legislation portals, TDK …) |
-| `hf_turkish` | Hugging Face datasets tagged `language:tr` |
-| `zenodo_turkish` | Zenodo datasets in Turkish |
-| `doaj_turkish` | open-access journals in Turkish or published in Türkiye (DOAJ) |
-| `archive_turkish` | Turkish texts and collections on the Internet Archive |
+| `hf_turkish` | Hugging Face datasets tagged `language:tr` and at most two other languages (speech and image datasets are skipped) |
+| `hf_multilingual` | Hugging Face datasets in four or more languages including Turkish (capped at 150): only their Turkish part counts |
+| `zenodo_turkish` | open Zenodo datasets in Turkish (set `ZENODO_TOKEN` for higher rate limits; optional) |
+| `doaj_turkish` | open-access journals that publish in Turkish (DOAJ) |
+| `archive_turkish` | Turkish texts and collections on the Internet Archive whose uploader states a licence |
 | `wikidata_public_bodies` | official websites of Turkish government agencies, universities, libraries and museums (Wikidata) |
 | `commoncrawl_tr` | hosts under `gov.tr`, `edu.tr`, `bel.tr`, `org.tr`, `k12.tr`, `av.tr` with Turkish pages in the latest Common Crawl index |
 | `ibb_open_data` | datasets of the Istanbul Metropolitan Municipality CKAN portal |
@@ -39,9 +40,15 @@ opt-out signal, licence, usage rights for AI training, quality, volume, privacy,
 access, freshness), plus:
 
 * **language**: Turkish must make up at least 60 % of the sampled text (30 %: warning);
-  four internal pages are sampled per site. Datasets, archive items and other catalogue
-  records are judged by the languages their catalogue entry declares; multilingual
-  records that include Turkish pass with a proportionally lower score;
+  four internal pages are sampled per site. Datasets, archive items and other records
+  are judged by their own content, never by the platform's page: an archived book by
+  its text, a multilingual dataset by the size of its Turkish part (a separate Turkish
+  configuration such as Wikipedia's `20231101.tr` passes), otherwise by its first rows
+  or, as a last resort, by the languages it declares (most of them must be Turkish);
+* **volume**: only the Turkish part of a multilingual record counts;
+* **uploaded records**: a licence stated by whoever uploaded an Internet Archive item
+  is not trusted on its own — the licence and usage-rights criteria warn and ask for
+  verification;
 * **licences** ([`licenses.yaml`](licenses.yaml)): the İBB open data licence, Turkish
   attribution statements, *tüm hakları saklıdır*, and official works (*resmi eser*) as a
   licence that always needs review;
@@ -53,8 +60,10 @@ access, freshness), plus:
   fail the privacy criterion on the first validated match;
 * **official works** (FSEK art. 31): laws, regulations, circulars and court decisions
   may be freely reproducible as official works, but the boundary needs legal judgement.
-  The `official_works` rule and a `usage_rights` exception flag such sources with
-  `warn` and `review: true` instead of deciding;
+  The `official_works` rule and exceptions in `license` and `usage_rights` flag such
+  sources with `warn` and `review: true` instead of deciding: a site-wide *Tüm hakları
+  saklıdır* footer on mevzuat.gov.tr or resmigazete.gov.tr sends the source to legal
+  review rather than excluding it;
 * **domain**: a mild preference for public, academic and civil-society domains.
 
 **Classification** adds a `sector` label (`kamu`, `akademik`, `sivil_toplum`) and a
@@ -70,6 +79,7 @@ translated template can be set with the HTML reporter's `template` parameter.
 
 ```bash
 export SD_CONTACT="https://your-project.example/contact"   # shown in the User-Agent
+export ZENODO_TOKEN=...                                      # optional: Zenodo access token
 sdisc -p examples/profiles/turkish-commons config validate
 sdisc -p examples/profiles/turkish-commons run --limit 50     # a first, small run
 sdisc -p examples/profiles/turkish-commons sources list
@@ -114,8 +124,13 @@ doğrulanabilir kanıt toplar ve kaynakları açık ve hukuken temiz bir Türkç
 (ör. dil modeli eğitimi) için değerlendirir. Yerleşik `ai-training` profilini genişletir:
 Türkçe oranı en az %60 olmalıdır; robots.txt ve tüm makine-okunur yapay zekâ ret
 sinyallerine (AI opt-out) uyulur; açık lisans ve yapay zekâ eğitimine izin şarttır.
-Türkçe lisans ifadeleri, İBB Açık Veri Lisansı, KVKK açısından T.C. kimlik numarası,
-Türk cep telefonu ve TR IBAN tespiti ile FSEK m.31 kapsamındaki resmî eserler için hukuki
-inceleme işareti eklenmiştir. Keşif için yalnızca ücretsiz ve anahtarsız kaynaklar
+Türkçe lisans ifadeleri (Türkçe karakterler olmadan yazılmış olanlar dâhil), İBB Açık Veri
+Lisansı, KVKK açısından T.C. kimlik numarası, Türk cep telefonu ve TR IBAN tespiti ile FSEK
+m.31 kapsamındaki resmî eserler için hukuki inceleme işareti eklenmiştir (mevzuat ve Resmî
+Gazete sitelerindeki "Tüm hakları saklıdır" ibaresi bu kaynakları elemez, incelemeye
+gönderir). Veri setleri ve
+arşiv kayıtları platformun sayfasıyla değil kendi içerikleriyle değerlendirilir: bir kitap
+metniyle, çok dilli bir veri seti Türkçe bölümünün boyutuyla. Internet Archive'a
+yükleyenlerin beyan ettiği lisanslar doğrulanması gereken uyarı olarak işaretlenir. Keşif için yalnızca ücretsiz ve anahtarsız kaynaklar
 kullanılır (Hugging Face, Zenodo, DOAJ, Internet Archive, Wikidata, Common Crawl, İBB CKAN).
 Çalıştırmak için yukarıdaki komutlara bakın. Buradaki hiçbir şey hukuki tavsiye değildir.

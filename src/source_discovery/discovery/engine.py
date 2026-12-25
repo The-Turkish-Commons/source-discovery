@@ -114,6 +114,10 @@ class DiscoveryEngine:
         remaining = [budget]
         semaphore = asyncio.Semaphore(max(1, self.config.concurrency))
         lock = asyncio.Lock()
+        instances = self.instances(only)
+        # Keep part of the budget for discoverers that have not started yet.
+        reserve_each = int(budget * self.config.reserve_share / len(instances)) if instances else 0
+        waiting = {item.instance_id for item, _ in instances}
 
         async def run_one(item: DiscovererConfig, plugin: Discoverer) -> None:
             counters = {"emitted": 0, "new": 0, "updated": 0, "filtered": 0, "invalid": 0}
@@ -134,11 +138,15 @@ class DiscoveryEngine:
             )
             unit = item.unit or self.config.unit
             async with semaphore:
+                waiting.discard(item.instance_id)
                 try:
                     generator = plugin.discover(ctx)
                     async for candidate in generator:
                         async with lock:
-                            if remaining[0] <= 0 or counters["emitted"] >= own_limit:
+                            available = remaining[0] - reserve_each * len(waiting)
+                            if available <= 0 or counters["emitted"] >= own_limit:
+                                if available <= 0 and remaining[0] > 0:
+                                    counters["budget_reached"] = 1  # the rest is kept for others
                                 break
                             counters["emitted"] += 1
                             stats.emitted += 1
@@ -155,7 +163,7 @@ class DiscoveryEngine:
                     logger.exception("discoverer crashed: %s", message)
                     stats.errors.append(message)
 
-        await asyncio.gather(*(run_one(item, plugin) for item, plugin in self.instances(only)))
+        await asyncio.gather(*(run_one(item, plugin) for item, plugin in instances))
         return stats
 
     def _store(

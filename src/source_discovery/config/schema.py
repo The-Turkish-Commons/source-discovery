@@ -7,6 +7,7 @@ parameters are validated by the plugins themselves when they are instantiated.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -129,7 +130,23 @@ class ProfileMeta(_Section):
 
 class HttpConfig(_Section):
     user_agent: str = DEFAULT_USER_AGENT
+    api_user_agent: str | None = Field(
+        default=None,
+        description=(
+            "User agent for API requests (discovery back-ends, platform APIs): these are documented "
+            "programmatic interfaces, not crawling, and some (Zenodo, DOAJ) refuse user agents "
+            "containing 'Bot'. Default: the user agent without 'Bot' in its product token "
+            "('SourceDiscovery/x.y.z (…)')."
+        ),
+    )
     robots_agent: str = Field(default="SourceDiscoveryBot", description="Product token used for robots.txt matching.")
+    accept_language: str | None = Field(
+        default="auto",
+        description=(
+            "Accept-Language header: sites that negotiate the language serve the wanted one. 'auto': "
+            "built from vars.languages (none without them); null or '' to send none."
+        ),
+    )
     contact: str | None = Field(default=None, description="Contact URL or address added to the user agent.")
     timeout: float = 20.0
     connect_timeout: float = 10.0
@@ -168,9 +185,17 @@ class HttpConfig(_Section):
 
     @property
     def full_user_agent(self) -> str:
-        if self.contact and self.contact not in self.user_agent:
-            return f"{self.user_agent} contact: {self.contact}"
-        return self.user_agent
+        return self._with_contact(self.user_agent)
+
+    @property
+    def full_api_user_agent(self) -> str:
+        agent = self.api_user_agent or re.sub(r"^(\S*?)Bot(?=/|\s|$)", r"\1", self.user_agent, count=1)
+        return self._with_contact(agent or self.user_agent)
+
+    def _with_contact(self, agent: str) -> str:
+        if self.contact and self.contact not in agent:
+            return f"{agent} contact: {self.contact}"
+        return agent
 
 
 class DataConfig(_Section):
@@ -198,7 +223,16 @@ class DiscovererConfig(PluginInstance):
 
 class DiscoveryConfig(_Section):
     enabled: bool = True
-    max_candidates: int = 1000
+    max_candidates: int = Field(default=1000, description="New sources per run, shared by all discoverers.")
+    reserve_share: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Share of max_candidates kept for the discoverers that have not run yet, split equally "
+            "among them, so that the first ones cannot use up the whole budget."
+        ),
+    )
     concurrency: int = 2
     unit: Literal["keep", "site", "page"] = "keep"
     include_hosts: list[str] = Field(default_factory=list)
@@ -216,20 +250,122 @@ class CriterionConfig(PluginInstance):
     description: str = ""
 
 
+class RenderConfig(_Section):
+    """Rendering JavaScript pages in a headless browser (the ``render`` extra)."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Render pages whose text is written by scripts. Needs the 'render' extra and a browser "
+            "('playwright install chromium'); without them such pages are reported as unrendered."
+        ),
+    )
+    mode: Literal["auto", "always", "never"] = Field(
+        default="auto",
+        description="auto: only pages that look like an application shell; always: every HTML page; never.",
+    )
+    hosts: list[str] = Field(default_factory=list, description="Host patterns whose pages are always rendered.")
+    min_text_chars: int = Field(
+        default=300, ge=0, description="A page with less visible text, and scripts, may be an application shell."
+    )
+    timeout: float = Field(default=30.0, gt=0, description="Seconds to load a page.")
+    idle_timeout: float = Field(
+        default=6.0, ge=0, description="Seconds to wait for the page's network to fall quiet once loaded."
+    )
+    max_pages: int = Field(
+        default=6, ge=0, description="Pages rendered per source: the landing page, its language version and samples."
+    )
+    max_requests: int = Field(default=80, ge=1, description="Requests one rendered page may make.")
+    concurrency: int = Field(default=2, ge=1, description="Pages rendered at the same time (all sources).")
+    block_resources: list[str] = Field(
+        default_factory=lambda: ["image", "media", "font", "stylesheet"],
+        description="Resource types not loaded: they hold no text.",
+    )
+    executable_path: str | None = Field(default=None, description="A Chromium binary other than Playwright's.")
+
+
+class ExtractionConfig(_Section):
+    """Opening the archives and documents of records (zip, gzip, tar, PDF, Word, EPUB …)."""
+
+    enabled: bool = True
+    isolate: bool = Field(
+        default=True,
+        description="Parse documents in a separate process limited in memory and CPU time (POSIX).",
+    )
+    timeout: float = Field(default=60.0, description="Seconds one document may take to parse.")
+    memory_mb: int = Field(default=1024, ge=64, description="Address space of the parsing process.")
+    concurrency: int = Field(default=2, ge=1, description="Documents parsed at the same time.")
+    max_files: int = Field(default=3, ge=0, description="Archives and documents opened per record.")
+    max_download_bytes: int = Field(
+        default=50_000_000, description="Largest document (or archive member) downloaded whole to read it."
+    )
+    max_requests_per_file: int = Field(default=16, ge=1, description="Range requests per archive or document.")
+    max_member_bytes: int = Field(
+        default=4_000_000, description="Decompressed bytes sampled from one member of an archive."
+    )
+    max_stream_bytes: int = Field(
+        default=8_000_000, description="Compressed bytes read from the start of a gzip, bzip2 or xz file."
+    )
+    max_output_bytes: int = Field(
+        default=16_000_000, description="Decompressed bytes from one stream: the decompression bomb guard."
+    )
+    max_pages: int = Field(default=30, ge=1, description="PDF pages read; the others are extrapolated.")
+
+    @field_validator("timeout", mode="before")
+    @classmethod
+    def _duration(cls, value: Any) -> float:
+        return parse_duration(value)
+
+    @field_validator("max_download_bytes", "max_member_bytes", "max_stream_bytes", "max_output_bytes", mode="before")
+    @classmethod
+    def _size(cls, value: Any) -> int:
+        return parse_size(value)
+
+
 class VerificationConfig(_Section):
     enabled: bool = True
     concurrency: int = 4
     max_sources: int = 200
     reverify_after: float = Field(default=30 * 86400, description="Seconds (or '30d').")
+    retry_errors_after: float = Field(
+        default=86400,
+        description=(
+            "Sources whose last verification failed for a temporary reason (timeout, connection "
+            "failure, HTTP 5xx/429, unavailable robots.txt) are verified again after this long."
+        ),
+    )
     order: Literal["priority", "oldest", "newest", "random"] = "priority"
     source_timeout: float = 300.0
     sample_pages: int = 3
+    scope: Literal["auto", "site", "record"] = Field(
+        default="auto",
+        description=(
+            "What a source stands for. 'site': the whole host (sample pages anywhere on it, "
+            "estimate volume from its sitemaps). 'record': one page or catalogue record, e.g. a "
+            "dataset on a data platform (samples come from the record's content or its own pages, "
+            "never from unrelated pages of the platform). 'auto': a source whose URL has a path is "
+            "a record, a site root is a site."
+        ),
+    )
+    record_sample_pages: int = Field(
+        default=2, description="Extra pages of a record sampled when no content sample is available."
+    )
+    render: RenderConfig = Field(default_factory=RenderConfig)
+    document_samples: int = Field(
+        default=1,
+        ge=0,
+        description=(
+            "Documents (PDF, Word, OpenDocument, EPUB, RTF) linked from the sampled pages that are "
+            "opened and sampled as well (see verification.extraction); 0 to sample pages only."
+        ),
+    )
     store_bodies: bool = True
     max_artifact_bytes: int = 5_000_000
+    extraction: ExtractionConfig = Field(default_factory=ExtractionConfig)
     probes: list[PluginInstance] = Field(default_factory=list)
     criteria: list[CriterionConfig] = Field(default_factory=list)
 
-    @field_validator("reverify_after", "source_timeout", mode="before")
+    @field_validator("reverify_after", "retry_errors_after", "source_timeout", mode="before")
     @classmethod
     def _duration(cls, value: Any) -> float:
         return parse_duration(value)

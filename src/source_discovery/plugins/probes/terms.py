@@ -15,7 +15,7 @@ from pydantic import Field
 from source_discovery.core.models import ArtifactRef, EvidenceDraft
 from source_discovery.core.plugin import Params
 from source_discovery.core.text import HtmlDocument
-from source_discovery.core.urls import host_of
+from source_discovery.core.urls import host_of, origin_of
 from source_discovery.verification.base import Probe, ProbeContext
 
 DEFAULT_LINK_PATTERN = (
@@ -46,6 +46,12 @@ DEFAULT_PROHIBITION = [
     r"untersagt",
     r"interdit\w*",
     r"prohib\w*",
+    r"not\s+for\s+(?:bulk|mass|automated|systematic)\b",
+    r"do\s+not\s+(?:bulk|mass|systematically|scrape|crawl|harvest|download|use)\b",
+    r"kullan[ıi]lmaz",
+    r"yap[ıi]lmaz",
+    r"indirilmez",
+    r"[çc]ekilmez",
 ]
 DEFAULT_TOPICS: dict[str, list[str]] = {
     "ai": [
@@ -77,6 +83,11 @@ DEFAULT_TOPICS: dict[str, list[str]] = {
         r"veri\s+kaz[ıi]ma",
         r"kaz[ıi]y[ıi]c[ıi]",
         r"[öo]r[üu]mcek",
+        r"harvest(?:ing|er|ed)?\b",
+        r"bulk[\s\-]+(?:download\w*|harvest\w*|collect\w*|scrap\w*|retriev\w*)",
+        r"toplu\s+(?:veri|indir\w*|[çc]ek\w*|eri[şs]\w*)",
+        r"\btarama\b",
+        r"ar[şs]ivleme",
     ],
     "reproduction": [
         r"reproduc\w*",
@@ -91,6 +102,21 @@ DEFAULT_TOPICS: dict[str, list[str]] = {
     ],
     "commercial": [r"commercial", r"ticari", r"kommerziell", r"commercial\w*"],
 }
+# In robots.txt comments and llms.txt, AI tools are often the addressees ("search guide for AI
+# assistants"): only the use of content for training counts as an AI restriction there.
+DEFAULT_STATEMENT_AI = [
+    r"train(?:ing|ed)?\s+(?:of\s+|on\s+)?(?:an?\s+)?(?:AI|artificial|machine|models?|LLMs?|(?:large\s+)?language\s+models?|neural)\b",
+    r"\b(?:AI|model|LLM)\s+training",
+    r"machine\s+learning",
+    r"text\s+and\s+data\s+mining",
+    r"\bTDM\b",
+    r"data\s+mining",
+    r"yapay\s+zek[aâ]\w*\s+(?:model\w*\s+)?e[ğg]it\w*",
+    r"(?:dil\s+)?model\w*\s+e[ğg]it\w*",
+    r"makine\s+[öo][ğg]renme\w*",
+    r"veri\s+madencili[ğg]\w*",
+]
+
 DEFAULT_PERMISSIONS = [
     r"may\s+be\s+(?:freely\s+)?(?:re)?used",
     r"free(?:ly)?\s+to\s+(?:use|share|reuse)",
@@ -123,6 +149,23 @@ class TermsParams(Params):
     attribution_phrases: list[str] = Field(default_factory=lambda: list(DEFAULT_ATTRIBUTION))
     scan_footer: bool = True
     max_matches: int = 20
+    scan_robots_comments: bool = Field(
+        default=True,
+        description=(
+            "Scan the comments of the host's robots.txt: some sites state their rules for automated "
+            "tools there ('not for bulk harvesting, crawling or archiving')."
+        ),
+    )
+    scan_llms_txt: bool = Field(
+        default=True, description="Scan the host's /llms.txt, where sites address AI tools, for restrictions."
+    )
+    statement_ai_phrases: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_STATEMENT_AI),
+        description=(
+            "The 'ai' topic in robots.txt comments and llms.txt, which address AI tools: only training "
+            "and data mining, not every mention of AI."
+        ),
+    )
 
 
 def _combine(patterns: list[str]) -> re.Pattern[str]:
@@ -142,6 +185,9 @@ class TermsProbe(Probe):
         super().setup()
         self._prohibition = _combine(self.params.prohibition_phrases)
         self._topics = {k: _combine(v) for k, v in self.params.topics.items() if v}
+        self._statement_topics = dict(self._topics)
+        if self.params.statement_ai_phrases:
+            self._statement_topics["ai"] = _combine(self.params.statement_ai_phrases)
         self._permission = _combine(self.params.permission_phrases)
         self._attribution = _combine(self.params.attribution_phrases)
         self._links = re.compile(self.params.link_pattern, re.IGNORECASE)
@@ -167,9 +213,10 @@ class TermsProbe(Probe):
         artifact: ArtifactRef | None,
         matches: list[dict[str, Any]],
         flags: dict[str, bool],
+        topics: dict[str, re.Pattern[str]] | None = None,
     ) -> None:
         window = self.params.window
-        for topic, pattern in self._topics.items():
+        for topic, pattern in (topics or self._topics).items():
             for match in pattern.finditer(text):
                 lo, hi = max(0, match.start() - window), min(len(text), match.end() + window)
                 if self._prohibition.search(text[lo:hi]):
@@ -191,6 +238,35 @@ class TermsProbe(Probe):
                     matches.append(
                         {"category": name, "url": url, **ctx.excerpt(artifact, text, found.start(), found.end())}
                     )
+
+    async def _statements(
+        self,
+        ctx: ProbeContext,
+        matches: list[dict[str, Any]],
+        flags: dict[str, bool],
+        artifacts: list[ArtifactRef | None],
+    ) -> list[dict[str, Any]]:
+        """Scan what the host tells automated tools: robots.txt comments and llms.txt."""
+        origin = origin_of(ctx.source.uri)
+        found: list[dict[str, Any]] = []
+        wanted = [("robots.txt comments", "/robots.txt")] if self.params.scan_robots_comments else []
+        if self.params.scan_llms_txt:
+            wanted.append(("llms.txt", "/llms.txt"))
+        for kind, path in wanted:
+            result, ref = await ctx.fetch(origin + path, max_bytes=500_000)
+            if not result.ok or result.is_html:  # some sites answer unknown paths with their home page
+                continue
+            body = result.text()
+            if path == "/robots.txt":
+                body = "\n".join(line.split("#", 1)[1].strip() for line in body.splitlines() if "#" in line)
+            if not body.strip():
+                continue
+            artifacts.append(ref)
+            local: dict[str, bool] = {}
+            self._scan(ctx, body[:300_000], result.final_url, ref, matches, local, self._statement_topics)
+            flags.update(local)
+            found.append({"url": result.final_url, "kind": kind, "chars": len(body), "flags": sorted(local)})
+        return found
 
     async def collect(self, ctx: ProbeContext) -> EvidenceDraft:
         document = await ctx.document()
@@ -222,7 +298,15 @@ class TermsProbe(Probe):
                     text = result.text()
                 self._scan(ctx, text[:300_000], result.final_url, ref, matches, flags)
         found = any(p.get("status") == 200 for p in pages)
+        # Terms were read (a page, or restrictions in the footer): what they do not restrict is
+        # known. robots.txt comments and llms.txt only add restrictions.
         checked = found or bool(flags)
+        # Where each finding is stated: the terms (pages, footer), robots.txt comments, llms.txt.
+        stated_in: dict[str, list[str]] = {name: ["terms of use"] for name in flags}
+        statements = await self._statements(ctx, matches, flags, artifacts)
+        for statement in statements:
+            for name in statement["flags"]:
+                stated_in.setdefault(name, []).append(statement["kind"])
 
         def flag(name: str) -> bool | None:
             if flags.get(name):
@@ -239,6 +323,9 @@ class TermsProbe(Probe):
             "permits_reuse": flag("permits_reuse"),
             "requires_attribution": flag("requires_attribution"),
             "matches": matches,
+            # robots.txt comments and llms.txt: what the site tells automated tools.
+            "statements": statements,
+            "stated_in": stated_in,
         }
         return self.draft(
             ctx,

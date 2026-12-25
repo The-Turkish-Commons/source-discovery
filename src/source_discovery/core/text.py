@@ -82,13 +82,31 @@ def decode_bytes(
         codec = _codec(name)
         if codec and codec not in candidates:
             candidates.append(codec)
-    for codec in candidates:
+    declared = len([n for n in (charset_from_content_type(content_type), sniff_meta_charset(content)) if n])
+    for index, codec in enumerate(candidates):
         try:
-            return content.decode(codec), codec
+            text = content.decode(codec)
         except (UnicodeDecodeError, LookupError):
             continue
+        if index >= declared and codec == "cp1252" and _looks_turkish_1254(text):
+            return content.decode("cp1254", errors="replace"), "cp1254"
+        return text, codec
     last = candidates[-1] if candidates else "latin-1"
     return content.decode(last, errors="replace"), last
+
+
+# Bytes that are ğ ı ş Ğ İ Ş in windows-1254 / ISO-8859-9 read as ð ý þ Ð Ý Þ in windows-1252.
+_TR_1254_MISREAD = frozenset("ðýþÐÝÞ")
+_TR_SHARED = frozenset("çöüÇÖÜ")
+
+
+def _looks_turkish_1254(text: str) -> bool:
+    """Undeclared Turkish text in windows-1254 / ISO-8859-9 that was read as windows-1252."""
+    misread = sum(1 for c in text if c in _TR_1254_MISREAD)
+    if misread < 3:
+        return False
+    shared = sum(1 for c in text if c in _TR_SHARED)
+    return shared >= 2 or misread >= 20
 
 
 _WORD_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*", re.UNICODE)
@@ -125,6 +143,8 @@ class Anchor:
     rel: list[str] = field(default_factory=list)
     in_footer: bool = False
     url: str | None = None
+    in_main: bool = False
+    in_boilerplate: bool = False
 
 
 _VOID = frozenset(
@@ -213,6 +233,7 @@ class _Collector(HTMLParser):
         self._buffer: list[str] = []
         self._buffer_flags = (False, False, False)
         self._skip_depth = 0
+        self._svg_depth = 0
         self._in_title = False
         self._in_jsonld = False
         self._jsonld_buf: list[str] = []
@@ -263,20 +284,26 @@ class _Collector(HTMLParser):
             self.forms += 1
         elif tag == "input" and attributes.get("type", "").lower() == "password":
             self.password_inputs += 1
-        elif tag == "title":
+        elif tag == "title" and not self._svg_depth and not self.title_parts:
+            # The document's title only: SVG icons carry <title> elements of their own.
             self._in_title = True
         elif tag == "script" and "ld+json" in attributes.get("type", "").lower():
             self._in_jsonld = True
             self._jsonld_buf = []
 
+        if tag == "svg":
+            self._svg_depth += 1
         if tag in _BLOCK:
             self._flush()
         if tag == "a":
+            boiler, main, footer = self._flags()
             self._anchor = {
                 "href": attributes.get("href", ""),
                 "rel": attributes.get("rel", "").lower().split(),
                 "text": [],
-                "footer": self._flags()[2],
+                "footer": footer,
+                "main": main,
+                "boiler": boiler,
             }
         if tag in _VOID:
             return
@@ -297,6 +324,8 @@ class _Collector(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
             self._in_title = False
+        if tag == "svg" and self._svg_depth:
+            self._svg_depth -= 1
         if tag == "script" and self._in_jsonld:
             self.jsonld_raw.append("".join(self._jsonld_buf))
             self._in_jsonld = False
@@ -308,6 +337,8 @@ class _Collector(HTMLParser):
                     text=text,
                     rel=self._anchor["rel"],
                     in_footer=self._anchor["footer"],
+                    in_main=self._anchor["main"],
+                    in_boilerplate=self._anchor["boiler"],
                 )
             )
             self._anchor = None
@@ -449,14 +480,21 @@ class HtmlDocument:
     def footer_text(self) -> str:
         return "\n".join(line for line, _boiler, _main, footer in self._lines if footer)
 
+    def _main_scope(self) -> str:
+        """Which lines :meth:`main_text` uses: ``main``, ``body`` (non-boilerplate) or ``all``."""
+        if sum(len(line) + 1 for line, _b, is_main, _f in self._lines if is_main) >= 201:
+            return "main"
+        if sum(len(line) + 1 for line, boiler, _m, _f in self._lines if not boiler) >= 101:
+            return "body"
+        return "all"
+
     def main_text(self) -> str:
         """Best-effort main content: ``<main>``/``<article>`` or non-boilerplate text."""
-        main = "\n".join(line for line, _b, is_main, _f in self._lines if is_main)
-        if len(main) >= 200:
-            return main
-        body = "\n".join(line for line, boiler, _m, _f in self._lines if not boiler)
-        if len(body) >= 100:
-            return body
+        scope = self._main_scope()
+        if scope == "main":
+            return "\n".join(line for line, _b, is_main, _f in self._lines if is_main)
+        if scope == "body":
+            return "\n".join(line for line, boiler, _m, _f in self._lines if not boiler)
         return self.visible_text()
 
     def link_text_ratio(self) -> float:
@@ -466,6 +504,52 @@ class HtmlDocument:
             return 0.0
         linked = sum(len(anchor.text) for anchor in self.anchors)
         return min(1.0, linked / total)
+
+    def main_link_text_ratio(self) -> float:
+        """Share of the main content's characters (see :meth:`main_text`) in link texts.
+
+        Navigation, language lists and footers do not count: on an encyclopaedia article
+        they hold most of the page's links.
+        """
+        scope = self._main_scope()
+        if scope == "all":
+            return self.link_text_ratio()
+        text = self.main_text()
+        if not text:
+            return 0.0
+        if scope == "main":
+            linked = sum(len(anchor.text) for anchor in self.anchors if anchor.in_main)
+        else:
+            linked = sum(len(anchor.text) for anchor in self.anchors if not anchor.in_boilerplate)
+        return min(1.0, linked / len(text))
+
+
+def strip_shared_lines(texts: Sequence[str], *, min_share: float = 0.4, long_line: int = 100) -> list[str]:
+    """Remove the lines that several of *texts* (pages of one site) have in common.
+
+    Menus, sidebars, cookie notices and footers repeat on every page of a site; they say
+    nothing about its content and would be removed by any corpus pipeline. A line counts
+    as shared when it appears on at least two pages and on ``min_share`` of them; a line
+    longer than *long_line* characters only when it appears on at least three pages (a
+    home page often repeats the first paragraphs of the article that a sample links to).
+    """
+    if len(texts) < 2:
+        return list(texts)
+    needed = max(2, -(-int(min_share * 100) * len(texts) // 100))
+    pages: dict[str, int] = {}
+    for text in texts:
+        for line in {re.sub(r"\s+", " ", line).strip() for line in text.splitlines()}:
+            if line:
+                pages[line] = pages.get(line, 0) + 1
+    shared = {
+        line for line, count in pages.items() if count >= needed and (len(line) <= long_line or count >= max(3, needed))
+    }
+    if not shared:
+        return list(texts)
+    return [
+        "\n".join(line for line in text.splitlines() if re.sub(r"\s+", " ", line).strip() not in shared)
+        for text in texts
+    ]
 
 
 def extract_main_text(markup: str, url: str | None = None, backend: str = "auto") -> str:

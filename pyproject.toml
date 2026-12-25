@@ -44,7 +44,11 @@ dependencies = [
 [project.optional-dependencies]
 lang = ["py3langid>=0.3"]
 extract = ["trafilatura>=1.9"]
-all = ["py3langid>=0.3", "trafilatura>=1.9"]
+pdf = ["pypdf>=4"]
+zstd = ["zstandard>=0.22"]
+all = ["py3langid>=0.3", "trafilatura>=1.9", "pypdf>=4", "zstandard>=0.22"]
+# A headless browser for JavaScript pages; also run `playwright install --with-deps chromium`.
+render = ["playwright>=1.40"]
 dev = [
   "pytest>=8",
   "pytest-cov>=5",
@@ -95,6 +99,7 @@ ai_txt = "source_discovery.plugins.probes.ai_txt:AiTxtProbe"
 rsl = "source_discovery.plugins.probes.rsl:RslProbe"
 declared = "source_discovery.plugins.probes.declared:DeclaredProbe"
 archive = "source_discovery.plugins.probes.archive:ArchiveProbe"
+content = "source_discovery.plugins.probes.content:ContentProbe"
 
 [project.entry-points."source_discovery.criteria"]
 availability = "source_discovery.plugins.criteria.availability:AvailabilityCriterion"

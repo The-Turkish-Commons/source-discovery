@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import gzip
+import re
 
 import pytest
 
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.plugins.probes.ai_txt import parse_ai_txt
-from source_discovery.plugins.probes.privacy import iban_valid, luhn_valid, mask, tckn_valid
+from source_discovery.plugins.probes.privacy import PAYMENT_CARD_PATTERN, iban_valid, luhn_valid, mask, tckn_valid
 from source_discovery.plugins.probes.quality import DEFAULT_THRESHOLDS, evaluate_thresholds, text_metrics
 from source_discovery.plugins.probes.rsl import effective_usage, parse_rsl
 from source_discovery.plugins.probes.tdmrep import match_tdmrep_rules
@@ -129,6 +130,24 @@ class TestPrivacyValidators:
     )
     def test_tckn(self, value: str, valid: bool) -> None:
         assert tckn_valid(value) is valid
+
+    @pytest.mark.parametrize(
+        ("text", "found"),
+        [
+            ("Kart: 4111 1111 1111 1111.", True),
+            ("4111-1111-1111-1111", True),
+            ("5500000000000004", True),
+            ("Amex 3782 822463 10005", True),
+            ("4111 1111-1111 1111", False),  # inconsistent separators
+            ("4111 1111 1111 1111 22", False),  # part of a longer number
+            ("row 1234567890123452", False),  # no issuer prefix (Luhn-valid)
+            ("id a4111111111111111", False),  # inside a token
+            ("1453201511283036612", False),  # 19-digit identifier
+        ],
+    )
+    def test_payment_card_pattern(self, text: str, found: bool) -> None:
+        matches = [m.group(0) for m in re.finditer(PAYMENT_CARD_PATTERN, text) if luhn_valid(m.group(0))]
+        assert bool(matches) is found
 
     def test_mask(self) -> None:
         assert mask("jane.doe@example.org") == "j**e.d*e@e*****e.o*g"

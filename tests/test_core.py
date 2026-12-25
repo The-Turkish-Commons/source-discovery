@@ -9,6 +9,7 @@ from source_discovery.core.hashing import canonical_json, digest_json, manifest_
 from source_discovery.core.knowledge import KnowledgeBase, product_token
 from source_discovery.core.langdetect import detect_language
 from source_discovery.core.languages import normalize_language, normalize_languages, to_iso639_3
+from source_discovery.core.text import decode_bytes
 from source_discovery.core.urls import (
     host_matches,
     ip_is_public,
@@ -194,3 +195,21 @@ class TestKnowledge:
         assert definition.id == "LicenseRef-Test"
         assert "özelkelime" in kb.stopwords["tr"]
         assert "ve" in kb.stopwords["tr"]
+
+
+TURKISH = "Türkiye'nin başkenti Ankara'dır. Işık, ağaç, çiçek, öğrenci, şehir, İstanbul, Güneş doğdu."
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1254", "iso-8859-9"])
+def test_decode_undeclared_turkish(encoding: str) -> None:
+    text, _ = decode_bytes(TURKISH.encode(encoding))
+    assert text == TURKISH
+
+
+def test_decode_respects_declared_charsets_and_other_languages() -> None:
+    text, codec = decode_bytes(TURKISH.encode("cp1254"), "text/html; charset=windows-1252")
+    assert codec == "cp1252"  # declared: kept, like a browser does
+    assert "baþkenti" in text
+    icelandic = "Þetta er íslenska, ég og þú. Það var gott veður í dag."
+    assert decode_bytes(icelandic.encode("cp1252")) == (icelandic, "cp1252")
+    assert decode_bytes("Café crème, naïve résumé".encode("cp1252"))[0] == "Café crème, naïve résumé"

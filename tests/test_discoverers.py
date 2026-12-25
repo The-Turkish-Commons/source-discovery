@@ -190,13 +190,41 @@ def test_zenodo(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
         }
     }
     pages = {"1": page_one, "2": {"hits": {"hits": []}}}
-    web.add("zenodo.org", "/api/records", lambda r: httpx.Response(200, json=pages[r.url.params["page"]]))
-    pipeline, _ = discover(make_pipeline, "zenodo", {"query": "language:tur"})
+    seen: list[httpx.Request] = []
+
+    def records(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=pages[request.url.params["page"]])
+
+    web.add("zenodo.org", "/api/records", records)
+    pipeline, _ = discover(make_pipeline, "zenodo", {"query": "language:tur", "size": 100})
+    assert seen[0].url.params["size"] == "25"  # the anonymous maximum
+    assert "authorization" not in seen[0].headers
+    assert "Bot" not in seen[0].headers["user-agent"]  # an API client, not a crawler
     source = by_uri(pipeline)["https://zenodo.org/records/123"]
     assert source.kind == "dataset"
     claims = source.metadata["claims"]["under_test"]
     assert claims["size_bytes"] == 10_000_000
     assert claims["formats"] == ["gz"]
+
+
+def test_zenodo_token_and_api_errors(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = {"status": 400, "message": "A validation error occurred.", "errors": [{"field": "q", "messages": ["bad"]}]}
+    seen: list[httpx.Request] = []
+
+    def records(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(400, json=error)
+
+    web.add("zenodo.org", "/api/records", records)
+    monkeypatch.setenv("ZENODO_TOKEN", "secret-token")
+    _, stats = discover(make_pipeline, "zenodo", {"query": "language:tur", "size": 100})
+    assert seen[0].headers["authorization"] == "Bearer secret-token"
+    assert seen[0].url.params["size"] == "100"
+    assert "HTTP 400 (A validation error occurred.: ['bad'])" in stats["errors"][0]
+    assert "secret-token" not in stats["errors"][0]
 
 
 def test_huggingface_link_pagination(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
@@ -361,3 +389,105 @@ def test_discovery_limit(make_pipeline: Callable[..., Pipeline], limit: int) -> 
     pipeline = make_pipeline("default")
     asyncio.run(pipeline.run(stages=["discover"], limit=limit))
     assert pipeline.catalog.count_sources() == limit
+
+
+def test_first_discoverers_do_not_use_up_the_budget(make_pipeline: Callable[..., Pipeline]) -> None:
+    many = [f"https://a{i}.example.org/" for i in range(30)]
+    others = [f"https://b{i}.example.org/" for i in range(30)]
+    overrides = [
+        "discovery.discoverers.seeds.enabled=false",
+        "discovery.discoverers.first.plugin=seeds",
+        f"discovery.discoverers.first.params={json.dumps({'urls': many})}",
+        "discovery.discoverers.second.plugin=seeds",
+        f"discovery.discoverers.second.params={json.dumps({'urls': others})}",
+        "discovery.max_candidates=20",
+        "discovery.concurrency=1",
+    ]
+    pipeline = make_pipeline("default", overrides, seeds=False)
+    stats = asyncio.run(pipeline.run(stages=["discover"])).stats["discover"]
+
+    by_discoverer = stats["by_discoverer"]
+    # 20 × reserve_share 0.5 / 2 discoverers = 5 kept for the second one
+    assert by_discoverer["first"]["new"] == 15
+    assert by_discoverer["first"]["budget_reached"] == 1
+    assert by_discoverer["second"]["new"] == 5
+    assert pipeline.catalog.count_sources() == 20
+
+
+def test_budget_without_reserve(make_pipeline: Callable[..., Pipeline]) -> None:
+    urls = [f"https://a{i}.example.org/" for i in range(30)]
+    overrides = [
+        "discovery.discoverers.seeds.enabled=false",
+        "discovery.discoverers.first.plugin=seeds",
+        f"discovery.discoverers.first.params={json.dumps({'urls': urls})}",
+        "discovery.discoverers.second.plugin=seeds",
+        f"discovery.discoverers.second.params={json.dumps({'urls': ['https://b.example.org/']})}",
+        "discovery.max_candidates=20",
+        "discovery.concurrency=1",
+        "discovery.reserve_share=0",
+    ]
+    pipeline = make_pipeline("default", overrides, seeds=False)
+    stats = asyncio.run(pipeline.run(stages=["discover"])).stats["discover"]
+    assert stats["by_discoverer"]["first"]["new"] == 20
+    assert stats["by_discoverer"]["second"]["new"] == 0
+
+
+def test_zenodo_skips_tiny_records(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    def record(record_id: int, title: str, sizes: list[int]) -> dict[str, Any]:
+        return {
+            "id": record_id,
+            "links": {"self_html": f"https://zenodo.org/records/{record_id}"},
+            "metadata": {"title": title, "resource_type": {"type": "dataset"}, "access_right": "open"},
+            "files": [{"key": f"f{i}.csv", "size": size} for i, size in enumerate(sizes)],
+        }
+
+    hits = [
+        record(1, "Z-Library resmî: tek gerçek alan adı", [39_889]),
+        record(2, "Dershane fiyatları", [1_581, 3_444]),
+        record(3, "Türkçe haber derlemi", [80_000, 900_000]),
+    ]
+    pages = {"1": {"hits": {"hits": hits}}, "2": {"hits": {"hits": []}}}
+    web.add("zenodo.org", "/api/records", lambda request: httpx.Response(200, json=pages[request.url.params["page"]]))
+    pipeline, stats = discover(make_pipeline, "zenodo", {"query": "language:tur", "min_size_bytes": 102_400})
+    assert list(by_uri(pipeline)) == ["https://zenodo.org/records/3"]
+    assert stats["by_discoverer"]["under_test"]["new"] == 1
+
+
+def test_zenodo_rdm_format(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    hit = {
+        "id": 77,
+        "links": {"self_html": "https://zenodo.org/records/77"},
+        "metadata": {
+            "title": "Multilingual news article similarity dataset",
+            "languages": [{"id": "eng"}, {"id": "spa"}, {"id": "tur"}],
+            "rights": [{"id": "cc-by-4.0"}, {"id": "gpl-3.0-or-later"}],
+            "resource_type": {"id": "publication-article"},
+            "creators": [{"name": "A", "affiliations": [{"name": "Ordu University"}]}],
+        },
+        "access": {"record": "public", "files": "public", "status": "open"},
+        "files": {"count": 2, "entries": {"data.csv": {"size": 13_000_000}, "codebook.pdf": {"size": 400_000}}},
+        "pids": {"doi": {"identifier": "10.5281/zenodo.77"}},
+        "stats": {"all_versions": {"unique_downloads": 900}},
+    }
+    pages = {"1": {"hits": {"hits": [hit]}}, "2": {"hits": {"hits": []}}}
+    seen: list[httpx.Request] = []
+
+    def records(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=pages[request.url.params["page"]])
+
+    web.add("zenodo.org", "/api/records", records)
+    pipeline, _ = discover(make_pipeline, "zenodo", {"query": "language:tur"})
+    assert seen[0].headers["accept"] == "application/vnd.inveniordm.v1+json"
+    source = by_uri(pipeline)["https://zenodo.org/records/77"]
+    claims = source.metadata["claims"]["under_test"]
+    assert claims["languages"] == ["eng", "spa", "tur"]  # the legacy format gives only "eng"
+    assert claims["license"] == "cc-by-4.0"
+    assert claims["licenses"] == ["cc-by-4.0", "gpl-3.0-or-later"]
+    assert claims["size_bytes"] == 13_400_000
+    assert claims["formats"] == ["csv", "pdf"]
+    assert claims["doi"] == "10.5281/zenodo.77"
+    assert claims["access_right"] == "open"
+    assert claims["publisher"] == "Ordu University"
+    assert source.kind == "document"
+    assert source.priority_hint > 0
