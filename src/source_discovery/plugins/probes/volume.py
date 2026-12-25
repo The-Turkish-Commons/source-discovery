@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any, ClassVar
 
 from pydantic import Field
@@ -21,6 +22,9 @@ from source_discovery.core.urls import origin_of
 from source_discovery.verification.base import Probe, ProbeContext, path_language
 
 __all__ = ["VolumeProbe", "parse_sitemap", "parse_sitemap_details", "parse_sitemap_languages"]
+
+# The start of an HTML page, by its content: a sitemap may be served as text/html.
+_HTML_PAGE = re.compile(rb"(?:\xef\xbb\xbf)?\s*(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html)[\s>]", re.I | re.S)
 
 
 def _language_shares(
@@ -122,6 +126,11 @@ class VolumeProbe(Probe):
             entry: dict[str, Any] = {"url": url, "status": result.status, "error": result.error}
             checked.append(entry)
             if not result.ok or not result.content:
+                continue
+            if _HTML_PAGE.match(result.content[:512]):
+                # A site that answers every address with a page (Resmî Gazete, Mevzuat): its
+                # "sitemap" was reported as malformed XML.
+                entry["error"] = "not a sitemap: an HTML page"
                 continue
             try:  # in a thread: a large sitemap takes seconds to read
                 sitemap = await asyncio.to_thread(

@@ -134,6 +134,24 @@ def test_news_sitemap_is_not_the_whole_site(make_pipeline: Callable[..., Pipelin
     assert "sitemaps list only 60 pages" in volume.message
 
 
+def test_a_page_served_as_a_sitemap_is_not_malformed_xml(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    # Resmî Gazete and Mevzuat answer /sitemap.xml with a page (status 200): "unparseable sitemap".
+    host = "gazete.example.tr"
+    sitemaps = "".join(f"Sitemap: https://{host}/{name}\n" for name in ("sitemap.xml", "sitemap-tr.xml"))
+    web.add(host, "/robots.txt", text("User-agent: *\nAllow: /\n" + sitemaps, "text/plain"))
+    page = html_page("Gazete", paragraphs(TEXT_TR, 4), lang="tr")
+    web.add(host, "/", text(page))
+    web.add(host, "/sitemap.xml", text("\ufeff<!-- önbellek -->\n" + page))
+    web.add(host, "/sitemap-tr.xml", text(urlset(["/a", "/b"], host), "text/html"))  # a sitemap all the same
+
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    results_for(pipeline, f"https://{host}/")
+    checked = pipeline.store.latest(source_of(pipeline, f"https://{host}/").id)["volume"].data["sitemaps_checked"]
+    errors = {entry["url"].rsplit("/", 1)[1]: entry.get("error") for entry in checked}
+    assert errors == {"sitemap.xml": "not a sitemap: an HTML page", "sitemap-tr.xml": None}
+    assert [entry.get("entries") for entry in checked] == [None, 2]
+
+
 # -- language and sampling ------------------------------------------------------------------
 
 LANGUAGE_LIST = " • ".join(
