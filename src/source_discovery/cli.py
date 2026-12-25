@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 import os
 import shutil
 import signal
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -166,6 +168,18 @@ def handle_errors(func: F) -> F:
             sys.exit(2)
         except SourceDiscoveryError as exc:
             click.echo(f"error: {exc}", err=True)
+            sys.exit(1)
+        except sqlite3.Error as exc:
+            # A workspace database that cannot be written: a full disk, no write permission, or
+            # locked by another process for longer than the busy timeout.
+            logging.getLogger(__name__).debug("database error", exc_info=True)
+            click.echo(f"error: workspace database: {exc}", err=True)
+            sys.exit(1)
+        except OSError as exc:
+            if exc.errno == errno.EPIPE:
+                raise  # output piped to a program that stopped reading (| head): Click ends quietly
+            logging.getLogger(__name__).debug("system error", exc_info=True)
+            click.echo(f"error: {exc}", err=True)  # a full disk, a missing directory, no permission
             sys.exit(1)
         except KeyboardInterrupt:  # pragma: no cover - interactive
             click.echo("interrupted", err=True)

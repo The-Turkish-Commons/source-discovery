@@ -175,6 +175,11 @@ All notable changes to this project are documented here. The format follows
   JSON Lines reports are compressed (`reporting.compress_older`, default true), to about
   7 KB per source. The `latest` copy links to the newest files instead of copying them.
   6,000 sources now take about 2 GB.
+* A full disk ended a command with a Python traceback, as did a workspace database that
+  cannot be written and an output directory that does not exist. It is now one line,
+  such as `error: workspace database: database or disk is full`, with exit code 1; `-vv`
+  shows the traceback. A run that could not record its end is marked as interrupted by
+  the next run, whose warning no longer says that the process was killed.
 * Times are now written with six decimals. Python leaves out a fraction of zero, and the
   databases compare times as text, where `12:00:00Z` came after `12:00:00.500000Z`. A
   source verified in the first millisecond of a second was therefore not due again later
