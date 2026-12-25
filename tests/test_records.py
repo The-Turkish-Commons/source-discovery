@@ -426,6 +426,22 @@ def test_zenodo_record_is_judged_by_its_files(make_pipeline: Callable[..., Pipel
     assert "/api/records/42/files/README.md/content" not in web.paths_requested("zenodo.org")
 
 
+def test_record_added_by_hand_is_described_by_its_api(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    record = zenodo_record(44, [("haberler.jsonl", 900_000)])
+    rows = "\n".join(json.dumps({"id": i, "metin": TEXT_TR}, ensure_ascii=False) for i in range(40))
+    zenodo_site(web, record, {"haberler.jsonl": rows})
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish")
+    ((source, _created),) = pipeline.add_sources(["https://zenodo.org/records/44"], kind="dataset")
+    asyncio.run(pipeline.run(["verify"], source_refs=[source.id], reverify=True))
+    declared = pipeline.store.latest(source.id, ["declared"])["declared"].data
+    assert declared["claims_from"] == ["record_api"]
+    assert declared["license_ids"] == ["CC-BY-4.0"]
+    assert declared["languages"] == ["tr"]
+    license_result = pipeline.catalog.results(source.id)["license"]
+    assert license_result.details["license"] == "CC-BY-4.0", license_result.message
+    assert web.paths_requested("zenodo.org").count("/api/records/44") == 1  # shared by the probes
+
+
 def test_zenodo_record_without_text_files(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
     record = zenodo_record(43, [("derlem.zip", 3_458_340_317), ("tablolar.xlsx", 80_000), ("README.md", 2_000)])
     zenodo_site(web, record, {})
@@ -637,6 +653,90 @@ def test_zenodo_record_split_into_files_per_language(make_pipeline: Callable[...
     volume = results["volume"]
     assert volume.details["languages"] == ["tr"]
     assert volume.details["value"] == content["by_language"]["tr"]["bytes"]
+
+
+def test_dataset_without_viewer_is_sampled_from_its_files(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    repo = "org/noviewer"
+    items = [
+        {"id": repo, "tags": ["language:tr", "license:cc-by-4.0"], "mainSize": 400_000, "cardData": {"viewer": False}}
+    ]
+    web.add("huggingface.co", "/api/datasets", json_handler(items))
+    platform_robots(web, "huggingface.co")
+    web.add("huggingface.co", f"/datasets/{repo}", text(html_page(f"{repo} · Datasets", paragraphs(TEXT_EN, 4))))
+    refusal = {"error": f"Not supported: dataset viewer is disabled in {repo} configuration."}
+    web.add("datasets-server.huggingface.co", "/splits", lambda request: httpx.Response(501, json=refusal))
+    rows = "".join(
+        json.dumps({"id": i, "text": f"{i}. {TEXT_TR.strip()}"}, ensure_ascii=False) + "\n" for i in range(40)
+    )
+    shard = lambda name, size: {"type": "file", "path": name, "size": size}  # noqa: E731
+    listing = [
+        shard(".gitattributes", 2_400),
+        shard("README.md", 3_000),
+        shard("CONTRIBUTORS.md", 2_000),  # documentation, not data
+        shard("dataset_infos.json", 1_500),
+        {"type": "directory", "path": "data", "size": 0},
+        shard("data/info.json", 300),  # metadata
+        shard("data/examples.json", 9_000),  # data, but JSON Lines and Parquet come first
+        shard("data/en/train.jsonl", 200_000),  # another language
+        shard("data/train-00000-of-00002.jsonl", 200_000),
+        shard("data/train-00001-of-00002.jsonl", 200_000),
+    ]
+    hf_tree_site(web, repo, {"": listing}, {"data/train-00000-of-00002.jsonl": rows.encode()})
+    pipeline = records_pipeline(make_pipeline, "hf_turkish")
+    run(pipeline)
+    source = only_source(pipeline, f"https://huggingface.co/datasets/{repo}")
+    content = pipeline.store.latest(source.id, ["content"])["content"].data
+    splits, sampled = content["samples"]
+    assert splits["error"] == f"HTTP 501: {refusal['error']}"  # why the viewer gave no rows
+    assert sampled["file"] == "data/train-00000-of-00002.jsonl"  # data, not the card or metadata
+    assert sampled["from"] == "repository files"
+    results = pipeline.catalog.results(source.id)
+    assert results["quality"].status.value != "skipped"  # judged on the rows of the file
+    assert results["language"].status.value == "pass", results["language"].message
+
+
+def test_gated_dataset_files_are_not_fetched(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    repo = "org/gated"
+    items = [{"id": repo, "tags": ["language:tr", "license:cc-by-4.0"], "mainSize": 400_000}]
+    web.add("huggingface.co", "/api/datasets", json_handler(items))
+    platform_robots(web, "huggingface.co")
+    web.add("huggingface.co", f"/datasets/{repo}", text(html_page(f"{repo} · Datasets", paragraphs(TEXT_EN, 4))))
+    refusal = {"error": "The dataset does not exist, or is not accessible without authentication (private or gated)."}
+    web.add("datasets-server.huggingface.co", "/splits", lambda request: httpx.Response(401, json=refusal))
+    pipeline = records_pipeline(make_pipeline, "hf_turkish")
+    run(pipeline)
+    source = only_source(pipeline, f"https://huggingface.co/datasets/{repo}")
+    content = pipeline.store.latest(source.id, ["content"])["content"].data
+    assert [entry["status"] for entry in content["samples"]] == [401]
+    assert not any("/resolve/" in path for path in web.paths_requested("huggingface.co"))  # no downloads
+
+
+def test_dataset_configurations_from_the_viewer_api(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    repo = "org/multi"
+    items = [{"id": repo, "tags": ["language:tr", "language:en", "license:cc-by-4.0"], "mainSize": 400_000}]
+    web.add("huggingface.co", "/api/datasets", json_handler(items))
+    platform_robots(web, "huggingface.co")
+    # The page carries no viewer data (a changed layout): the configurations come from /splits.
+    web.add("huggingface.co", f"/datasets/{repo}", text(html_page(f"{repo} · Datasets", paragraphs(TEXT_EN, 4))))
+    splits = [
+        {"dataset": repo, "config": "en", "split": "train"},
+        {"dataset": repo, "config": "tr", "split": "validation"},
+        {"dataset": repo, "config": "tr", "split": "train"},
+    ]
+    web.add("datasets-server.huggingface.co", "/splits", json_handler({"splits": splits}))
+    asked: list[tuple[str | None, str | None]] = []
+
+    def first_rows(request: httpx.Request) -> httpx.Response:
+        asked.append((request.url.params.get("config"), request.url.params.get("split")))
+        rows = [{"row_idx": i, "row": {"text": f"{i}. {TEXT_TR.strip()}"}} for i in range(30)]
+        return httpx.Response(200, json={"rows": rows})
+
+    web.add("datasets-server.huggingface.co", "/first-rows", first_rows)
+    pipeline = records_pipeline(make_pipeline, "hf_turkish")
+    run(pipeline)
+    source = only_source(pipeline, f"https://huggingface.co/datasets/{repo}")
+    assert asked == [("tr", "train")]  # the wanted language, its train split
+    assert pipeline.catalog.results(source.id)["quality"].status.value != "skipped"
 
 
 def hf_tree_site(web: MockWeb, repo: str, tree: dict[str, list[dict[str, Any]]], files: Mapping[str, bytes]) -> None:

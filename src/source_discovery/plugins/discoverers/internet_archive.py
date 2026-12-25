@@ -28,6 +28,20 @@ FIELDS = [
 MEDIA_KINDS = {"collection": SourceKind.COLLECTION, "texts": SourceKind.DOCUMENT, "data": SourceKind.DATASET}
 
 
+def metadata_claims(answer: dict[str, Any]) -> dict[str, Any]:
+    """Claims of an item from its metadata API answer (``https://archive.org/metadata/{id}``)."""
+    found = answer.get("metadata")
+    metadata: dict[str, Any] = found if isinstance(found, dict) else {}
+    return {
+        "license_url": metadata.get("licenseurl"),
+        "languages": metadata.get("language"),
+        "size_bytes": answer.get("item_size"),
+        "updated": metadata.get("publicdate"),
+        "mediatype": metadata.get("mediatype"),
+        "collections": as_list(metadata.get("collection"))[:10],
+    }
+
+
 class InternetArchiveParams(Params):
     endpoint: str = "https://archive.org/advancedsearch.php"
     query: str = Field(description="Lucene query, e.g. 'language:(tur OR Turkish) AND mediatype:texts'.")

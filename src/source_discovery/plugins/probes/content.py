@@ -37,10 +37,17 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from pydantic import Field
 
-from source_discovery.core.languages import config_languages, language_parts, normalize_languages, sibling_languages
+from source_discovery.core.languages import (
+    config_languages,
+    language_parts,
+    name_languages,
+    normalize_languages,
+    sibling_languages,
+)
 from source_discovery.core.models import ArtifactRef, EvidenceDraft
 from source_discovery.core.plugin import Params
 from source_discovery.core.urls import host_matches
+from source_discovery.extract.archives import stream_kind
 from source_discovery.extract.formats import (  # noqa: F401 - re-exported
     ARCHIVE_EXTENSIONS,
     DOCUMENT_EXTENSIONS,
@@ -162,11 +169,44 @@ def languages_by_config(sizes: dict[str, dict[str, int]]) -> dict[str, dict[str,
 
 
 _TEXT_ROLES = ("text", "archive", "document", "table")  # files that can hold text
+# Files of a dataset repository that describe it rather than hold its data: hidden files, the
+# documentation and scripts of the repository, and metadata files (dataset_info.json, stats.json …).
+_HF_NOT_DATA = re.compile(
+    r"(?:^|/)\.|(?:^|/)(?:docs?|scripts?|assets|images?|figures?|examples?|src)/"
+    r"|^[^/]+\.(?:md|markdown|rst|html?|cff|py|ya?ml|toml)$|(?:^|/)requirements[^/]*\.txt$"
+    r"|(?:^|/)[^/]*(?:info|infos|dict|state|config|stats|statistics|metadata|features|schema|manifest)\.json$",
+    re.IGNORECASE,
+)
+
+
+def _hf_data_rank(path: str) -> int:
+    """How surely a repository file holds the rows of the dataset: 0 (Parquet, JSON Lines …) to 3."""
+    stream = stream_kind(path)
+    inner = (stream[1] if stream else path).rsplit("/", 1)[-1].lower()
+    extension = inner.rsplit(".", 1)[-1] if "." in inner else ""
+    if extension in ("parquet", "jsonl", "ndjson", "csv", "tsv", "txt", "text"):
+        return 0
+    if extension in ("json", "xml", "tei", "conllu", "conll", "srt", "vtt"):
+        return 1
+    if container_kind(path) is not None:  # archives and documents
+        return 2
+    return 3
+
 
 _HF_DATA_FOLDERS = frozenset(
     {"data", "corpus", "corpora", "texts", "text", "languages", "langs", "raw", "processed", "packaged"}
 )
 _LINK_NEXT = re.compile(r'<([^>]+)>\s*;\s*rel="?next"?')
+
+
+def _api_error(result: FetchResult) -> str:
+    """Why an API refused: the ``error`` message of its JSON answer, else the HTTP status."""
+    try:
+        found = result.json() if result.content else None
+    except ValueError:
+        found = None
+    message = found.get("error") if isinstance(found, dict) else None
+    return f"HTTP {result.status}: {str(message)[:200]}" if message else f"HTTP {result.status}"
 
 
 def _next_link(header: str | None) -> str | None:
@@ -233,6 +273,14 @@ class ContentParams(Params):
     hf_api: str = Field(default="https://huggingface.co", description="Hugging Face Hub (tree API and downloads).")
     hf_tree_pages: int = Field(
         default=3, ge=1, le=20, description="Pages of 1,000 files listed per folder of a wanted language."
+    )
+    hf_files: bool = Field(
+        default=True,
+        description=(
+            "When the dataset viewer gives no sample (viewer disabled, no configuration listed, rows "
+            "without text), sample a data file of the repository: Parquet, JSON Lines, text, an "
+            "archive or a document, in a wanted language first."
+        ),
     )
 
 
@@ -710,6 +758,7 @@ class ContentProbe(Probe):
         preferred = self._preferred(ctx)
         if self.params.hf_tree and not by_language:
             await self._huggingface_tree(ctx, repo, preferred, data, artifacts, samples)
+        chosen: tuple[str, str] | None = None
         if self.params.hf_rows_api and self.params.max_samples > 0 and sizes and not samples:
             wanted: str | None = next(
                 (
@@ -731,6 +780,11 @@ class ContentProbe(Probe):
                 ),
                 sample_data.get("split") or "train",
             )
+            chosen = (config, split)
+        elif self.params.hf_rows_api and self.params.max_samples > 0 and not samples:
+            chosen = await self._hf_split(ctx, repo, preferred, data, artifacts)
+        if chosen is not None and self.params.hf_rows_api:
+            config, split = chosen
             query = urlencode({"dataset": repo, "config": config, "split": split})
             url = f"{self.params.hf_rows_api.rstrip('/')}/first-rows?{query}"
             result, ref = await ctx.fetch(url, purpose="api", max_bytes=self.params.max_bytes)
@@ -746,8 +800,82 @@ class ContentProbe(Probe):
                     samples.append(Sample(url, result, None, text, ref, kind="content"))
                     artifacts.append(ref)
             else:
-                entry["error"] = result.error or f"HTTP {result.status}"
+                entry["error"] = result.error or _api_error(result)
             data["samples"].append(entry)
+        if self.params.hf_files and self.params.max_samples > 0 and not samples:
+            await self._huggingface_files(ctx, repo, preferred, data, artifacts, samples)
         ctx.scratch["content_samples"] = samples
         confidence = 0.9 if samples else (0.7 if sizes else 0.3)
         return self.draft(ctx, data, artifacts=artifacts, confidence=confidence)
+
+    async def _hf_split(
+        self,
+        ctx: ProbeContext,
+        repo: str,
+        preferred: list[str],
+        data: dict[str, Any],
+        artifacts: list[ArtifactRef | None],
+    ) -> tuple[str, str] | None:
+        """A configuration and split to sample, from the viewer's list of splits (a wanted language first)."""
+        url = f"{str(self.params.hf_rows_api).rstrip('/')}/splits?{urlencode({'dataset': repo})}"
+        result, ref = await ctx.fetch(url, purpose="api", max_bytes=5_000_000)
+        try:
+            listed = (result.json() or {}).get("splits") if result.ok else None
+        except ValueError:
+            listed = None
+        pairs = [
+            (str(item["config"]), str(item["split"]))
+            for item in listed or []
+            if isinstance(item, dict) and item.get("config") and item.get("split")
+        ]
+        if not pairs:
+            data["samples"].append({"url": url, "status": result.status, "error": result.error or _api_error(result)})
+            return None
+        artifacts.append(ref)
+
+        def rank(pair: tuple[str, str]) -> tuple[bool, bool]:
+            return (not any(code in preferred for code in name_languages(pair[0])), pair[1] != "train")
+
+        return min(pairs, key=rank)
+
+    async def _huggingface_files(
+        self,
+        ctx: ProbeContext,
+        repo: str,
+        preferred: list[str],
+        data: dict[str, Any],
+        artifacts: list[ArtifactRef | None],
+        samples: list[Sample],
+    ) -> None:
+        """A sample from the repository's data files, when the dataset viewer gave none.
+
+        A file named after a wanted language comes first, then files that name no language; a file
+        of another language is not sampled when languages are wanted (its text would say nothing
+        about the wanted part). Files tried before (by the language-folder reader) are left out.
+        """
+        if any(entry.get("status") == 401 for entry in data["samples"]):
+            return  # private or gated: its files need a login too
+        listing = await self._hf_list(ctx, repo, "", artifacts, recursive=True) or []
+        tried = {entry.get("file") for entry in data["samples"]}
+        wanted = set(preferred)
+        ranked: list[tuple[int, int, int, str]] = []
+        for e in listing:
+            path, size = str(e["path"]), int(e.get("size") or 0)
+            if e.get("type") != "file" or size < 64 or path in tried or _HF_NOT_DATA.search(path):
+                continue
+            if file_role(path) != "text" and container_kind(path) is None:
+                continue  # a format the sampler cannot read (Arrow, audio, images …)
+            named = {code for segment in path.split("/") for code in name_languages(segment)}
+            if named and wanted and not named & wanted:
+                continue
+            ranked.append((0 if named & wanted else 1, _hf_data_rank(path), -size, path))
+        for _language, _rank, size, path in sorted(ranked)[:2]:
+            link = f"{self.params.hf_api.rstrip('/')}/datasets/{repo}/resolve/main/{quote(path)}"
+            entry: dict[str, Any] = {"url": link, "file": path, "from": "repository files"}
+            found = await self._sample_file(ctx, path, link, -size, artifacts, entry)
+            data["samples"].append(entry)
+            if found:
+                samples.extend(found[: self.params.max_samples])
+                return
+            if entry.get("status") in (401, 403):
+                return  # the repository's files need a login

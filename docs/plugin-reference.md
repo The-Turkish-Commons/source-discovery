@@ -249,6 +249,7 @@ Samples the content and reads the declared sizes of records on data platforms.
 | `hf_tree` | bool | `true` | When a Hugging Face dataset's configurations name no language, read its file tree: a dataset split into folders or files per language (data/tr/, corpus_tr.jsonl) is sized per language, and a file in the wanted language is sampled. |
 | `hf_api` | str | `"https://huggingface.co"` | Hugging Face Hub (tree API and downloads). |
 | `hf_tree_pages` | int | `3` | Pages of 1,000 files listed per folder of a wanted language. |
+| `hf_files` | bool | `true` | When the dataset viewer gives no sample (viewer disabled, no configuration listed, rows without text), sample a data file of the repository: Parquet, JSON Lines, text, an archive or a document, in a wanted language first. |
 
 ### `declared`
 
@@ -256,7 +257,9 @@ Collects licence, language, size and update claims from discovery metadata.
 
 *provides evidence `declared`*
 
-No parameters.
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `record_apis` | bool | `true` | When no discoverer described a record (it was added by hand or evaluated directly), read its licence, languages and size from its platform's API: Zenodo, Hugging Face and the Internet Archive. |
 
 ### `html_meta`
 
