@@ -52,7 +52,8 @@ evidence/
   stored once.
 * Evidence is append-only. Re-verifying a source adds new records; `evidence show URL
   --history` lists previous versions, and criteria always use the latest record of each
-  kind.
+  kind. Artefacts that only older records cite are deleted after a while
+  ([retention](#retention)).
 * `verify_on_read` (default on) re-hashes artefacts when they are read.
 * `verification.store_bodies: false` keeps evidence records but no page bodies;
   `verification.max_artifact_bytes` caps the size of archived bodies.
@@ -95,11 +96,30 @@ sdisc evidence export --format bagit -o run-bag/ --run RUN_ID
 `sdisc evidence artifact SHA256 -o file` extracts one artefact (verified against its
 hash).
 
+## Retention
+
+Evidence records are never deleted; raw artefacts are. After a run that discovers or
+verifies, an artefact whose content was not stored again for `evidence.keep_artifacts_for`
+(90 days by default) is deleted, unless the latest evidence of a source (of any kind) or a
+discovery in the catalog cites it. An unchanged page is stored again at each verification,
+so it stays; the pages, files and API responses that were replaced go once they are 90
+days old. At 200 sources a day the artefacts grew by about 21 GB a year; with the default
+they stay at about 5 GB. The artefact's row is kept and marked as pruned:
+
+* `evidence verify` counts pruned artefacts apart (`artifacts: 1041 (and 195 pruned)`);
+  they are not problems. Records and run manifests verify as before: the manifests cover
+  the records, which keep the artefacts' digests.
+* `evidence artifact SHA256` says when an artefact was pruned; exports leave it out.
+* The same content stored again (a page back as it was) restores the artefact.
+* `sdisc evidence prune [--older-than 30d]` applies a lower limit right away;
+  `keep_artifacts_for: 0` keeps every artefact.
+
 ## Personal data
 
 Archived pages may contain personal data. The privacy probe never stores raw matches,
 only counts and masked examples, but page bodies are stored as fetched. If you do not
 need them, set `verification.store_bodies: false`. Otherwise restrict access to the
-workspace, define a retention period and delete workspaces you no longer need — the
-evidence store has no automatic expiry, by design, because deleting evidence breaks the
-integrity chain of the runs that used it.
+workspace and shorten `evidence.keep_artifacts_for` if 90 days is too long: page bodies go
+that long after they were last stored, unless they are the latest evidence of a source.
+Evidence records are kept, because the run manifests cover them; delete workspaces you no
+longer need.

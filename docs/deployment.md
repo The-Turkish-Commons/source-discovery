@@ -74,14 +74,16 @@ CPU is mostly idle: the engine waits for polite per-host delays.
 
 Disk use is dominated by archived page bodies (gzip-compressed; typically 10–50 KB per
 page, 4–5 pages per source with the default sampling), i.e. roughly 0.1–0.3 MB per
-verification. They are kept as evidence, and a page that changed is archived again when
-its source is verified again: verifying the 200 sources of the run above once more added
-55 MB. At the default `verification.max_sources` (200 per run), a daily run adds up to
-about 20 GB a year; a catalog of 1,000 sources verified again every 30 days
-(`verification.reverify_after`), about 3.5 GB. Plan the volume accordingly, or set
-`verification.store_bodies: false` to keep only evidence records. Each discovery also
+verification. A page that changed is archived again when its source is verified again:
+verifying the 200 sources of the run above once more added 55 MB. Each discovery also
 archives the API responses it read, as evidence of where its candidates came from: about
 23 MB, 4 MB compressed, for the Turkish Commons profile (`discovery.store_responses`).
+Artefacts not stored again for 90 days (`evidence.keep_artifacts_for`) are deleted unless
+the latest evidence of a source or a discovery cites them, so at the default
+`verification.max_sources` (200 per run) a daily run keeps about 5 GB of them; without the
+limit they grew by about 21 GB a year. The evidence records are kept: about 38 KB per
+verification, 2.8 GB a year at 200 a day. `verification.store_bodies: false` archives no
+page bodies at all.
 
 Reports take about 55 KB per reported source for the newest run, most of it in the JSON
 and JSON Lines reports, which list every source. In older runs these two are compressed

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import gzip
 import hashlib
 import json
@@ -8,11 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from source_discovery.core.errors import IntegrityError
+from source_discovery.core.errors import IntegrityError, StorageError
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.models import Candidate, EvidenceDraft, PriorityResult, Provenance, RunInfo, utcnow
 from source_discovery.core.plugin import PluginEnv
 from source_discovery.discovery.engine import candidate_to_source
+from source_discovery.evidence import base as evidence_base
 from source_discovery.evidence import store as store_module
 from source_discovery.evidence.base import make_evidence
 from source_discovery.evidence.export import export_bagit, export_jsonl, export_warc
@@ -144,6 +146,122 @@ class TestEvidenceStore:
         assert path is not None
         path.unlink()
         assert any("missing" in p for p in store.verify().problems)
+
+
+class Clock:
+    """A utcnow() that moves a second at each call, and further when told."""
+
+    def __init__(self) -> None:
+        self.now = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+
+    def __call__(self) -> dt.datetime:
+        self.now += dt.timedelta(seconds=1)
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    instance = Clock()
+    monkeypatch.setattr(store_module, "utcnow", instance)  # when artifacts are stored and pruned
+    monkeypatch.setattr(evidence_base, "utcnow", instance)  # when evidence is retrieved
+    return instance
+
+
+def verify_source(store: LocalEvidenceStore, source: str, run_id: str, **bodies: bytes) -> dict[str, str]:
+    """A verification: its page cited as an artifact, robots.txt and a licence page in the data."""
+    refs = {name: store.put_artifact(body) for name, body in bodies.items()}
+    drafts = [
+        EvidenceDraft(kind="page", subject=source, data={"status": 200}, artifacts=[refs["page"]]),
+        EvidenceDraft(kind="robots", subject=source, data={"file": {"artifact": refs["robots"].sha256}}),
+        EvidenceDraft(kind="license", subject=source, data={"quotes": [{"artifact": refs["licence"].sha256}]}),
+    ]
+    for draft in drafts:
+        store.add(make_evidence(draft, source_id=source, probe=draft.kind, probe_version="1", run_id=run_id))
+    store.seal_run(run_id)
+    return {name: ref.sha256 for name, ref in refs.items()}
+
+
+class TestArtifactRetention:
+    # Raw artifacts were kept for ever: about 290 KB for each source verified, 21 GB a year at
+    # 200 sources a day.
+    def test_old_artifacts_that_nothing_current_cites_are_pruned(self, store: LocalEvidenceStore, clock: Clock) -> None:
+        first = verify_source(store, "s1", "run-1", page=b"page 1", robots=b"robots", licence=b"licence")
+        other = verify_source(store, "s2", "run-1", page=b"other", robots=b"other robots", licence=b"licence")
+        response = store.put_artifact(b'{"results": []}').sha256  # a discovery response the catalog cites
+        stray = store.put_artifact(b"a response that nothing cites").sha256
+        again = store.put_artifact(b"a response fetched again").sha256
+        clock.now += dt.timedelta(days=100)  # s1 is verified again: its page and licence changed
+        second = verify_source(store, "s1", "run-2", page=b"page 2", robots=b"robots", licence=b"licence 2")
+        store.put_artifact(b"a response fetched again")
+
+        result = store.prune_artifacts(clock.now - dt.timedelta(days=90), also_keep={response})
+
+        # Kept: what was stored again, s2's artifacts and the licence page it shares (its latest
+        # evidence cites them), the response the catalog cites and s1's new ones.
+        stored = {*first.values(), *other.values(), *second.values(), response, stray, again}
+        assert {sha for sha in stored if not store.has_artifact(sha)} == {first["page"], stray}
+        assert result["artifacts"] == 2
+        assert result["bytes"] > 0
+        integrity = store.verify()
+        assert integrity.ok, integrity.problems  # the records and run manifests are all kept
+        assert integrity.artifacts_pruned == 1  # s1's first page, which its first record cites
+        assert len(list(store.iter_evidence())) == 9
+        with pytest.raises(StorageError, match="pruned on 2026-04-11"):
+            store.get_artifact(first["page"])
+
+        # The same content stored again is back, and stays.
+        assert store.put_artifact(b"page 1").sha256 == first["page"]
+        assert store.get_artifact(first["page"]) == b"page 1"
+        assert (store.artifact_info(first["page"]) or {})["pruned_at"] is None
+        assert store.prune_artifacts(clock.now - dt.timedelta(days=90), also_keep={response}) == {
+            "artifacts": 0,
+            "bytes": 0,
+        }
+        assert store.verify().artifacts_pruned == 0
+
+    def test_the_latest_record_of_each_kind_keeps_its_artifacts(self, store: LocalEvidenceStore, clock: Clock) -> None:
+        # A probe that gave nothing at the latest verification: its last record is still read.
+        first = verify_source(store, "s1", "run-1", page=b"page 1", robots=b"robots", licence=b"licence")
+        clock.now += dt.timedelta(days=100)
+        page = store.put_artifact(b"page 2")
+        draft = EvidenceDraft(kind="page", subject="s1", artifacts=[page])
+        store.add(make_evidence(draft, source_id="s1", probe="page", probe_version="1", run_id="run-2"))
+        assert store.prune_artifacts(clock.now - dt.timedelta(days=90))["artifacts"] == 1
+        assert not store.has_artifact(first["page"])
+        assert store.has_artifact(first["robots"])
+        assert store.has_artifact(first["licence"])
+        assert store.has_artifact(page.sha256)
+
+    def test_a_store_from_before_retention_is_upgraded(self, tmp_path: Path) -> None:
+        old = tmp_path / "old"
+        (old / "evidence").mkdir(parents=True)
+        with sqlite3.connect(old / "evidence" / "evidence.sqlite") as db:
+            db.execute(
+                "CREATE TABLE artifacts (sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, media_type TEXT,"
+                " url TEXT, created_at TEXT NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO artifacts VALUES (?, 3, NULL, NULL, '2020-01-01T00:00:00Z')",
+                (hashlib.sha256(b"old").hexdigest(),),
+            )
+        env = PluginEnv(knowledge=KnowledgeBase.builtin(), vars={}, profile_name="t", workspace=old)
+        store = LocalEvidenceStore({}, env=env)
+        store.open()
+        try:
+            columns = {row[1] for row in store.db.execute("PRAGMA table_info(artifacts)")}
+            assert {"seen_at", "pruned_at"} <= columns
+            sha = hashlib.sha256(b"old").hexdigest()
+            path = store._blob_path(sha)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(gzip.compress(b"old"))
+            size = path.stat().st_size
+            recent = store.put_artifact(b"recent").sha256
+            # An old row's age is that of its creation; the artifact stored now is too recent.
+            assert store.prune_artifacts(utcnow() - dt.timedelta(days=90)) == {"artifacts": 1, "bytes": size}
+            assert not store.has_artifact(sha)
+            assert store.has_artifact(recent)
+        finally:
+            store.close()
 
 
 class TestExports:

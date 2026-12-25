@@ -496,6 +496,11 @@ class Catalog:
             row = self._query("SELECT COUNT(*) AS n FROM sources WHERE status = ?", (status,))[0]
         return int(row["n"])
 
+    def discovery_artifacts(self) -> set[str]:
+        """The archived API responses (artifact digests) that the discoveries cite."""
+        rows = self._query("SELECT DISTINCT artifact FROM discoveries WHERE artifact IS NOT NULL")
+        return {r["artifact"] for r in rows}
+
     def status_counts(self) -> dict[str, int]:
         rows = self._query("SELECT status, COUNT(*) AS n FROM sources GROUP BY status")
         return {r["status"]: int(r["n"]) for r in rows}

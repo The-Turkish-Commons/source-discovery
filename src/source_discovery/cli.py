@@ -156,6 +156,11 @@ def print_run(result: RunResult, *, as_json: bool) -> None:
         tiers = ", ".join(f"{k}: {v}" for k, v in sorted(stats["prioritize"].get("tiers", {}).items()))
         suffix = f" ({tiers})" if tiers else ""
         click.echo(f"  prioritize: {stats['prioritize'].get('prioritized', 0)} sources{suffix}")
+    prune = stats.get("prune") or {}
+    if prune.get("artifacts"):
+        click.echo(f"  prune:      {prune['artifacts']} old artifact(s) deleted, {prune['bytes'] / 1e6:.1f} MB freed")
+    elif prune.get("error"):
+        click.echo(f"  prune:      ! {prune['error'][:160]}")
     if run.evidence_root:
         click.echo(f"  evidence root: {run.evidence_root}")
     for path in result.report_files:
@@ -579,8 +584,9 @@ def evidence_verify(ctx: click.Context, run_id: str | None, as_json: bool) -> No
     if as_json:
         echo_json(integrity.to_dict())
     else:
+        pruned = f" (and {integrity.artifacts_pruned} pruned)" if integrity.artifacts_pruned else ""
         click.echo(
-            f"evidence: {integrity.evidence_checked}, artifacts: {integrity.artifacts_checked}, "
+            f"evidence: {integrity.evidence_checked}, artifacts: {integrity.artifacts_checked}{pruned}, "
             f"runs: {integrity.runs_checked}"
         )
         for problem in integrity.problems[:50]:
@@ -588,6 +594,47 @@ def evidence_verify(ctx: click.Context, run_id: str | None, as_json: bool) -> No
         click.echo("OK" if integrity.ok else f"{len(integrity.problems)} problem(s) found")
     if not integrity.ok:
         sys.exit(1)
+
+
+@evidence.command("prune")
+@click.option(
+    "--older-than",
+    help="Prune the artifacts whose content was not stored again for this long (e.g. '90d'); "
+    "by default the profile's evidence.keep_artifacts_for.",
+)
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+@handle_errors
+def evidence_prune(ctx: click.Context, older_than: str | None, yes: bool, as_json: bool) -> None:
+    """Delete raw artifacts that only older evidence cites (evidence records are kept).
+
+    Runs that discover or verify do this on their own; this is for a lower limit right away.
+    """
+    from source_discovery.config.schema import parse_duration
+    from source_discovery.storage.lock import workspace_lock
+
+    pipeline = _state(ctx).pipeline()
+    if older_than is not None:
+        try:
+            seconds = parse_duration(older_than)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="--older-than") from None
+    else:
+        seconds = pipeline.profile.evidence.keep_artifacts_for
+        if not seconds:
+            raise ConfigError("evidence.keep_artifacts_for is 0, which keeps every artifact; give --older-than")
+    if not yes:
+        days = f"{seconds / 86400:g} day(s)"
+        click.confirm(
+            f"delete the artifacts not stored for {days} that no current evidence or discovery cites?", abort=True
+        )
+    with workspace_lock(pipeline.workspace):  # not while a run stores artifacts
+        result = pipeline.prune_artifacts(seconds)
+    if as_json:
+        echo_json(result)
+    else:
+        click.echo(f"pruned {result['artifacts']} artifact(s), {result['bytes'] / 1e6:.1f} MB freed")
 
 
 @evidence.command("export")

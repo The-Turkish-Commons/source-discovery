@@ -102,7 +102,7 @@ JSON Schema of any plugin, so third-party plugins are self-documenting.
 | Classifier | `classify(ctx) -> list[Label]` (pure) |
 | Prioritizer | `score(item) -> PriorityResult`, `rank(results)` (pure) |
 | Reporter | `write(report, output_dir) -> list[Path]` |
-| Evidence store | `put_artifact`, `get_artifact`, `add`, `get`, `latest`, `history`, `iter_evidence`, `seal_run`, `verify` |
+| Evidence store | `put_artifact`, `get_artifact`, `add`, `get`, `latest`, `history`, `iter_evidence`, `seal_run`, `verify`, `prune_artifacts` (optional) |
 
 The verification engine computes the set of evidence kinds required by the
 **enabled** criteria and requests only those; disabling a criterion therefore also
@@ -154,6 +154,8 @@ cite the original evidence ids.
 
 * **Artefacts**: response bodies stored gzip-compressed under
   `blobs/sha256/ab/cd/<sha256>.gz`; the hash is computed over the uncompressed bytes.
+  Those whose content was not stored again for `evidence.keep_artifacts_for` and that no
+  current evidence or discovery cites are deleted after a run; their rows stay, marked.
 * **Evidence records**: canonical JSON (sorted keys, UTF-8) hashed with SHA-256.
 * **Run manifest**: SHA-256 over the sorted digests of all evidence a run
   produced. It is printed in reports; publishing it (e.g. in a git commit) makes
