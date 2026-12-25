@@ -133,7 +133,7 @@ holds `catalog.sqlite`, `evidence/` and `reports/`.
 | `max_bytes` | `5000000` | response body limit (`5MB`, `512KiB` … accepted); longer bodies are truncated |
 | `max_redirects` | `5` | redirects are followed manually; every hop is checked |
 | `retries`, `backoff`, `max_retry_after` | `2`, `1.5`, `120` | retries for 429/5xx/network errors with exponential backoff; `Retry-After` is honoured up to the maximum |
-| `block_private_networks` | `true` | refuse loopback, private, link-local and reserved addresses (also after DNS resolution and on redirects) |
+| `block_private_networks` | `true` | refuse loopback, private, link-local and reserved addresses (also after DNS resolution and on redirects); a connection goes to an address that was checked, so a second DNS answer cannot point inside (DNS rebinding) |
 | `allow_private_hosts` | `[]` | host patterns exempt from the block, e.g. a local SearXNG at `127.0.0.1` |
 | `verify_tls` | `true` | TLS certificate verification |
 | `trust_env` | `true` | use proxy settings from the environment |

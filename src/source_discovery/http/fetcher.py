@@ -20,15 +20,17 @@ import os
 import socket
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
+import httpcore
 import httpx
 
 from source_discovery.config.schema import HttpConfig
+from source_discovery.core.errors import ConfigError
 from source_discovery.core.models import utcnow
 from source_discovery.core.text import charset_from_content_type, decode_bytes
 from source_discovery.core.urls import (
@@ -140,7 +142,73 @@ class RobotsFetch:
 async def _system_resolver(host: str) -> list[str]:
     loop = asyncio.get_running_loop()
     infos = await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    return sorted({str(info[4][0]) for info in infos})
+    # In the system's order of preference (RFC 6724: no IPv6 first where it has no route).
+    return list(dict.fromkeys(str(info[4][0]) for info in infos))
+
+
+class _Refused(httpcore.ConnectError):
+    """A connection the private-network guard refused; the message says why."""
+
+
+class _GuardedBackend(httpcore.AsyncNetworkBackend):
+    """Opens the HTTP client's direct connections to addresses checked by the guard.
+
+    The guard checks a name before a request (``check_host``), and the client would look
+    the name up again to connect: a second DNS answer could point inside (DNS rebinding,
+    to the cloud metadata service at 169.254.169.254 say). Here the connection goes to an
+    address checked for it. TLS still verifies the certificate for the name.
+    """
+
+    def __init__(self, fetcher: Fetcher, inner: httpcore.AsyncNetworkBackend) -> None:
+        self._fetcher = fetcher
+        self._inner = inner
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        fetcher = self._fetcher
+        problem = await fetcher.check_host(host)
+        if problem:
+            raise _Refused(problem)
+        lowered = host.lower().strip("[]")
+        if is_ip_address(lowered):
+            addresses = [lowered]
+        else:
+            try:
+                addresses = await asyncio.wait_for(fetcher._resolver(lowered), timeout)
+            except asyncio.TimeoutError as exc:
+                raise httpcore.ConnectTimeout(f"looking up {host} took longer than {timeout:g} s") from exc
+            except (OSError, UnicodeError) as exc:
+                raise httpcore.ConnectError(f"cannot resolve {host}: {exc}") from exc
+            if not addresses:
+                raise httpcore.ConnectError(f"cannot resolve {host}")
+            if not fetcher.private_host_allowed(host):
+                private = [a for a in addresses if not ip_is_public(a)]
+                if private:
+                    raise _Refused(f"host {host} resolves to non-public address {private[0]}")
+        error: Exception | None = None
+        for address in addresses:
+            try:
+                return await self._inner.connect_tcp(
+                    address, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                error = exc  # the next address
+        assert error is not None
+        raise error
+
+    async def connect_unix_socket(
+        self, path: str, timeout: float | None = None, socket_options: Iterable[Any] | None = None
+    ) -> httpcore.AsyncNetworkStream:
+        raise _Refused("connections to Unix sockets are not allowed")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
 
 
 def _proxy_configured() -> bool:
@@ -161,7 +229,9 @@ def _bypasses_proxy(host: str) -> bool:
             entry = entry.strip().lower()
             if entry == "*":
                 return True
-            entry = entry.split("://", 1)[-1].lstrip("*").lstrip(".")
+            entry = entry.split("://", 1)[-1].split("/", 1)[0].lstrip("*").lstrip(".")
+            if entry.count(":") == 1:
+                entry = entry.partition(":")[0]  # a name and a port: any port, to be safe
             if entry and ":" not in entry and (host == entry or host.endswith("." + entry)):
                 return True  # names only: addresses are checked whatever the proxy
     return False
@@ -235,7 +305,23 @@ class Fetcher:
                 # cookie set by one page must not change what later pages return.
                 cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
             )
+            if self._transport is None and self.config.block_private_networks:
+                self._guard_connections(self._client)
         return self._client
+
+    def _guard_connections(self, client: httpx.AsyncClient) -> None:
+        """Send the client's direct connections through the guard (``_GuardedBackend``).
+
+        Requests through a proxy are left to it: it looks names up itself.
+        """
+        pool = getattr(getattr(client, "_transport", None), "_pool", None)
+        inner = getattr(pool, "_network_backend", None)
+        if not isinstance(pool, httpcore.AsyncConnectionPool) or not isinstance(inner, httpcore.AsyncNetworkBackend):
+            raise ConfigError(
+                f"httpx {httpx.__version__} with httpcore {httpcore.__version__}: their connections cannot be "
+                "checked for private addresses; install the versions the project requires"
+            )
+        pool._network_backend = _GuardedBackend(self, inner)
 
     async def aclose(self) -> None:
         if self._client is not None:
@@ -621,6 +707,9 @@ class Fetcher:
         except httpx.TimeoutException as exc:
             return FetchResult(url=url, final_url=url, error=f"timeout: {exc!s}", error_kind="timeout", method=method)
         except httpx.ConnectError as exc:
+            if isinstance(exc.__cause__, _Refused):
+                error = str(exc.__cause__)
+                return FetchResult(url=url, final_url=url, error=error, error_kind="blocked_network", method=method)
             return FetchResult(
                 url=url, final_url=url, error=f"connection failed: {exc}", error_kind="connect", method=method
             )

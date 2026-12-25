@@ -145,6 +145,11 @@ All notable changes to this project are documented here. The format follows
   verdict was made and why it was not made again. A landing page the browser could not
   show (a timeout, a browser error) is a temporary failure: the source is verified again
   after `retry_errors_after`.
+* The private-network guard could be got round by DNS rebinding. It checked a name's
+  addresses, and the HTTP client looked the name up again to connect, so a name could
+  answer a public address first and then 169.254.169.254, the cloud metadata service.
+  The client's direct connections now go to an address the guard checked; TLS still
+  verifies the certificate for the name. The browser's connections already did.
 * Hosts that `NO_PROXY` sends past the proxy were not checked for private addresses.
   Behind a proxy the guard leaves names to the proxy, which resolves them. But httpx
   connects to these hosts directly, at the address their name has locally, so a link to
