@@ -177,14 +177,16 @@ All notable changes to this project are documented here. The format follows
   6,000 sources now take about 2 GB.
 * A run stopped by systemd (`systemctl stop`, or the 12-hour time limit) stayed
   "running" for ever. SIGTERM ended the process at once: the evidence the run had stored
-  was never sealed, and the browser and the connections were not closed. SIGTERM now
-  cancels the run as Ctrl-C does: it stops at its next wait, or at the end of the stage
-  it is in, closes the browser and the connections, is recorded as interrupted, and the
-  process then ends by the signal, as systemd expects. Failed and interrupted runs seal
-  the evidence they stored; before, only completed runs did, so the records of the others
-  were in no run manifest. A run killed outright (out of memory) is found by the next run,
-  which seals its evidence and marks it interrupted. Closing the browser is limited to 10
-  seconds: a browser whose driver is gone never answered.
+  was never sealed, and the browser and the connections were not closed. In the Docker
+  image, where the command is the container's first process, SIGTERM was ignored and
+  `docker stop` killed the run 10 seconds later. SIGTERM now cancels the run as Ctrl-C
+  does: it stops at its next wait, or at the end of the stage it is in, closes the
+  browser and the connections, is recorded as interrupted, and the process then ends by
+  the signal, as systemd expects (exit code 143 in a container). Failed and interrupted
+  runs seal the evidence they stored; before, only completed runs did, so the records of
+  the others were in no run manifest. A run killed outright (out of memory) is found by
+  the next run, which seals its evidence and marks it interrupted. Closing the browser
+  is limited to 10 seconds: a browser whose driver is gone never answered.
 * The evidence store filled the disk. Every verification archives the pages, files and
   robots.txt it read, about 290 KB per source, and nothing was ever deleted: 21 GB a year
   at 200 sources a day, and 1.5 GB more of discovery responses. Now an artefact whose

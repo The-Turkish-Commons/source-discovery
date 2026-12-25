@@ -207,7 +207,10 @@ docker run --rm -v "$PWD/sd-data:/data" source-discovery --profile my-profile ru
 
 Inside the container the workspace is `/data/workspace` and profile names are also
 searched in `/data/profiles`. Schedule runs with the host's systemd timer or cron
-calling `docker run`. The image includes Poppler and Tesseract with its English and
+calling `docker run`. `docker stop` stops a run as `systemctl stop` does (see
+[Operations](#operations)): the run is recorded as `interrupted` and the container exits
+with code 143. Docker kills the container after 10 seconds; `docker stop -t 30` leaves
+more time to close a browser. The image includes Poppler and Tesseract with its English and
 Turkish models to read scanned PDFs; `--build-arg OCR_MODELS="tur eng deu"` picks other
 models. Without OCR (`--build-arg OCR_MODELS=`) the image is about 235 MB; the OCR
 packages add a few tens of megabytes (the CI job prints the image size). Build with
