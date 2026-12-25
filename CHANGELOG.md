@@ -158,6 +158,10 @@ All notable changes to this project are documented here. The format follows
   answer a public address first and then 169.254.169.254, the cloud metadata service.
   The client's direct connections now go to an address the guard checked; TLS still
   verifies the certificate for the name. The browser's connections already did.
+* Any program on the machine could use the browser's guard proxy while the browser ran:
+  it listened on 127.0.0.1 without credentials, and added those of the environment's
+  proxy (`HTTPS_PROXY=http://user:password@…`) to whatever it forwarded. It now answers
+  only the browser it was started for, with credentials made for each start.
 * Hosts that `NO_PROXY` sends past the proxy were not checked for private addresses.
   Behind a proxy the guard leaves names to the proxy, which resolves them. But httpx
   connects to these hosts directly, at the address their name has locally, so a link to
