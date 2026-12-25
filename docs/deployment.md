@@ -85,12 +85,15 @@ limit they grew by about 21 GB a year. The evidence records are kept: about 38 K
 verification, 2.8 GB a year at 200 a day. `verification.store_bodies: false` archives no
 page bodies at all.
 
-Reports take about 55 KB per reported source for the newest run, most of it in the JSON
-and JSON Lines reports, which list every source. In older runs these two are compressed
-(`reporting.compress_older`), to about 7 KB per source. The `latest` copy links to the
-newest files, so it takes no space of its own. With 6,000 reported sources and the
-default `reporting.keep` of 30 runs, that is about 2 GB. `reporting.top` bounds the
-reports further.
+Reports take about 50 KB per reported source for the newest run, most of it in the JSON
+and JSON Lines reports, which list every source (the HTML report shows 2,000 at most). In
+older runs these two are compressed (`reporting.compress_older`), to about 3 KB per
+source. The `latest` copy links to the newest files, so it takes no space of its own.
+With 6,000 reported sources and the default `reporting.keep` of 30 runs, that is about
+1.1 GB. The reports grow with the catalog, which can gain 6,000 verified sources a month:
+after a year (72,000) they take about 10 GB, and about 10 GB more each year after that.
+`reporting.keep: 7` (a week of daily reports) halves that; `reporting.top` bounds each
+report. The catalog itself takes about 16 KB per source (1.2 GB at 72,000).
 
 Throughput is limited by politeness, not hardware: with `per_host_delay: 1` and a dozen
 requests per source, verifying a few thousand sources per day is realistic.
@@ -109,8 +112,12 @@ Recommendations:
 * Image: Ubuntu 24.04 (Python 3.12, recommended) or Ubuntu 22.04 (Python 3.10, which is
   past its upstream end of life but still patched by Ubuntu). On Oracle Linux 9
   install `python3.12` (`dnf install python3.12`), the default `python3` is too old.
-* Keep the boot volume within the free block storage allowance; the workspace fits
-  comfortably for tens of thousands of sources.
+* Keep the boot volume within the free block storage allowance (200 GB in all). After a
+  year at the default limits the workspace takes about 20 GB (reports 10 GB, evidence
+  records 3, artefacts 5, catalog 1) and then grows by about 14 GB a year (see
+  [Sizing](#sizing)): on the default boot volume of about 47 GB, enlarge it or lower
+  `reporting.keep` during the second year. `df -h /var/lib/source-discovery` shows the
+  space left.
 * Outbound traffic of an audit workload is small (a few MB per source at most).
 * No inbound ports are needed. Keep SSH restricted to your address.
 * On the 1 GB micro shape, add swap so that occasional large pages do not trigger the
@@ -354,7 +361,9 @@ in the stages after verification, which do not wait on the network, at the end o
 current one. It is recorded as `interrupted`, the evidence it stored is sealed, the
 browser and the connections are closed, and the next run goes on from the catalog. A run
 killed outright (over `MemoryMax`, or not stopped within 90 seconds of SIGTERM) cannot do
-that: the next run seals its evidence, marks it `interrupted` and logs a warning.
+that, nor can one that stopped on a full disk (`error: workspace database: database or
+disk is full`): the next run seals its evidence, marks it `interrupted` and logs a
+warning.
 
 ## Hardening
 

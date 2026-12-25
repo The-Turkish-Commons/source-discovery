@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import json
 import os
@@ -16,7 +17,9 @@ import pytest
 from click.testing import CliRunner
 
 from source_discovery import __version__, cli
+from source_discovery.core.models import RunInfo
 from source_discovery.pipeline import Pipeline
+from source_discovery.storage.catalog import Catalog
 from tests.mockweb import TEXT_EN, MockWeb, html_page, no_sleep, paragraphs, public_resolver, text
 
 
@@ -184,6 +187,28 @@ def test_a_terminated_run_is_recorded(tmp_path: Path) -> None:
         assert record.stats["error"] == "CancelledError"
         assert record.finished_at is not None
         assert pipeline.store.run_root(record.id) is not None  # sealed, with no evidence
+
+
+def test_a_full_disk_is_an_error_not_a_traceback(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A run on a full disk ended with the traceback of a database write (or of a file write).
+    invoke(runner, "sources", "add", "https://example.org/a")
+    failures = [
+        sqlite3.OperationalError("database or disk is full"),
+        OSError(errno.ENOSPC, "No space left on device", "reports/x"),
+    ]
+
+    def save_run(self: Catalog, run: RunInfo) -> None:
+        raise failures[0]
+
+    monkeypatch.setattr(Catalog, "save_run", save_run)
+    output = invoke(runner, "run", "--stages", "classify", code=1).output
+    assert output.strip().splitlines()[-1] == "error: workspace database: database or disk is full"
+    failures.pop(0)
+    output = invoke(runner, "run", "--stages", "classify", code=1).output
+    assert output.strip().splitlines()[-1] == "error: [Errno 28] No space left on device: 'reports/x'"
+    # Output piped to a program that stopped reading (| head): Click ends quietly.
+    failures[0] = OSError(errno.EPIPE, "Broken pipe")
+    assert "error" not in invoke(runner, "run", "--stages", "classify", code=1).output
 
 
 def test_sigterm_handler_is_restored_after_a_command(runner: CliRunner) -> None:
