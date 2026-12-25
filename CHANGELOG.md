@@ -136,6 +136,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* `evidence verify` and the evidence exports read records a page at a time. They used to
+  read every record at once, and a year of 200 sources a day is about 2 GB of JSON. The
+  weekly integrity check is the main user: on 60,000 records, its peak fell from 146 MB
+  to 39 MB. The BagIt export no longer joins all records in memory, and the WARC export
+  no longer keeps them in a list.
+* A damaged evidence blob (a cut or damaged gzip stream) stopped `evidence verify` with a
+  traceback at the first one. It is now reported as unreadable and the check goes on;
+  reading such a blob raises an integrity error.
 * In rule expressions, `*` multiplies numbers only. Strings and lists were refused, but a
   tuple was not: `(1,) * 1000000000` in a profile's rule took 8 GB.
 * A source found under two spellings of its address (`http://` and `https://`, or a site

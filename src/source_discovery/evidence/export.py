@@ -23,10 +23,6 @@ __all__ = ["export_bagit", "export_jsonl", "export_warc"]
 _NAMESPACE = uuid.UUID("8f0d6a1e-3d0b-5b1c-9a51-5f8f1f3c0e11")
 
 
-def _evidence(store: LocalEvidenceStore, run_id: str | None) -> list[Evidence]:
-    return list(store.iter_evidence(run_id))
-
-
 def _artifact_hashes(records: Iterable[Evidence]) -> list[str]:
     hashes: set[str] = set()
     for record in records:
@@ -51,7 +47,6 @@ def export_bagit(store: LocalEvidenceStore, output: Path, run_id: str | None = N
         raise FileExistsError(f"{output} exists and is not empty")
     data_dir = output / "data"
     (data_dir / "artifacts").mkdir(parents=True, exist_ok=True)
-    records = _evidence(store, run_id)
     manifest: list[tuple[str, str]] = []
     total_bytes = 0
 
@@ -63,10 +58,23 @@ def export_bagit(store: LocalEvidenceStore, output: Path, run_id: str | None = N
         manifest.append((hashlib.sha256(content).hexdigest(), relative))
         total_bytes += len(content)
 
-    lines = b"".join(canonical_json(r.model_dump(mode="json")) + b"\n" for r in records)
-    write_payload("data/evidence.jsonl", lines)
+    # Written as the records are read (they were all joined in memory first), and the
+    # artifacts they cite are noted on the way.
+    lines = hashlib.sha256()
+    size = count = 0
+    cited: set[str] = set()
+    with (data_dir / "evidence.jsonl").open("wb") as handle:
+        for record in store.iter_evidence(run_id):
+            line = canonical_json(record.model_dump(mode="json")) + b"\n"
+            handle.write(line)
+            lines.update(line)
+            size += len(line)
+            count += 1
+            cited.update(a.sha256 for a in record.artifacts)
+    manifest.append((lines.hexdigest(), "data/evidence.jsonl"))
+    total_bytes += size
     artifact_index = []
-    for sha in _artifact_hashes(records):
+    for sha in sorted(cited):
         if not store.has_artifact(sha):
             continue
         content = store.get_artifact(sha)
@@ -85,7 +93,7 @@ def export_bagit(store: LocalEvidenceStore, output: Path, run_id: str | None = N
                 "run_id": run_id,
                 "run_roots": runs,
                 "artifacts": artifact_index,
-                "evidence_count": len(records),
+                "evidence_count": count,
                 "generator": f"source-discovery {__version__}",
             },
             ensure_ascii=False,
@@ -138,7 +146,6 @@ def export_warc(store: LocalEvidenceStore, output: Path, run_id: str | None = No
     """Write artifacts as ``resource`` records and evidence as ``metadata`` records."""
     output.parent.mkdir(parents=True, exist_ok=True)
     compress = output.name.endswith(".gz")
-    records = _evidence(store, run_id)
     now = isoformat(utcnow()) or ""
     with output.open("wb") as handle:
         info = (
@@ -162,7 +169,9 @@ def export_warc(store: LocalEvidenceStore, output: Path, run_id: str | None = No
             compress,
         )
         artifact_ids: dict[str, str] = {}
-        for sha in _artifact_hashes(records):
+        # Two passes over the records, which are not all held in memory: the artifacts they
+        # cite, then the records, which refer to them.
+        for sha in _artifact_hashes(store.iter_evidence(run_id)):
             if not store.has_artifact(sha):
                 continue
             content = store.get_artifact(sha)
@@ -184,7 +193,7 @@ def export_warc(store: LocalEvidenceStore, output: Path, run_id: str | None = No
                 ),
                 compress,
             )
-        for record in records:
+        for record in store.iter_evidence(run_id):
             block = canonical_json(record.model_dump(mode="json"))
             headers = [
                 ("WARC-Type", "metadata"),

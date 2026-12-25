@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from source_discovery.core.errors import IntegrityError
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.models import Candidate, EvidenceDraft, PriorityResult, Provenance, RunInfo, utcnow
 from source_discovery.core.plugin import PluginEnv
 from source_discovery.discovery.engine import candidate_to_source
+from source_discovery.evidence import store as store_module
 from source_discovery.evidence.base import make_evidence
 from source_discovery.evidence.export import export_bagit, export_jsonl, export_warc
 from source_discovery.evidence.store import LocalEvidenceStore
@@ -94,6 +96,38 @@ class TestEvidenceStore:
         store.seal_run("run-1")
         add_evidence(store, body=b"another")
         assert any("manifest root mismatch" in p for p in store.verify().problems)
+
+    def test_damaged_blobs_are_reported_not_raised(self, store: LocalEvidenceStore) -> None:
+        # A cut gzip stream raised EOFError and a damaged one zlib.error: the weekly check
+        # stopped with a traceback at the first such blob, and exports failed with it.
+        blobs = [add_evidence(store, body=f"<html>{i}</html>".encode() * 2000)[1] for i in range(3)]
+        cut, damaged = (store._find_blob(a.sha256) for a in blobs[:2])
+        assert cut is not None
+        assert damaged is not None
+        data = cut.read_bytes()
+        cut.write_bytes(data[: len(data) // 2])
+        data = damaged.read_bytes()
+        damaged.write_bytes(data[:12] + b"\xff" * 30 + data[42:])
+        report = store.verify()
+        assert [p for p in report.problems if "unreadable" in p] == [
+            f"artifact {a.sha256}: unreadable" for a in sorted(blobs[:2], key=lambda a: a.sha256)
+        ]
+        assert report.artifacts_checked == 3
+        for artifact in blobs[:2]:
+            with pytest.raises(IntegrityError, match="unreadable"):
+                store.get_artifact(artifact.sha256)
+        assert store.get_artifact(blobs[2].sha256).startswith(b"<html>2</html>")
+
+    def test_evidence_is_read_a_page_at_a_time(
+        self, store: LocalEvidenceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # All records were read at once: about 2 GB for a year of 200 sources a day.
+        monkeypatch.setattr(store_module, "_PAGE", 2)
+        added = [add_evidence(store, run_id=f"run-{i % 2}", body=f"<p>{i}</p>".encode())[0].id for i in range(7)]
+        assert [e.id for e in store.iter_evidence()] == added
+        assert [e.id for e in store.iter_evidence("run-1")] == added[1::2]
+        assert store.verify().evidence_checked == 7
+        assert export_jsonl(store, store.root / "all.jsonl") == 7
 
     def test_missing_artifact(self, store: LocalEvidenceStore) -> None:
         _, artifact = add_evidence(store)
