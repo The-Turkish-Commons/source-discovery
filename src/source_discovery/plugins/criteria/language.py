@@ -6,7 +6,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field
 
-from source_discovery.core.languages import normalize_language
+from source_discovery.core.languages import normalize_languages
 from source_discovery.core.models import CriterionResult, Status
 from source_discovery.core.plugin import Params
 from source_discovery.render import render_note
@@ -14,7 +14,13 @@ from source_discovery.verification.base import Criterion, CriterionContext
 
 
 class LanguageParams(Params):
-    languages: list[str] = Field(default_factory=lambda: ["en"])
+    languages: list[str] | None = Field(
+        default=None,
+        description=(
+            "The wanted languages. Default: the profile's vars.languages, the languages pages are "
+            "read in where a site offers a choice; without them, en."
+        ),
+    )
     min_share: float = Field(default=0.5, ge=0.0, le=1.0)
     warn_share: float = Field(
         default=0.2, ge=0.0, le=1.0, description="Between warn_share and min_share the result is a warning."
@@ -65,7 +71,11 @@ class LanguageCriterion(Criterion):
 
     def setup(self) -> None:
         super().setup()
-        self._wanted = {code for code in (normalize_language(x) for x in self.params.languages) if code}
+        self._own = set(normalize_languages(self.params.languages))
+
+    def wanted(self, ctx: CriterionContext) -> set[str]:
+        """Its own languages, else the profile's (``vars.languages``), else English."""
+        return self._own or set(normalize_languages(ctx.variables.get("languages"))) or {"en"}
 
     def evaluate(self, ctx: CriterionContext) -> CriterionResult:
         missing = self.missing(ctx, "language")
@@ -73,7 +83,7 @@ class LanguageCriterion(Criterion):
             return missing
         data = ctx.data("language") or {}
         cite = ctx.ids("language")
-        wanted = self._wanted
+        wanted = self.wanted(ctx)
         detected = data.get("detected", [])
         share = sum(item["share"] for item in detected if item["lang"] in wanted)
         claims = list(dict.fromkeys(data.get("declared_claims", [])))
@@ -93,11 +103,11 @@ class LanguageCriterion(Criterion):
             # A record: sizes per language describe all of it; a content sample only part of it;
             # the catalogue's claims are the last resort (the platform's page text never counts).
             content = ctx.data("content") or {}
-            sized = self._judge_sizes(content, details, cite + ctx.ids("content"))
+            sized = self._judge_sizes(content, details, cite + ctx.ids("content"), wanted)
             if sized is not None:
                 return sized
             if self.params.use_declared and claims and not (data.get("basis") == "content" and enough_text):
-                return self._judge_catalogue(claims, details, cite)
+                return self._judge_catalogue(claims, details, cite, wanted)
         if data.get("basis") == "content":
             details["basis"] = "content"
         if not enough_text:
@@ -169,7 +179,7 @@ class LanguageCriterion(Criterion):
         ):
             # A multilingual record: the sample (the start of a file) need not reach its part
             # in a wanted language. The catalogue decides, but the sample keeps it from passing.
-            judged = self._judge_catalogue(claims, details, cite, page=False)
+            judged = self._judge_catalogue(claims, details, cite, wanted, page=False)
             status = Status.FAIL if judged.status == Status.FAIL else Status.WARN
             return self.result(
                 status,
@@ -188,18 +198,20 @@ class LanguageCriterion(Criterion):
             message=f"primary language {data.get('primary')} ({share:.0%} wanted)",
         )
 
-    def _judge_sizes(self, content: dict[str, Any], details: dict[str, Any], cite: list[str]) -> CriterionResult | None:
+    def _judge_sizes(
+        self, content: dict[str, Any], details: dict[str, Any], cite: list[str], wanted: set[str]
+    ) -> CriterionResult | None:
         """Judge a record by the size of its parts per language (e.g. dataset configurations)."""
         by_language: dict[str, Any] = content.get("by_language") or {}
         key = "bytes" if content.get("data_bytes") else "rows"
         total = float(content.get("data_bytes") or content.get("records") or 0)
         sizes = {lang: float(part.get(key) or 0) for lang, part in by_language.items()}
         named = sum(sizes.values())
-        part = sum(size for lang, size in sizes.items() if lang in self._wanted)
+        part = sum(size for lang, size in sizes.items() if lang in wanted)
         separate = sorted(
-            config for lang, item in by_language.items() if lang in self._wanted for config in item.get("separate", [])
+            config for lang, item in by_language.items() if lang in wanted for config in item.get("separate", [])
         )
-        listed = ", ".join(sorted(lang for lang in sizes if lang in self._wanted))
+        listed = ", ".join(sorted(lang for lang in sizes if lang in wanted))
         unit = "bytes" if key == "bytes" else "rows"
         if self.params.separable_parts and separate and part:
             # A part in a wanted language that can be collected on its own: whether the other
@@ -243,10 +255,10 @@ class LanguageCriterion(Criterion):
         )
 
     def _judge_catalogue(
-        self, claims: list[str], details: dict[str, Any], cite: list[str], *, page: bool = True
+        self, claims: list[str], details: dict[str, Any], cite: list[str], wanted: set[str], *, page: bool = True
     ) -> CriterionResult:
         """Judge a catalogue record by the languages its metadata declares (not by the platform's page)."""
-        matched = [code for code in claims if code in self._wanted]
+        matched = [code for code in claims if code in wanted]
         share = len(matched) / len(claims)
         if self.params.declared_match == "majority":
             if share >= self.params.min_share:

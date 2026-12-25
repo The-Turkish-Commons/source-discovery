@@ -139,6 +139,24 @@ class TestLanguage:
         assert evaluate("language", params, language=data(0.3)).status == Status.WARN
         assert evaluate("language", params, language=data(0.1)).status == Status.FAIL
 
+    def test_wants_the_profiles_languages_unless_it_lists_its_own(self) -> None:
+        # One setting (vars.languages) for the languages pages are read in and the verdict.
+        turkish = {"detected": [{"lang": "tr", "share": 0.9}], "primary": "tr", "chars": 5000, "pages_detected": 3}
+
+        def wanted(params: dict[str, Any], variables: dict[str, Any]) -> tuple[Status, list[str]]:
+            outcome = evaluate("language", params, ctx=criterion_ctx(variables=variables, language=turkish))
+            return outcome.status, outcome.details["wanted"]
+
+        assert wanted({}, {"languages": ["tr"]}) == (Status.PASS, ["tr"])
+        assert wanted({}, {"languages": "tr, az"}) == (Status.PASS, ["az", "tr"])
+        assert wanted({}, {}) == (Status.FAIL, ["en"])
+        assert wanted({"languages": ["en"]}, {"languages": ["tr"]}) == (Status.FAIL, ["en"])
+        assert wanted({"languages": []}, {"languages": ["tr"]}) == (Status.PASS, ["tr"])
+        record = source(kind="dataset")
+        sized = {"by_language": {"tr": {"bytes": 900}, "en": {"bytes": 100}}, "data_bytes": 1000}
+        ctx = criterion_ctx(record, variables={"languages": ["tr"]}, language={"chars": 0}, content=sized)
+        assert evaluate("language", {}, ctx=ctx).status == Status.PASS
+
     def test_insufficient_text(self) -> None:
         outcome = evaluate(
             "language",

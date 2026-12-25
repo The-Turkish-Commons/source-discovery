@@ -957,6 +957,11 @@ profile:
 
 workspace: sd-workspace
 
+# The languages wanted: where a site offers a choice, its pages are read in them, and the
+# language criterion wants them.
+vars:
+  languages: [en]
+
 http:
   contact: ${{SD_CONTACT:-}}
 
@@ -969,9 +974,7 @@ discovery:
 verification:
   criteria:
     - id: language
-      # enabled: true        # uncomment to require the languages below
-      params:
-        languages: [en]
+      # enabled: true        # uncomment to judge the language (ai-training does already)
 
 prioritization:
   prioritizer:
