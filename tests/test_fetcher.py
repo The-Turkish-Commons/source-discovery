@@ -236,8 +236,9 @@ def test_a_guarded_connection_checks_the_certificate_for_the_name(tmp_path: Path
     async def resolver(host: str) -> list[str]:
         return ["127.0.0.1"]
 
-    config = HttpConfig(trust_env=False, allow_private_hosts=["pinned.example", "other.example"])
-    guarded = fetcher_module._GuardedBackend(Fetcher(config, resolver=resolver), httpcore.AnyIOBackend())
+    config = HttpConfig(trust_env=False, allow_private_hosts=["pinned.example", "other.example"], retries=0)
+    fetcher = Fetcher(config, resolver=resolver)
+    guarded = fetcher_module._GuardedBackend(fetcher, httpcore.AnyIOBackend())
     trust = ssl.create_default_context(cafile=str(cert))
     trust.verify_flags &= ~ssl.VERIFY_X509_STRICT  # a self-signed certificate, made for the test
 
@@ -247,8 +248,14 @@ def test_a_guarded_connection_checks_the_certificate_for_the_name(tmp_path: Path
 
     try:
         assert run(get("pinned.example")) == 200
-        with pytest.raises(httpcore.ConnectError, match=r"not valid for 'other\.example'"):
+        # httpcore before 1.0.6 lets the SSL error through, later versions raise ConnectError.
+        with pytest.raises((httpcore.ConnectError, ssl.SSLError), match=r"not valid for 'other\.example'"):
             run(get("other.example"))
+        # The fetcher does not trust this certificate: a failed fetch, not an exception.
+        result = run(fetcher.fetch(f"https://pinned.example:{port}/", purpose="api"))
+        assert result.error_kind == "connect"
+        assert "CERTIFICATE_VERIFY_FAILED" in (result.error or "")
+        run(fetcher.aclose())
     finally:
         server.shutdown()
         server.server_close()

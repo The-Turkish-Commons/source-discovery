@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import socket
+import ssl
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -710,6 +711,10 @@ class Fetcher:
             if isinstance(exc.__cause__, _Refused):
                 error = str(exc.__cause__)
                 return FetchResult(url=url, final_url=url, error=error, error_kind="blocked_network", method=method)
+            return FetchResult(
+                url=url, final_url=url, error=f"connection failed: {exc}", error_kind="connect", method=method
+            )
+        except ssl.SSLError as exc:  # httpcore before 1.0.6 lets it through, later ones say ConnectError
             return FetchResult(
                 url=url, final_url=url, error=f"connection failed: {exc}", error_kind="connect", method=method
             )
