@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import http.server
 import json
+import os
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -16,10 +18,11 @@ import pytest
 from source_discovery.config.loader import load_profile
 from source_discovery.config.schema import HttpConfig, RenderConfig
 from source_discovery.core.text import HtmlDocument
+from source_discovery.http import fetcher as fetcher_module
 from source_discovery.http.fetcher import Fetcher
 from source_discovery.pipeline import Pipeline
 from source_discovery.render import RenderedPage, RequestPolicy, looks_like_app_shell, render_note
-from source_discovery.render.proxy import _upstream_from_env
+from source_discovery.render.proxy import GuardProxy, _skips_proxy, _upstream_from_env
 from tests.conftest import EXAMPLE_PROFILE
 from tests.mockweb import TEXT_TR, MockWeb, html_page, no_sleep, paragraphs, public_resolver, text
 from tests.test_pipeline import EXTERNAL_DISCOVERERS
@@ -486,6 +489,88 @@ def test_the_browser_goes_through_the_proxy_httpx_uses(monkeypatch: pytest.Monke
     monkeypatch.setenv("ALL_PROXY", "http://user:secret@all.example:3")
     host, port, auth = _upstream_from_env("https") or ("", 0, None)
     assert (host, port, auth) == ("all.example", 3, "Basic dXNlcjpzZWNyZXQ=")
+
+
+def _clear_proxies(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+
+
+@pytest.mark.parametrize(
+    "no_proxy",
+    ["corp.example", ".corp.example", "*.corp.example", "CORP.Example", "corp.example:8443",
+     "http://corp.example", "https://a.corp.example:8443", "10.1.2.3", "::1", "localhost", "*", "",
+     "other.example, corp.example"],
+)  # fmt: skip
+def test_the_browser_skips_the_proxy_where_httpx_does(monkeypatch: pytest.MonkeyPatch, no_proxy: str) -> None:
+    # The browser went through the proxy to hosts httpx reaches straight (NO_PROXY).
+    _clear_proxies(monkeypatch)
+    monkeypatch.setenv("https_proxy", "http://proxy.example:3128")
+    monkeypatch.setenv("http_proxy", "http://proxy.example:3128")
+    monkeypatch.setenv("no_proxy", no_proxy)
+    with httpx.Client() as client:
+        for address in ("https://corp.example/", "https://a.corp.example/", "https://acorp.example/",
+                        "http://corp.example/", "http://a.corp.example:8080/", "https://corp.example:8443/",
+                        "https://a.corp.example:8443/", "https://10.1.2.3/", "https://[::1]/", "http://localhost/",
+                        "https://other.example/"):  # fmt: skip
+            url = httpx.URL(address)
+            direct = client._transport_for_url(url) is client._transport
+            port = url.port or (443 if url.scheme == "https" else 80)
+            assert _skips_proxy(url.scheme, url.host, port) is direct, (no_proxy, address)
+
+
+def test_hosts_past_the_proxy_are_reached_straight(monkeypatch: pytest.MonkeyPatch, local_app: str) -> None:
+    class Upstream(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", "12")
+            self.end_headers()
+            self.wfile.write(b"via upstream")
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    _clear_proxies(monkeypatch)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{upstream.server_address[1]}")
+    monkeypatch.setenv("no_proxy", "straight.example")
+    public = "203.0.113.80"  # stands in for a public address: connections to it reach the local app
+
+    async def resolve(host: str) -> list[str]:
+        return {"straight.example": [public]}.get(host, [])
+
+    real_open = asyncio.open_connection
+
+    async def open_connection(host: str, port: int, **kwargs: Any) -> Any:
+        return await real_open("127.0.0.1" if host == public else host, port, **kwargs)
+
+    monkeypatch.setattr(fetcher_module, "_system_resolver", resolve)
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    monkeypatch.setattr(fetcher_module, "ip_is_public", lambda address: address == public)
+
+    async def run() -> list[str]:
+        async with Fetcher(HttpConfig(per_host_delay=0, retries=0)) as fetcher:
+            proxy = GuardProxy(fetcher, use_env=True)
+            url = await proxy.start()
+            try:
+                async with httpx.AsyncClient(proxy=url, trust_env=False) as client:
+                    return [
+                        (await client.get(f"http://{host}:{_Handler.port}/robots.txt")).text
+                        for host in ("straight.example", "proxied.example")
+                    ]
+            finally:
+                await proxy.close()
+
+    try:
+        straight, proxied = asyncio.run(run())
+        gc.collect()  # a connection left open warns now (and fails the test), not in a later test
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+    assert straight == "User-agent: *\nDisallow: /private/\n"
+    assert proxied == "via upstream"
 
 
 def test_a_failed_render_is_a_temporary_failure() -> None:

@@ -6,7 +6,8 @@ metadata service) or to a service on the crawler's own machine. All the browser'
 traffic therefore goes through this proxy, which refuses any target the fetcher refuses
 (private and local addresses, unless allowed) and connects to the address it checked,
 so that a second DNS answer cannot point elsewhere. When the environment has an HTTP
-proxy of its own (``HTTPS_PROXY``), connections are passed on to it.
+proxy of its own (``HTTPS_PROXY``), connections are passed on to it, except to the hosts
+``NO_PROXY`` sends past it.
 """
 
 from __future__ import annotations
@@ -14,9 +15,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import ipaddress
+import re
 import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
+
+import httpx
 
 if TYPE_CHECKING:
     from source_discovery.http.fetcher import Fetcher
@@ -45,6 +50,63 @@ def _upstream_from_env(scheme: str) -> tuple[str, int, str | None] | None:
             auth = "Basic " + base64.b64encode(token).decode()
         return parts.hostname, parts.port or 80, auth
     return None
+
+
+def _skips_proxy(scheme: str, host: str, port: int) -> bool:
+    """Whether ``NO_PROXY`` sends a request to *host* past the proxy, as httpx reads it.
+
+    ``*`` covers every host; ``corp.example`` the name and its subdomains, ``.corp.example``
+    only the subdomains; addresses and ``localhost`` exactly; a URL form
+    (``http://corp.example:8443``) only its scheme and port.
+    """
+    try:
+        target = httpx.URL(scheme=scheme, host=host, port=port, path="/")
+    except (httpx.InvalidURL, ValueError):
+        return False
+    for entry in (item.strip() for item in urllib.request.getproxies().get("no", "").split(",")):
+        if entry == "*":
+            return True
+        if not entry:
+            continue
+        if "://" not in entry:
+            bare = entry.split("/", 1)[0]
+            if _is_address(bare, ipaddress.IPv4Address) or entry.lower() == "localhost":
+                entry = f"all://{entry}"
+            elif _is_address(bare, ipaddress.IPv6Address):
+                entry = f"all://[{entry}]"
+            else:
+                entry = f"all://*{entry}"
+        try:
+            pattern = httpx.URL(entry)
+        except (httpx.InvalidURL, ValueError):
+            continue
+        name = "" if pattern.host == "*" else pattern.host
+        if not name or pattern.scheme not in ("all", target.scheme):
+            continue  # a scheme alone is not a host to skip the proxy for
+        if pattern.port is not None and pattern.port != target.port:
+            continue
+        if name.startswith("*."):
+            wanted = rf"^.+\.{re.escape(name[2:])}$"
+        elif name.startswith("*"):
+            wanted = rf"^(.+\.)?{re.escape(name[1:])}$"
+        else:
+            wanted = rf"^{re.escape(name)}$"
+        if re.match(wanted, target.host):
+            return True
+    return False
+
+
+def _is_address(text: str, kind: type[ipaddress.IPv4Address | ipaddress.IPv6Address]) -> bool:
+    try:
+        kind(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _close(writer: asyncio.StreamWriter) -> None:
+    with contextlib.suppress(Exception):
+        writer.close()
 
 
 def _split_target(target: str, default_port: int) -> tuple[str, int]:
@@ -106,9 +168,12 @@ class GuardProxy:
             if upstream is None:
                 return
             up_reader, up_writer = upstream
-            writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            await writer.drain()
-            await self._relay(reader, writer, up_reader, up_writer, either=True)
+            try:
+                writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                await writer.drain()
+                await self._relay(reader, writer, up_reader, up_writer, either=True)
+            finally:
+                _close(up_writer)
             return
         parts = urlsplit(target)
         if parts.scheme != "http" or not parts.hostname:
@@ -118,18 +183,23 @@ class GuardProxy:
         upstream = await self._open(host, port, tunnel=False, writer=writer)
         if upstream is None:
             return
-        up_reader, up_writer, via_proxy, auth = (*upstream, *self._upstream_info(host))
-        headers = [line for line in header_lines if line and line.split(":", 1)[0].strip().lower() not in _HOP_HEADERS]
-        headers.append("Connection: close")
-        if via_proxy and auth:
-            headers.append(f"Proxy-Authorization: {auth}")
-        path = target if via_proxy else (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-        up_writer.write((f"{method} {path} {version}\r\n" + "\r\n".join(headers) + "\r\n\r\n").encode("latin-1"))
-        await up_writer.drain()
-        await self._relay(reader, writer, up_reader, up_writer, either=False)
+        up_reader, up_writer = upstream
+        try:
+            via_proxy, auth = self._upstream_info(host, port)
+            headers = [h for h in header_lines if h and h.split(":", 1)[0].strip().lower() not in _HOP_HEADERS]
+            headers.append("Connection: close")
+            if via_proxy and auth:
+                headers.append(f"Proxy-Authorization: {auth}")
+            path = target if via_proxy else (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            request = f"{method} {path} {version}\r\n" + "\r\n".join(headers) + "\r\n\r\n"
+            up_writer.write(request.encode("latin-1"))
+            await up_writer.drain()
+            await self._relay(reader, writer, up_reader, up_writer, either=False)
+        finally:
+            _close(up_writer)  # also when cancelled: the relay's own clean-up awaits
 
-    def _upstream_info(self, host: str) -> tuple[bool, str | None]:
-        if self.fetcher.private_host_allowed(host) or not self.use_env:
+    def _upstream_info(self, host: str, port: int) -> tuple[bool, str | None]:
+        if self.fetcher.private_host_allowed(host) or not self.use_env or _skips_proxy("http", host, port):
             return False, None
         found = _upstream_from_env("http")
         return (found is not None, found[2] if found else None)
@@ -138,8 +208,9 @@ class GuardProxy:
         self, host: str, port: int, *, tunnel: bool, writer: asyncio.StreamWriter
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
         upstream = None
-        if self.use_env and not self.fetcher.private_host_allowed(host):
-            upstream = _upstream_from_env("https" if tunnel else "http")
+        scheme = "https" if tunnel else "http"
+        if self.use_env and not self.fetcher.private_host_allowed(host) and not _skips_proxy(scheme, host, port):
+            upstream = _upstream_from_env(scheme)
         if upstream is not None:
             # Behind the environment's proxy, which resolves names itself: refuse what the
             # fetcher refuses without resolving (local names, private literals).
@@ -152,15 +223,19 @@ class GuardProxy:
                 asyncio.open_connection(proxy_host, proxy_port, limit=_MAX_HEAD), timeout=self.connect_timeout
             )
             if tunnel:
-                lines = [f"CONNECT {host}:{port} HTTP/1.1", f"Host: {host}:{port}"]
-                if auth:
-                    lines.append(f"Proxy-Authorization: {auth}")
-                up_writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
-                await up_writer.drain()
-                answer = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=self.connect_timeout)
+                try:
+                    lines = [f"CONNECT {host}:{port} HTTP/1.1", f"Host: {host}:{port}"]
+                    if auth:
+                        lines.append(f"Proxy-Authorization: {auth}")
+                    up_writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+                    await up_writer.drain()
+                    answer = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=self.connect_timeout)
+                except BaseException:
+                    _close(up_writer)
+                    raise
                 status = answer.split(b" ", 2)[1:2]
                 if status != [b"200"]:
-                    up_writer.close()
+                    _close(up_writer)
                     await self._refuse(writer, f"upstream proxy refused {host}:{port}", status=502)
                     return None
             return reader, up_writer
@@ -219,5 +294,3 @@ class GuardProxy:
             for task in (outbound, inbound):
                 task.cancel()
             await asyncio.gather(outbound, inbound, return_exceptions=True)
-            with contextlib.suppress(Exception):
-                up_writer.close()

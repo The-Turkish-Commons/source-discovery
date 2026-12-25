@@ -141,7 +141,7 @@ class AiOptOutCriterion(Criterion):
                     note("http_header", value, f"Content-Usage header: {header}", "page")
         if self.enabled("tdmrep"):
             tdm = ctx.data("tdmrep")
-            if tdm is None:
+            if tdm is None or (tdm.get("reservation") != 1 and _failed(tdm.get("well_known"))):
                 unavailable.append("tdmrep")
             else:
                 checked.append("tdmrep")
@@ -159,7 +159,7 @@ class AiOptOutCriterion(Criterion):
                     note("noai_meta", DISALLOW, "noai robots directive", "html_meta")
         if self.enabled("ai_txt"):
             ai_txt = ctx.data("ai_txt")
-            if ai_txt is None:
+            if ai_txt is None or _failed(ai_txt):
                 unavailable.append("ai_txt")
             else:
                 checked.append("ai_txt")
@@ -168,7 +168,7 @@ class AiOptOutCriterion(Criterion):
         conditional = False
         if self.enabled("rsl"):
             rsl = ctx.data("rsl")
-            if rsl is None:
+            if rsl is None or (rsl.get("urls") and not rsl.get("found")):  # declared, not read
                 unavailable.append("rsl")
             else:
                 checked.append("rsl")
@@ -247,3 +247,10 @@ class AiOptOutCriterion(Criterion):
             evidence=ctx.ids(*sorted({k for s in checked for k in SIGNAL_EVIDENCE[s]})),
             message=f"no opt-out signal found ({len(checked)} signals checked)",
         )
+
+
+def _failed(fetch: dict[str, Any] | None) -> bool:
+    """Whether the fetch of a well-known file failed: not fetched, or a temporary status (not 4xx: no file)."""
+    if not fetch:
+        return False
+    return bool(fetch.get("error")) or fetch.get("status") in TRANSIENT_STATUSES

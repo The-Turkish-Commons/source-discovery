@@ -430,6 +430,25 @@ class TestAiOptOut:
         ctx.evidence["tdmrep"] = ctx.evidence["tdmrep"].model_copy(update={"data": {"reservation": 1}})
         assert evaluate("ai_optout", ctx=ctx).status == Status.FAIL
 
+    def test_a_file_not_read_is_not_counted_as_checked(self) -> None:
+        robots = {"mode": "allow_all"}
+        ctx = criterion_ctx(
+            robots=robots,
+            page={"status": 200, "headers": {}},
+            tdmrep={"reservation": None, "well_known": {"status": 504, "error": None}},
+            html_meta={"noai": False, "noimageai": False},
+            ai_txt={"status": None, "found": False, "error": "timeout: read timed out"},
+            rsl={"found": False, "urls": ["https://a.example/license.xml"], "errors": ["...: 404"]},
+        )
+        outcome = evaluate("ai_optout", ctx=ctx)
+        assert outcome.status == Status.PASS  # robots.txt and the page were read: no refusal there
+        assert outcome.details["unavailable"] == ["ai_txt", "rsl", "tdmrep"]
+        assert not {"ai_txt", "rsl", "tdmrep"} & set(outcome.details["checked"])
+        assert outcome.confidence == 0.4
+        # A missing file (4xx) was checked: there is none.
+        ctx.evidence["ai_txt"] = ctx.evidence["ai_txt"].model_copy(update={"data": {"status": 404, "found": False}})
+        assert "ai_txt" in evaluate("ai_optout", ctx=ctx).details["checked"]
+
     def test_header_refusal(self) -> None:
         ctx = criterion_ctx(page={"headers": {"content-usage": "train-ai=n"}})
         outcome = evaluate(
