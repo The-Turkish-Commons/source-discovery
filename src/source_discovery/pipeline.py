@@ -22,8 +22,10 @@ import httpx
 from source_discovery import __version__
 from source_discovery.classification.engine import ClassificationEngine
 from source_discovery.config.loader import LoadedProfile
+from source_discovery.config.schema import HttpConfig
 from source_discovery.core.errors import ConfigError
 from source_discovery.core.knowledge import KnowledgeBase
+from source_discovery.core.languages import normalize_languages
 from source_discovery.core.models import Candidate, Provenance, RunInfo, Source, utcnow
 from source_discovery.core.plugin import PluginEnv, PluginKind, PluginRegistry
 from source_discovery.discovery.engine import DiscoveryEngine, candidate_to_source
@@ -52,6 +54,15 @@ def resolve_workspace(explicit: str | Path | None, profile_value: str | None) ->
     """CLI flag > ``SD_WORKSPACE`` > profile ``workspace`` > ``./sd-workspace``."""
     value = explicit or os.environ.get("SD_WORKSPACE") or profile_value or "sd-workspace"
     return Path(value).expanduser().resolve()
+
+
+def accept_language(languages: Iterable[str]) -> str | None:
+    """An Accept-Language value preferring *languages* in order: ``tr`` → ``tr, *;q=0.5``."""
+    codes = normalize_languages(list(languages))
+    if not codes:
+        return None
+    parts = [codes[0]] + [f"{code};q={max(0.6, 0.9 - 0.1 * i):.1f}" for i, code in enumerate(codes[1:])]
+    return ", ".join([*parts, "*;q=0.5"])
 
 
 @dataclass
@@ -133,7 +144,17 @@ class Pipeline:
         kwargs: dict[str, Any] = {"transport": self._transport, "resolver": self._resolver}
         if self._sleep is not None:
             kwargs["sleep"] = self._sleep
-        return Fetcher(self.profile.http, **kwargs)
+        return Fetcher(self.http_config(), **kwargs)
+
+    def http_config(self) -> HttpConfig:
+        """The profile's HTTP settings with ``accept_language: auto`` resolved from ``vars.languages``."""
+        config = self.profile.http
+        value = config.accept_language
+        if value == "auto":
+            value = accept_language(self.profile.vars.get("languages") or [])
+        if not value or any(key.lower() == "accept-language" for key in config.headers):
+            return config
+        return config.model_copy(update={"headers": {**config.headers, "Accept-Language": value}})
 
     # -- engines ------------------------------------------------------------------------
     def discovery_engine(self, fetcher: Fetcher) -> DiscoveryEngine:
@@ -200,7 +221,7 @@ class Pipeline:
         check(PluginKind.REPORTER, self.profile.reporting.reporters)
         check(PluginKind.PRIORITIZER, [self.profile.prioritization.prioritizer])
         try:
-            self.verification_engine(Fetcher(self.profile.http))
+            self.verification_engine(Fetcher(self.http_config()))
         except Exception as exc:
             problems.append(f"verification: {exc}")
         return problems

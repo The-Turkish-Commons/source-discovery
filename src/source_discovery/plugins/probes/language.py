@@ -90,6 +90,9 @@ class LanguageProbe(Probe):
             "declared_primary": declared_primary,
             "agreement": None if not (primary and declared_primary) else primary == declared_primary,
             "backend": self.params.backend,
+            # Versions of the landing page in other languages (hreflang), and the one sampled.
+            "alternates": sorted(ctx.scratch.get("alternates") or {}),
+            "alternate_sampled": ctx.scratch.get("alternate_sampled"),
             "scope": ctx.scope,
             "basis": "content" if any(s.kind == "content" for s in samples) else "pages",
         }

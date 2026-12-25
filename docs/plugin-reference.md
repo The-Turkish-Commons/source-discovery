@@ -246,6 +246,9 @@ Samples the content and reads the declared sizes of records on data platforms.
 | `zenodo` | bool | `true` |  |
 | `hf_rows_api` | str \| null | `"https://datasets-server.huggingface.co"` | Hugging Face dataset viewer API used for first rows; null to disable. |
 | `prefer_languages` | list[str] | `[]` | Configurations in these languages are sampled first; defaults to vars.languages. |
+| `hf_tree` | bool | `true` | When a Hugging Face dataset's configurations name no language, read its file tree: a dataset split into folders or files per language (data/tr/, corpus_tr.jsonl) is sized per language, and a file in the wanted language is sampled. |
+| `hf_api` | str | `"https://huggingface.co"` | Hugging Face Hub (tree API and downloads). |
+| `hf_tree_pages` | int | `3` | Pages of 1,000 files listed per folder of a wanted language. |
 
 ### `declared`
 
@@ -379,6 +382,9 @@ Locates terms/legal pages and reports restriction and permission statements.
 | `attribution_phrases` | list[str] | `["attribut\\w*", "credit\\s+(?:the\|must)", "kaynak\\s+g[öo]ster\\w*", "at[ıi]…` |  |
 | `scan_footer` | bool | `true` |  |
 | `max_matches` | int | `20` |  |
+| `scan_robots_comments` | bool | `true` | Scan the comments of the host's robots.txt: some sites state their rules for automated tools there ('not for bulk harvesting, crawling or archiving'). |
+| `scan_llms_txt` | bool | `true` | Scan the host's /llms.txt, where sites address AI tools, for restrictions. |
+| `statement_ai_phrases` | list[str] | `["train(?:ing\|ed)?\\s+(?:of\\s+\|on\\s+)?(?:an?\\s+)?(?:AI\|artificial\|machine\|…` | The 'ai' topic in robots.txt comments and llms.txt, which address AI tools: only training and data mining, not every mention of AI. |
 
 ### `volume`
 

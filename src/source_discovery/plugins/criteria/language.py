@@ -117,6 +117,21 @@ class LanguageCriterion(Criterion):
                 message="not enough text to detect the language",
             )
         confidence = 0.9 if (data.get("pages_detected") or 0) > 1 else 0.7
+        alternates = list(data.get("alternates") or [])
+        notes: list[str] = []
+        if len(alternates) > 1:
+            # A multilingual site was sampled in the wanted language where it offers one.
+            details["alternates"] = alternates
+            notes.append(f"the site is published in {', '.join(alternates[:8])}{'…' if len(alternates) > 8 else ''}")
+        volume = ctx.data("volume") or {}
+        site_parts: dict[str, Any] = volume.get("by_language") or {} if volume.get("scope") == "site" else {}
+        if site_parts:
+            # How much of the site its wanted-language section is, by its sitemaps.
+            site_share = sum(float(part.get("share") or 0) for code, part in site_parts.items() if code in wanted)
+            details["site_share"] = round(site_share, 4)
+            details["site_languages"] = list(site_parts)[:10]
+            notes.append(f"{', '.join(sorted(wanted))}: {site_share:.0%} of its pages")
+        suffix = f" ({'; '.join(notes)})" if notes else ""
         if share >= self.params.min_share:
             return self.result(
                 Status.PASS,
@@ -124,7 +139,7 @@ class LanguageCriterion(Criterion):
                 confidence=confidence,
                 details=details,
                 evidence=cite,
-                message=f"{share:.0%} of sampled text in {', '.join(sorted(wanted))}",
+                message=f"{share:.0%} of sampled text in {', '.join(sorted(wanted))}{suffix}",
             )
         if share >= self.params.warn_share:
             return self.result(
@@ -133,7 +148,9 @@ class LanguageCriterion(Criterion):
                 confidence=confidence,
                 details=details,
                 evidence=cite,
-                message=f"only {share:.0%} in {', '.join(sorted(wanted))}; primary language {data.get('primary')}",
+                message=(
+                    f"only {share:.0%} in {', '.join(sorted(wanted))}; primary language {data.get('primary')}{suffix}"
+                ),
             )
         primary = data.get("primary")
         multilingual = len(claims) > 1 and any(code in wanted for code in claims)
@@ -172,27 +189,38 @@ class LanguageCriterion(Criterion):
         sizes = {lang: float(part.get(key) or 0) for lang, part in by_language.items()}
         named = sum(sizes.values())
         part = sum(size for lang, size in sizes.items() if lang in self._wanted)
-        if not total or not part or named < self.params.min_sized_share * total:
-            return None  # the wanted languages are not sized separately: use other evidence
-        share = min(1.0, part / total)
         separate = sorted(
             config for lang, item in by_language.items() if lang in self._wanted for config in item.get("separate", [])
         )
         listed = ", ".join(sorted(lang for lang in sizes if lang in self._wanted))
         unit = "bytes" if key == "bytes" else "rows"
-        extra = {"basis": "sizes", "size_share": round(share, 4), "sized_languages": len(sizes), "parts": separate}
-        if self.params.separable_parts and separate:
+        if self.params.separable_parts and separate and part:
+            # A part in a wanted language that can be collected on its own: whether the other
+            # parts are sized or not, the record offers it.
+            known = bool(total) and named >= self.params.min_sized_share * total
+            share = min(1.0, part / total) if total else None
+            of_record = f", {share:.1%} of the record" if share is not None and known else ""
             return self.result(
                 Status.PASS,
                 score=1.0,
                 confidence=0.85,
-                details={**details, **extra},
+                details={
+                    **details,
+                    "basis": "sizes",
+                    "size_share": round(share, 4) if share is not None else None,
+                    "sized_languages": len(sizes),
+                    "parts": separate,
+                },
                 evidence=cite,
                 message=(
-                    f"{listed} published as separate part(s) {', '.join(separate[:3])}: {part:,.0f} {unit}, "
-                    f"{share:.1%} of the record ({len(sizes)} languages)"
+                    f"{listed} published as separate part(s) {', '.join(separate[:3])}: {part:,.0f} {unit}"
+                    f"{of_record} ({len(by_language)} languages)"
                 ),
             )
+        if not total or not part or named < self.params.min_sized_share * total:
+            return None  # the wanted languages are not sized separately: use other evidence
+        share = min(1.0, part / total)
+        extra = {"basis": "sizes", "size_share": round(share, 4), "sized_languages": len(sizes), "parts": separate}
         status = Status.PASS
         if share < self.params.warn_share:
             status = Status.FAIL

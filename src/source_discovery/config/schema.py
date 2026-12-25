@@ -140,6 +140,13 @@ class HttpConfig(_Section):
         ),
     )
     robots_agent: str = Field(default="SourceDiscoveryBot", description="Product token used for robots.txt matching.")
+    accept_language: str | None = Field(
+        default="auto",
+        description=(
+            "Accept-Language header: sites that negotiate the language serve the wanted one. 'auto': "
+            "built from vars.languages (none without them); null or '' to send none."
+        ),
+    )
     contact: str | None = Field(default=None, description="Contact URL or address added to the user agent.")
     timeout: float = 20.0
     connect_timeout: float = 10.0

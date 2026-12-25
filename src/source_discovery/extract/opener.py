@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from source_discovery.core.languages import language_parts, path_languages
 from source_discovery.extract.archives import (
     ZipMember,
     decompress_prefix,
@@ -49,6 +50,7 @@ class OpenLimits:
     max_output: int = 16_000_000  # decompressed bytes from one stream (decompression bomb guard)
     max_chars: int = 40_000
     min_text_average: float = 20.0  # Parquet: average bytes of a string column's values to count as text
+    prefer_languages: tuple[str, ...] = ()  # archive members in these languages are sampled first
 
 
 @dataclass
@@ -81,6 +83,10 @@ class OpenedFile:
     requests: int = 0
     bytes_read: int = 0
     error: str | None = None
+    # An archive split into folders or files per language: member bytes per language
+    # (``{code: {"bytes", "files", "separate"}}``) out of ``language_bytes`` text-bearing bytes.
+    languages: dict[str, dict[str, Any]] = field(default_factory=dict)
+    language_bytes: int = 0
 
     def summary(self) -> dict[str, Any]:
         """The file's findings for an evidence record (no sample text)."""
@@ -103,6 +109,8 @@ class OpenedFile:
             "unopened_formats": dict(sorted(self.unopened_formats.items(), key=lambda item: -item[1])[:5]),
             "samples": [sample.name or self.name for sample in self.samples],
             "error": self.error,
+            "languages": self.languages,
+            "language_bytes": self.language_bytes,
         }
         data.update({key: value for key, value in optional.items() if value})
         if not self.complete:
@@ -201,7 +209,17 @@ async def _open_zip(opened: OpenedFile, remote: RemoteFile, extract: ExtractFn, 
             _count(opened.formats, member.name)
     text_bytes = opened.bytes_by_role.get("text", 0)
     exact = complete
-    for member in sorted(by_role.get("text", []), key=lambda m: -m.size)[: limits.max_inner_samples]:
+    # Members in the wanted languages first (an archive with a folder per language), then the largest.
+    bearing = [m for role in ("text", "document", "table") for m in by_role.get(role, [])]
+    named = path_languages([m.name for m in bearing])
+    opened.languages = language_parts([(m.name, m.size) for m in bearing], named)
+    opened.language_bytes = sum(m.size for m in bearing) if opened.languages else 0
+    wanted = set(limits.prefer_languages)
+    preferred = {name for name, codes in named.items() if opened.languages and wanted.intersection(codes)}
+    order = {name: (name not in preferred) for name in named}
+    for member in sorted(by_role.get("text", []), key=lambda m: (order.get(m.name, True), -m.size))[
+        : limits.max_inner_samples
+    ]:
         try:
             data, whole = await read_zip_member(remote, member, max_output=limits.max_member_bytes)
         except RemoteError as exc:
@@ -222,7 +240,7 @@ async def _open_zip(opened: OpenedFile, remote: RemoteFile, extract: ExtractFn, 
         documents = sum(m.size for m in readable)
         fits = [m for m in readable if m.size <= limits.max_download and m.compressed <= limits.max_download]
         extracted: Extracted | None = None
-        chosen = max(fits, key=lambda m: m.size) if fits else None
+        chosen = min(fits, key=lambda m: (order.get(m.name, True), -m.size)) if fits else None
         if chosen is not None:
             try:
                 data, whole = await read_zip_member(remote, chosen, max_output=chosen.size)

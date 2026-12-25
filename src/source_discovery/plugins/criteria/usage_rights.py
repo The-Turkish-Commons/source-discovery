@@ -136,7 +136,12 @@ class UsageRightsCriterion(Criterion):
         if terms is not None:
             flags = [f for f in self.params.terms_flags.get(purpose, []) if terms.get(f)]
             if flags:
-                return {"status": self.params.on_terms_restriction, "reason": f"terms of use: {', '.join(flags)}"}
+                # Say where the restriction is stated: a terms page, or the site's rules for
+                # automated tools in its robots.txt comments or llms.txt.
+                stated_in: dict[str, list[str]] = terms.get("stated_in") or {}
+                where = [place for flag in flags for place in stated_in.get(flag, ["terms of use"])]
+                stated = " and ".join(dict.fromkeys(where))
+                return {"status": self.params.on_terms_restriction, "reason": f"{stated}: {', '.join(flags)}"}
         if primary is None:
             return {"status": self.params.on_unknown_license, "reason": "licence unknown"}
         required = self.params.purpose_attributes.get(purpose, {})

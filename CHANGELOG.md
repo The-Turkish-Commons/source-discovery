@@ -28,6 +28,22 @@ All notable changes to this project are documented here. The format follows
   with its pages.
 * Linked data files (Turtle, N-Triples, RDF/XML, JSON-LD) count as text; their literals
   are sampled.
+* Multilingual sites: the landing page's version in a wanted language (`hreflang`) is
+  sampled and its links followed; links into wanted-language sections (`/tr/…`) are
+  preferred, other languages' sections avoided. Requests send `Accept-Language` from
+  `vars.languages` (`http.accept_language: auto`). Sitemaps give the share of a site's
+  pages per language (child sitemaps named after languages, `hreflang` alternates or
+  language paths of the listed pages); the `volume` criterion's `languages` counts only
+  that part, and the `language` criterion names the site's languages and the share.
+* Multilingual records: Hugging Face datasets split into folders or files per language
+  (`data/tr/…`) are sized per language from the repository tree and sampled in the
+  wanted language (`content.hf_tree`); Zenodo records with a file per language, and
+  archives with a folder per language, likewise. A part in a wanted language passes the
+  `language` criterion as a separable part even when the other parts are not sized.
+* The `terms` probe also reads the rules a host states for automated tools in its
+  robots.txt comments and its `/llms.txt` ("not for bulk harvesting, crawling or
+  archiving", "toplu veri çekme … için kullanılmaz"); `usage_rights` names where a
+  restriction is stated.
 
 * Sites and records (`verification.scope`): a dataset, an archived item or a page below
   a site is judged by its own content. The new `content` probe reads Internet Archive

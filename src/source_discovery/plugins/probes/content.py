@@ -31,13 +31,13 @@ from __future__ import annotations
 import html
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any, ClassVar
 from urllib.parse import quote, urlencode, urlsplit
 
 from pydantic import Field
 
-from source_discovery.core.languages import config_languages, normalize_languages
+from source_discovery.core.languages import config_languages, language_parts, normalize_languages, sibling_languages
 from source_discovery.core.models import ArtifactRef, EvidenceDraft
 from source_discovery.core.plugin import Params
 from source_discovery.core.urls import host_matches
@@ -51,7 +51,7 @@ from source_discovery.extract.formats import (  # noqa: F401 - re-exported
     file_text,
     row_text,
 )
-from source_discovery.extract.opener import OpenedFile, OpenLimits, container_kind, open_remote
+from source_discovery.extract.opener import ExtractFn, OpenedFile, OpenLimits, container_kind, open_remote
 from source_discovery.extract.runner import extract_isolated
 from source_discovery.http.fetcher import FetchResult
 from source_discovery.verification.base import Probe, ProbeContext, Sample
@@ -143,6 +143,52 @@ def languages_by_config(sizes: dict[str, dict[str, int]]) -> dict[str, dict[str,
     return by_language
 
 
+_TEXT_ROLES = ("text", "archive", "document", "table")  # files that can hold text
+
+_HF_DATA_FOLDERS = frozenset(
+    {"data", "corpus", "corpora", "texts", "text", "languages", "langs", "raw", "processed", "packaged"}
+)
+_LINK_NEXT = re.compile(r'<([^>]+)>\s*;\s*rel="?next"?')
+
+
+def _next_link(header: str | None) -> str | None:
+    match = _LINK_NEXT.search(header or "")
+    return match.group(1) if match else None
+
+
+def _archive_languages(opened: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Text per language in opened archives that hold a folder or file per language."""
+    parts: dict[str, dict[str, Any]] = {}
+    for item in opened:
+        languages: dict[str, dict[str, Any]] = item.get("languages") or {}
+        total = int(item.get("language_bytes") or 0)
+        text = int(item.get("text_bytes") or 0)
+        if not languages or not total:
+            continue
+        for code, part in languages.items():
+            entry = parts.setdefault(code, {"bytes": 0, "files": 0, "separate": []})
+            entry["bytes"] += round(text * int(part.get("bytes") or 0) / total)
+            entry["files"] += int(part.get("files") or 0)
+            members = list(part.get("separate") or [])
+            folders = sorted({name.rsplit("/", 1)[0] + "/" for name in members if "/" in name})
+            for name in folders if folders and len(folders) <= 3 else members:
+                if len(entry["separate"]) < 10:
+                    entry["separate"].append(f"{item.get('file')}:{name}")
+    return parts if len(parts) >= 2 else {}
+
+
+def _tree_parts(entries: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Sizes per language of folder entries named after languages, and the entries by path."""
+    named = {
+        str(e["path"]): e
+        for e in entries
+        if e.get("type") == "directory" or (e.get("type") == "file" and file_role(str(e["path"])) in _TEXT_ROLES)
+    }
+    folders = any(entry.get("type") == "directory" for entry in named.values())
+    parts = language_parts([(path, int(entry.get("size") or 0)) for path, entry in named.items()], by_count=folders)
+    return parts, named
+
+
 class ContentParams(Params):
     max_samples: int = Field(default=2, ge=0, le=10, description="Content samples per record.")
     max_chars: int = Field(default=40_000, description="Characters kept per content sample.")
@@ -157,6 +203,18 @@ class ContentParams(Params):
     prefer_languages: list[str] = Field(
         default_factory=list,
         description="Configurations in these languages are sampled first; defaults to vars.languages.",
+    )
+    hf_tree: bool = Field(
+        default=True,
+        description=(
+            "When a Hugging Face dataset's configurations name no language, read its file tree: a "
+            "dataset split into folders or files per language (data/tr/, corpus_tr.jsonl) is sized per "
+            "language, and a file in the wanted language is sampled."
+        ),
+    )
+    hf_api: str = Field(default="https://huggingface.co", description="Hugging Face Hub (tree API and downloads).")
+    hf_tree_pages: int = Field(
+        default=3, ge=1, le=20, description="Pages of 1,000 files listed per folder of a wanted language."
     )
 
 
@@ -281,7 +339,15 @@ class ContentProbe(Probe):
                 "files_classified": True,
             }
         )
-        texts.sort(key=lambda f: -int(f.get("size") or 0))  # the largest files say most about the content
+        # A record split into files per language (corpus_tr.zip, corpus_en.zip): sizes per
+        # language, and the files in the wanted languages are sampled and opened first.
+        bearing = [(str(f["key"]), int(f.get("size") or 0)) for f in files if file_role(str(f["key"])) in _TEXT_ROLES]
+        named = sibling_languages([name for name, _size in bearing])
+        parts = language_parts(bearing, named)
+        preferred = set(self._preferred(ctx))
+        wanted_files = {name for name, codes in named.items() if parts and preferred.intersection(codes)}
+        # The largest files say most about the content.
+        texts.sort(key=lambda f: (str(f["key"]) not in wanted_files, -int(f.get("size") or 0)))
         weighted: list[tuple[int, Sample]] = []
         for item in texts[: self.params.max_samples]:
             name = str(item["key"])
@@ -307,36 +373,172 @@ class ContentProbe(Probe):
             for f in files
             if file_role(str(f["key"])) in ("archive", "document", "table")
         ]  # fmt: skip
-        weighted += await self._open_containers(ctx, containers, data, artifacts, purpose="api")
+        weighted += await self._open_containers(ctx, containers, data, artifacts, purpose="api", prefer=wanted_files)
         weighted.sort(key=lambda pair: -pair[0])
         samples = [sample for _weight, sample in weighted]
+        if not parts:
+            # No file per language: an opened archive may hold a folder per language.
+            parts = _archive_languages(data.get("opened") or [])
+            bearing = []
+            if parts:
+                data["languages_from"] = "archive folders"
+        if parts and bearing:
+            # Text per language, in proportion to the size of each language's files.
+            total_text = (data.get("text_bytes") or 0) + (data.get("contained_text_bytes") or 0)
+            sized = sum(size for _name, size in bearing) or 1
+            data["by_language"] = {
+                code: {**part, "bytes": round(total_text * part["bytes"] / sized)}
+                for code, part in sorted(parts.items(), key=lambda kv: -kv[1]["bytes"])
+            }
+            data["data_bytes"] = total_text or None
+            data["languages_from"] = "file names"
+        elif parts:
+            data["by_language"] = dict(sorted(parts.items(), key=lambda kv: -kv[1]["bytes"]))
+            data["data_bytes"] = ((data.get("text_bytes") or 0) + (data.get("contained_text_bytes") or 0)) or None
         ctx.scratch["content_samples"] = samples
         return self.draft(ctx, data, artifacts=artifacts, confidence=0.9 if samples else 0.6)
 
-    # -- archives and documents ------------------------------------------------------
-    async def _open_containers(
+    # -- Hugging Face repository tree --------------------------------------------------
+    async def _hf_list(
+        self, ctx: ProbeContext, repo: str, path: str, artifacts: list[ArtifactRef | None], *, recursive: bool = False
+    ) -> list[dict[str, Any]] | None:
+        """Entries of a folder of a dataset repository (``type``, ``path``, ``size``), following pages."""
+        base = f"{self.params.hf_api.rstrip('/')}/api/datasets/{repo}/tree/main"
+        url: str | None = f"{base}/{quote(path)}" if path else base
+        if recursive:
+            url = f"{url}?recursive=true"
+        entries: list[dict[str, Any]] = []
+        pages = self.params.hf_tree_pages if recursive else 1
+        for _ in range(pages):
+            if url is None:
+                break
+            result, ref = await ctx.fetch(url, purpose="api", max_bytes=20_000_000)
+            if not result.ok:
+                return entries or None
+            artifacts.append(ref)
+            try:
+                found = result.json()
+            except ValueError:
+                return entries or None
+            if not isinstance(found, list):
+                return entries or None
+            entries.extend(e for e in found if isinstance(e, dict) and isinstance(e.get("path"), str))
+            url = _next_link(result.header("link"))
+        if url is not None:
+            entries.append({"type": "more", "path": "", "size": 0})  # the listing was cut
+        return entries
+
+    async def _huggingface_tree(
         self,
         ctx: ProbeContext,
-        containers: list[tuple[str, str, int]],
+        repo: str,
+        preferred: list[str],
         data: dict[str, Any],
         artifacts: list[ArtifactRef | None],
-        *,
-        purpose: str,
-    ) -> list[tuple[int, Sample]]:
-        """Open the largest archives and documents of a record (``(name, url, size)``).
+        samples: list[Sample],
+    ) -> None:
+        """Languages of a dataset split into folders or files per language (``data/tr/…``)."""
+        listing = await self._hf_list(ctx, repo, "", artifacts)
+        if not listing:
+            return
+        parts, named = _tree_parts(listing)
+        if not parts:
+            # The language folders are often one level down: data/, corpus/ …
+            folders = [e for e in listing if e.get("type") == "directory" and e["path"].lower() in _HF_DATA_FOLDERS]
+            if len(folders) == 1:
+                deeper = await self._hf_list(ctx, repo, folders[0]["path"], artifacts)
+                if deeper:
+                    parts, named = _tree_parts(deeper)
+        if not parts:
+            return
+        wanted = [code for code in preferred if code in parts]
+        files: list[tuple[str, int]] = []  # files in a wanted language, for the sample
+        for code in wanted:
+            part = parts[code]
+            for path in list(part["separate"]):
+                if named.get(path, {}).get("type") != "directory":
+                    files.append((path, int(named[path].get("size") or 0)))
+                    continue
+                inside = await self._hf_list(ctx, repo, path, artifacts, recursive=True)
+                if inside is None:
+                    continue
+                complete = not any(e.get("type") == "more" for e in inside)
+                listed = [(e["path"], int(e.get("size") or 0)) for e in inside if e.get("type") == "file"]
+                part["bytes"] += sum(size for _p, size in listed)
+                part["files"] += len(listed) - 1  # the folder was counted as one entry
+                part["complete"] = part.get("complete", True) and complete
+                files.extend(sorted(listed)[:3])
+        data["by_language"] = dict(sorted(parts.items(), key=lambda kv: -kv[1]["bytes"])[:60])
+        data["languages_from"] = "repository folders"
+        if not data.get("data_bytes"):
+            listed_bytes = sum(int(e.get("size") or 0) for e in named.values())
+            if listed_bytes and all(e.get("type") == "file" for e in named.values()):
+                data["data_bytes"] = listed_bytes  # every part is a file: their sizes are the record's
+        if self.params.max_samples <= 0:
+            return
+        for path, size in files:
+            if file_role(path) not in ("text", "archive", "table") and container_kind(path) is None:
+                continue
+            link = f"{self.params.hf_api.rstrip('/')}/datasets/{repo}/resolve/main/{quote(path)}"
+            entry: dict[str, Any] = {"url": link, "file": path}
+            found = await self._sample_file(ctx, path, link, size, artifacts, entry)
+            data["samples"].append(entry)
+            if found:
+                samples.extend(found)
+                break
 
-        Adds to *data*: ``opened`` (what each opened file holds), ``contained_text_bytes``
-        (text in the archives and documents, opened or extrapolated by format from the
-        opened ones), ``scanned_bytes`` (documents without a text layer), ``unopened_bytes``
-        and ``text_exact``. Returns the text samples found, weighted by their file's size.
-        """
+    async def _sample_file(
+        self,
+        ctx: ProbeContext,
+        name: str,
+        link: str,
+        size: int,
+        artifacts: list[ArtifactRef | None],
+        entry: dict[str, Any],
+    ) -> list[Sample]:
+        """Text from the start of a plain-text file, or from inside an archive or a Parquet file."""
+        if container_kind(name) is not None:
+            if not ctx.config.extraction.enabled:
+                entry["error"] = "extraction disabled"
+                return []
+            fetch, extract, limits = self._opener(ctx, "api")
+            opened = await open_remote(name, link, size or None, fetch=fetch, extract=extract, limits=limits)
+            entry.update({"opened": opened.summary()})
+            found: list[Sample] = []
+            for inner in opened.samples:
+                url = f"{link}#{quote(inner.name)}" if inner.name else link
+                ref = None
+                if ctx.config.store_bodies:
+                    ref = ctx.archive(inner.text.encode("utf-8"), media_type="text/plain; charset=utf-8", url=url)
+                    artifacts.append(ref)
+                found.append(Sample(url, None, None, inner.text, ref, kind="content"))
+            return found
+        result, ref = await ctx.fetch(
+            link,
+            purpose="api",
+            headers={"Range": f"bytes=0-{self.params.max_bytes - 1}"},
+            max_bytes=self.params.max_bytes,
+            archive=ctx.config.store_bodies,
+            use_cache=False,
+        )
+        entry["status"] = result.status
+        if not result.ok:
+            entry["error"] = result.error or f"HTTP {result.status}"
+            return []
+        partial = result.status == 206 or result.truncated
+        text = file_text(name, result.text(), max_chars=self.params.max_chars, complete=not partial)
+        entry["chars"] = len(text)
+        if not text:
+            return []
+        artifacts.append(ref)
+        return [Sample(link, result, None, text, ref, kind="content")]
+
+    # -- archives and documents ------------------------------------------------------
+    def _opener(
+        self, ctx: ProbeContext, purpose: str
+    ) -> tuple[Callable[[str, Mapping[str, str], int], Awaitable[FetchResult]], ExtractFn, OpenLimits]:
+        """What :func:`open_remote` needs: ranged fetches, isolated extraction and limits."""
         config = ctx.config.extraction
-        if not containers:
-            return []
-        if not config.enabled or not config.max_files:
-            data["unopened_bytes"] = sum(size for _name, _url, size in containers) or None
-            data["unopened_formats"] = sorted({_extension(name) for name, _url, _size in containers})[:5]
-            return []
 
         async def fetch(url: str, headers: Mapping[str, str], max_bytes: int) -> FetchResult:
             result, _ref = await ctx.fetch(
@@ -363,8 +565,38 @@ class ContentProbe(Probe):
             max_stream_input=config.max_stream_bytes,
             max_output=config.max_output_bytes,
             max_chars=self.params.max_chars,
+            prefer_languages=tuple(self._preferred(ctx)),
         )
-        openable = sorted((c for c in containers if container_kind(c[0])), key=lambda c: -c[2])
+        return fetch, extract, limits
+
+    async def _open_containers(
+        self,
+        ctx: ProbeContext,
+        containers: list[tuple[str, str, int]],
+        data: dict[str, Any],
+        artifacts: list[ArtifactRef | None],
+        *,
+        purpose: str,
+        prefer: Collection[str] = (),
+    ) -> list[tuple[int, Sample]]:
+        """Open the largest archives and documents of a record (``(name, url, size)``).
+
+        Adds to *data*: ``opened`` (what each opened file holds), ``contained_text_bytes``
+        (text in the archives and documents, opened or extrapolated by format from the
+        opened ones), ``scanned_bytes`` (documents without a text layer), ``unopened_bytes``
+        and ``text_exact``. Returns the text samples found, weighted by their file's size.
+        """
+        config = ctx.config.extraction
+        if not containers:
+            return []
+        if not config.enabled or not config.max_files:
+            data["unopened_bytes"] = sum(size for _name, _url, size in containers) or None
+            data["unopened_formats"] = sorted({_extension(name) for name, _url, _size in containers})[:5]
+            return []
+
+        fetch, extract, limits = self._opener(ctx, purpose)
+        # Files in the wanted languages first (*prefer*), then the largest.
+        openable = sorted((c for c in containers if container_kind(c[0])), key=lambda c: (c[0] not in prefer, -c[2]))
         chosen = openable[: config.max_files]
         opened: list[OpenedFile] = []
         for name, link, size in chosen:
@@ -461,8 +693,10 @@ class ContentProbe(Probe):
         }
         artifacts: list[ArtifactRef | None] = [ctx.landing_artifact]
         samples: list[Sample] = []
-        if self.params.hf_rows_api and self.params.max_samples > 0 and sizes:
-            preferred = self._preferred(ctx)
+        preferred = self._preferred(ctx)
+        if self.params.hf_tree and not by_language:
+            await self._huggingface_tree(ctx, repo, preferred, data, artifacts, samples)
+        if self.params.hf_rows_api and self.params.max_samples > 0 and sizes and not samples:
             wanted: str | None = next(
                 (
                     str(c)

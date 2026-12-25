@@ -211,6 +211,14 @@ verification:
             message: >-
               Possibly an official work (laws, regulations, circulars, court decisions) whose
               reproduction is free under FSEK art. 31; legal review required.
+          # A host whose robots.txt comments or llms.txt restrict bulk collection (DergiPark:
+          # "not for bulk harvesting, crawling or archiving") fails usage_rights. Once its
+          # operator has agreed to a collection (a data dump, an agreed rate), record it here:
+          # - name: dergipark_agreement
+          #   when: "source.host == 'dergipark.org.tr'"
+          #   status: warn
+          #   review: true
+          #   message: Collection agreed with the operator (reference); check the licence of each journal.
     - id: official_works
       plugin: rule
       description: Flags official works (FSEK art. 31) for legal review.

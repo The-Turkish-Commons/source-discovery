@@ -8,10 +8,11 @@ from typing import Any, ClassVar
 from defusedxml import ElementTree
 from pydantic import Field
 
+from source_discovery.core.languages import sibling_languages, tag_language
 from source_discovery.core.models import EvidenceDraft
 from source_discovery.core.plugin import Params
 from source_discovery.core.urls import origin_of
-from source_discovery.verification.base import Probe, ProbeContext
+from source_discovery.verification.base import Probe, ProbeContext, path_language
 
 
 def _local(tag: str) -> str:
@@ -31,21 +32,58 @@ def parse_sitemap(content: bytes) -> tuple[str, list[str], list[str]]:
 
 def parse_sitemap_details(content: bytes) -> tuple[str, list[str], list[str], bool]:
     """Like :func:`parse_sitemap`, plus whether it is a news sitemap (recent articles only)."""
+    kind, locations, lastmods, news, _languages = parse_sitemap_languages(content)
+    return kind, locations, lastmods, news
+
+
+def parse_sitemap_languages(content: bytes) -> tuple[str, list[str], list[str], bool, list[str | None]]:
+    """Like :func:`parse_sitemap_details`, plus the language of each location.
+
+    The language is the ``hreflang`` of the location's own ``xhtml:link`` alternate, or the
+    language its path starts with (``/tr/…``), else ``None``.
+    """
     root = ElementTree.fromstring(content)
     kind = _local(root.tag)
     locations: list[str] = []
     lastmods: list[str] = []
+    languages: list[str | None] = []
     news = False
     for child in root:
+        location: str | None = None
+        alternates: dict[str, str] = {}
         for element in child:
             name = _local(element.tag)
             if name == "loc" and element.text:
-                locations.append(element.text.strip())
+                location = element.text.strip()
             elif name == "lastmod" and element.text:
                 lastmods.append(element.text.strip())
             elif name == "news":
                 news = True
-    return kind, locations, lastmods, news
+            elif name == "link" and element.get("hreflang") and element.get("href"):
+                alternates[str(element.get("href")).strip()] = str(element.get("hreflang"))
+        if location is None:
+            continue
+        locations.append(location)
+        tag = alternates.get(location)
+        languages.append(tag_language(tag) if tag else path_language(location))
+    return kind, locations, lastmods, news, languages
+
+
+def _language_shares(
+    pages: dict[str, int], page_total: int, children: dict[str, int], child_total: int, *, min_pages: int = 20
+) -> tuple[dict[str, float], str | None]:
+    """Share of each language among a multilingual site's pages, from its sitemaps.
+
+    Child sitemaps per language (an index listing sitemap-tr.xml and sitemap-en.xml) are
+    counted when most children name a language: the sampled children may all be in one
+    language. Otherwise the languages of the sampled page URLs count, when most of them
+    have one. A site with one language, or without language sections, has no shares.
+    """
+    if child_total and len(children) >= 2 and sum(children.values()) >= 0.5 * child_total:
+        return {code: count / child_total for code, count in children.items()}, "sitemap names"
+    if page_total >= min_pages and len(pages) >= 2 and sum(pages.values()) >= 0.5 * page_total:
+        return {code: count / page_total for code, count in pages.items()}, "page URLs"
+    return {}, None
 
 
 def _int_header(value: str | None) -> int | None:
@@ -118,6 +156,9 @@ class VolumeProbe(Probe):
         is_index = False
         news_sitemaps = 0
         visited: set[str] = set()
+        # Languages of the listed pages and of the child sitemaps (sitemap-tr.xml, /en/sitemap.xml).
+        page_languages: dict[str, int] = {}
+        child_languages: dict[str, int] = {}
         while queue and len(checked) < self.params.max_sitemaps:
             url = queue.pop(0)
             if url in visited:
@@ -132,7 +173,7 @@ class VolumeProbe(Probe):
             if content[:2] == b"\x1f\x8b":
                 content = _gunzip(content, self.params.max_sitemap_bytes)
             try:
-                kind, locations, mods, news = parse_sitemap_details(content)
+                kind, locations, mods, news, languages = parse_sitemap_languages(content)
             except Exception as exc:  # malformed XML, entities rejected by defusedxml …
                 entry["error"] = f"unparseable sitemap: {type(exc).__name__}"
                 continue
@@ -146,8 +187,16 @@ class VolumeProbe(Probe):
                 is_index = True
                 child_total += len(locations)
                 queue.extend(locations)
+                named = sibling_languages(locations)
+                for location in locations:
+                    code = path_language(location) or next(iter(named.get(location) or []), None)
+                    if code:
+                        child_languages[code] = child_languages.get(code, 0) + 1
             else:
                 url_count += len(locations)
+                for code in languages:
+                    if code:
+                        page_languages[code] = page_languages.get(code, 0) + 1
                 if is_index:
                     child_seen += 1
             if url in defaults:
@@ -197,6 +246,17 @@ class VolumeProbe(Probe):
             "estimated_text_bytes": estimated_text,
             "estimated_tokens": round(best_bytes * self.params.tokens_per_byte) if best_bytes else None,
         }
+        shares, languages_from = _language_shares(page_languages, url_count, child_languages, child_total)
+        if shares:
+            data["by_language"] = {
+                code: {
+                    "share": round(share, 4),
+                    "urls": round((estimated_urls or 0) * share),
+                    "bytes": round(best_bytes * share) if best_bytes else 0,
+                }
+                for code, share in sorted(shares.items(), key=lambda kv: -kv[1])[:40]
+            }
+            data["languages_from"] = languages_from
         data["scope"] = "site"
         data["text_bytes"] = estimated_text
         data["platform"] = platform

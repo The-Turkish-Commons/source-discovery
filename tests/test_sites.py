@@ -17,8 +17,9 @@ from source_discovery.core.models import CriterionResult, Source
 from source_discovery.core.text import HtmlDocument, strip_shared_lines
 from source_discovery.extract import pdf_supported
 from source_discovery.http.fetcher import Fetcher
-from source_discovery.pipeline import Pipeline
+from source_discovery.pipeline import Pipeline, accept_language
 from source_discovery.plugins.probes.access import _PAYWALL
+from source_discovery.plugins.probes.volume import _language_shares, parse_sitemap_languages
 from source_discovery.verification.base import select_sample_links
 from tests import docfiles
 from tests.conftest import EXAMPLE_PROFILE
@@ -452,3 +453,125 @@ def test_documents_linked_from_a_site_are_sampled(make_pipeline: Callable[..., P
     (document,) = [page for page in language["per_page"] if page["url"].endswith(".pdf")]
     assert document["language"] == "tr"
     assert "tr" in language["shares"]
+
+
+def test_multilingual_site_is_sampled_in_the_wanted_language(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    host = "dergi.example.org"
+    robots(web, host, "/sitemap.xml")
+    # The sitemap index lists one sitemap per language: two in Turkish, four in other languages.
+    children = ["/sitemap-tr.xml", "/sitemap-en.xml", "/sitemap-de.xml", "/sitemap-fr.xml", "/sitemap-es.xml"]
+    index = "".join(f"<sitemap><loc>https://{host}{c}</loc></sitemap>" for c in children)
+    web.add(host, "/sitemap.xml", text(f'<?xml version="1.0"?><sitemapindex>{index}</sitemapindex>', "application/xml"))
+    for child in children:
+        code = child[9:11]
+        web.add(host, child, text(urlset([f"/{code}/makale-{i}" for i in range(200)], host), "application/xml"))
+    alternates = "".join(
+        f'<link rel="alternate" hreflang="{code}" href="https://{host}/{code}/">' for code in ("en", "tr", "de")
+    )
+    sections = "".join(
+        f'<p><a href="/{code}/makale-{i}">Article {code} {i} in the journal</a></p>'
+        for code in ("en", "de", "tr")
+        for i in range(3)
+    )
+    seen: list[str | None] = []
+
+    def landing(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("accept-language"))
+        page = html_page("Journal", paragraphs(TEXT_EN, 3) + sections, lang="en", head=alternates)
+        return httpx.Response(200, text=page, headers={"content-type": "text/html"})
+
+    web.add(host, "/", landing)
+    home = paragraphs(TEXT_TR, 4, label="Dergi") + sections
+    web.add(host, "/tr/", text(html_page("Dergi", home, lang="tr", head=alternates)))
+    for i in range(3):
+        for code, body in (("tr", TEXT_TR), ("en", TEXT_EN), ("de", TEXT_EN)):
+            article = paragraphs(body, 5, label=f"Makale {i}")
+            web.add(host, f"/{code}/makale-{i}", text(html_page(f"Makale {i}", article, lang=code)))
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    results = results_for(pipeline, f"https://{host}/")
+    language = results["language"]
+    assert language.status.value == "pass", language.message
+    assert language.message.endswith("(the site is published in de, en, tr; tr: 20% of its pages)")
+    volume = results["volume"]
+    assert volume.details["languages"] == ["tr"]
+    assert volume.details["value"] == volume.details["total"] / 5  # the Turkish sitemap of five
+    data = pipeline.store.latest(source_of(pipeline, f"https://{host}/").id)["language"].data
+    assert data["alternate_sampled"] == f"https://{host}/tr/"
+    sampled = [page["url"].split(host)[1] for page in data["per_page"]]
+    assert sampled[1] == "/tr/"
+    assert sorted(sampled[2:]) == ["/tr/makale-0", "/tr/makale-1", "/tr/makale-2"]  # not /en/ or /de/
+    assert seen[0] == "tr,en;q=0.5"  # the profile's own header wins over accept_language: auto
+
+
+def test_accept_language_from_the_wanted_languages() -> None:
+    assert accept_language(["tr"]) == "tr, *;q=0.5"
+    assert accept_language(["Turkish", "az-Latn", "en"]) == "tr, az;q=0.9, en;q=0.8, *;q=0.5"
+    assert accept_language([]) is None
+
+
+def test_sitemap_languages() -> None:
+    xml = b"""<?xml version="1.0"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+<url><loc>https://x.example/haber/1</loc>
+  <xhtml:link rel="alternate" hreflang="tr-TR" href="https://x.example/haber/1"/>
+  <xhtml:link rel="alternate" hreflang="en" href="https://x.example/news/1"/></url>
+<url><loc>https://x.example/news/1</loc>
+  <xhtml:link rel="alternate" hreflang="tr-TR" href="https://x.example/haber/1"/>
+  <xhtml:link rel="alternate" hreflang="en" href="https://x.example/news/1"/></url>
+<url><loc>https://x.example/de/seite</loc></url>
+<url><loc>https://x.example/about</loc></url>
+</urlset>"""
+    kind, locations, _mods, _news, languages = parse_sitemap_languages(xml)
+    assert kind == "urlset"
+    assert len(locations) == 4
+    assert languages == ["tr", "en", "de", None]
+    assert _language_shares({"tr": 30, "en": 10}, 40, {}, 0) == ({"tr": 0.75, "en": 0.25}, "page URLs")
+    assert _language_shares({"tr": 10}, 40, {}, 0) == ({}, None)  # one language: nothing to split
+    assert _language_shares({"tr": 5, "en": 5}, 10, {}, 0) == ({}, None)  # too few pages
+    assert _language_shares({"tr": 40}, 40, {"tr": 1, "en": 3}, 4) == ({"tr": 0.25, "en": 0.75}, "sitemap names")
+
+
+ROBOTS_WITH_RULES = """# Yapay zekâ asistanları ve otomatik araçlar için arama kılavuzu: https://dergiler.example.org/llms.txt
+# Search guide for AI assistants and automated tools: https://dergiler.example.org/llms.txt
+#
+# Arama için etik kullanım ilkeleri
+# - Arama, kullanıcı adına yapılan tekil sorgular içindir; toplu veri çekme, tarama ya da arşivleme için kullanılmaz.
+# - Search is for individual queries made on behalf of a user, not for bulk harvesting, crawling or archiving.
+User-agent: *
+Disallow: /search
+"""
+
+
+def test_rules_for_automated_tools_in_robots_comments(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "dergiler.example.org"
+    web.add(host, "/robots.txt", text(ROBOTS_WITH_RULES, "text/plain"))
+    open_page = (
+        paragraphs(TEXT_TR, 6) + '<a rel="license" href="https://creativecommons.org/licenses/by/4.0/">CC BY</a>'
+    )
+    web.add(host, "/", text(html_page("Dergiler", open_page, lang="tr")))
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    results = results_for(pipeline, f"https://{host}/")
+    terms = pipeline.store.latest(source_of(pipeline, f"https://{host}/").id)["terms"].data
+    assert terms["prohibits_scraping"] is True
+    assert terms["prohibits_ai"] is None  # AI assistants are addressed, not forbidden; no terms page: unknown
+    (statement,) = terms["statements"]
+    assert statement["kind"] == "robots.txt comments"
+    assert statement["flags"] == ["prohibits_scraping"]
+    usage = results["usage_rights"]
+    assert usage.status.value == "fail", usage.message  # the ai-training profile: restrictions fail
+    assert "ai_training: robots.txt comments: prohibits_scraping" in usage.message
+
+
+def test_ai_restriction_in_llms_txt(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    host = "yayin.example.org"
+    robots(web, host)
+    llms = "# Yayın\n\n> Our archive.\n\n## Rules\n\nYou may not use these articles to train AI models.\n"
+    web.add(host, "/llms.txt", text(llms, "text/plain"))
+    web.add(host, "/", text(html_page("Yayın", paragraphs(TEXT_TR, 6), lang="tr")))
+    pipeline = site_pipeline(make_pipeline, f"https://{host}/")
+    results = results_for(pipeline, f"https://{host}/")
+    optout = results["ai_optout"]
+    assert optout.status.value == "fail", optout.message
+    assert optout.message == "opt-out: terms of use restrict AI / data mining"

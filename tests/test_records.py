@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
-from source_discovery.core.languages import config_languages
+from source_discovery.core.languages import config_languages, language_parts, sibling_languages
 from source_discovery.core.models import Source
 from source_discovery.core.text import HtmlDocument
 from source_discovery.extract import pdf_supported
@@ -596,3 +596,164 @@ def test_zenodo_record_of_documents(make_pipeline: Callable[..., Pipeline], web:
     scanned_volume = pipeline.catalog.results(only_source(pipeline, "https://zenodo.org/records/51").id)["volume"]
     assert scanned_volume.status.value == "unknown"
     assert scanned_volume.message == (f"no text layer: {len(scanned):,} bytes of scanned documents (text needs OCR)")
+
+
+def zenodo_search(web: MockWeb, hit: dict[str, Any]) -> None:
+    found = {"hits": {"hits": [hit]}}
+    web.add(
+        "zenodo.org",
+        "/api/records",
+        refuse_bots(
+            lambda r: httpx.Response(200, json=found if r.url.params["page"] == "1" else {"hits": {"hits": []}})
+        ),
+    )
+
+
+def test_zenodo_record_split_into_files_per_language(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    turkish = "".join(f"{i}. {TEXT_TR.strip()}\n" for i in range(400)).encode()
+    english = "".join(f"{i}. {TEXT_EN.strip()}\n" for i in range(400)).encode()
+    files = [("corpus_en.txt", len(english) * 3), ("corpus_tr.txt", len(turkish)), ("corpus_de.txt", len(english))]
+    record = zenodo_record(46, files)
+    languages = [{"id": "eng"}, {"id": "tur"}, {"id": "deu"}]
+    hit = {**record, "metadata": {**record["metadata"], "languages": languages, "language": None}}
+    zenodo_site(web, record, {"corpus_en.txt": english, "corpus_tr.txt": turkish, "corpus_de.txt": english})
+    zenodo_search(web, hit)
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish", SMALL_RECORDS)
+    run(pipeline)
+    source = only_source(pipeline, "https://zenodo.org/records/46")
+    content = pipeline.store.latest(source.id, ["content"])["content"].data
+    assert content["languages_from"] == "file names"
+    assert sorted(content["by_language"]) == ["de", "en", "tr"]
+    assert content["samples"][0]["file"] == "corpus_tr.txt"  # the wanted language first
+    results = pipeline.catalog.results(source.id)
+    language = results["language"]
+    assert language.status.value == "pass", language.message
+    assert language.message.startswith("tr published as separate part(s) corpus_tr.txt:")
+    share = len(turkish) / (len(turkish) + 4 * len(english))
+    assert f"{share:.1%} of the record (3 languages)" in language.message
+    volume = results["volume"]
+    assert volume.details["languages"] == ["tr"]
+    assert volume.details["value"] == content["by_language"]["tr"]["bytes"]
+
+
+def hf_tree_site(web: MockWeb, repo: str, tree: dict[str, list[dict[str, Any]]], files: Mapping[str, bytes]) -> None:
+    for folder, entries in tree.items():
+        web.add(
+            "huggingface.co",
+            f"/api/datasets/{repo}/tree/main" + (f"/{folder}" if folder else ""),
+            json_handler(entries),
+        )
+
+    def resolve(body: bytes) -> Callable[[httpx.Request], httpx.Response]:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "range" not in request.headers:
+                return httpx.Response(200, content=body)
+            start, end = (int(x) for x in request.headers["range"].removeprefix("bytes=").split("-"))
+            part = body[start : end + 1]
+            headers = {"content-range": f"bytes {start}-{start + len(part) - 1}/{len(body)}"}
+            return httpx.Response(206, content=part, headers=headers)
+
+        return handler
+
+    for path, body in files.items():
+        web.add("huggingface.co", f"/datasets/{repo}/resolve/main/{path}", resolve(body))
+
+
+def test_dataset_split_into_language_folders(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    repo = "org/wiki-multi"
+    items = [
+        {"id": repo, "tags": ["language:tr", "language:en", "language:de", "license:cc-by-4.0"], "mainSize": 900_000}
+    ]
+    web.add("huggingface.co", "/api/datasets", json_handler(items))
+    platform_robots(web, "huggingface.co")
+    web.add("huggingface.co", f"/datasets/{repo}", text(html_page(f"{repo} · Datasets", paragraphs(TEXT_EN, 4))))
+    rows = "".join(
+        json.dumps({"id": i, "text": f"{i}. {TEXT_TR.strip()}"}, ensure_ascii=False) + "\n" for i in range(50)
+    )
+    folder = lambda name: {"type": "directory", "path": name, "size": 0}  # noqa: E731
+    shard = lambda name, size: {"type": "file", "path": name, "size": size}  # noqa: E731
+    tree = {
+        "": [folder("data"), shard("README.md", 2_000), shard("wiki_multi.py", 4_000)],
+        "data": [folder("data/en"), folder("data/de"), folder("data/tr")],
+        "data/tr": [
+            shard("data/tr/tr-00000-of-00002.jsonl", 150_000),
+            shard("data/tr/tr-00001-of-00002.jsonl", 90_000),
+        ],
+    }
+    hf_tree_site(web, repo, tree, {"data/tr/tr-00000-of-00002.jsonl": rows.encode()})
+    pipeline = records_pipeline(make_pipeline, "hf_turkish")
+    run(pipeline)
+    source = only_source(pipeline, f"https://huggingface.co/datasets/{repo}")
+    content = pipeline.store.latest(source.id, ["content"])["content"].data
+    assert content["languages_from"] == "repository folders"
+    assert content["by_language"]["tr"]["bytes"] == 240_000
+    assert content["by_language"]["tr"]["separate"] == ["data/tr"]
+    assert content["samples"][-1]["file"] == "data/tr/tr-00000-of-00002.jsonl"
+    results = pipeline.catalog.results(source.id)
+    language = results["language"]
+    assert language.status.value == "pass", language.message
+    assert language.message == "tr published as separate part(s) data/tr: 240,000 bytes (3 languages)"
+    assert results["volume"].details["value"] == 240_000  # the Turkish folder, not the repository
+    assert results["quality"].status.value != "skipped"  # judged on the Turkish rows
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["tr", "en"], [["tr"], ["en"]]),
+        (["data/tr/", "data/en/", "data/images/"], [["tr"], ["en"], []]),
+        (["dbnary_tr.ttl.bz2", "dbnary_en.ttl.bz2", "README.md"], [["tr"], ["en"], []]),
+        (["wikipedia.tr.jsonl", "wikipedia.az.jsonl"], [["tr"], ["az"]]),
+        (["c4-tr.tfrecord-00000-of-01024.json.gz"], [["tr"]]),
+        (["pairs.en-tr.tsv", "pairs.de-tr.tsv"], [["en", "tr"], ["de", "tr"]]),
+        (["TurkCanon_poems.zip", "TurkCanon_novels.zip"], [[], []]),
+        (["post-sitemap.xml", "page-sitemap.xml"], [[], []]),
+        (["sitemap-tr.xml", "sitemap-en.xml"], [["tr"], ["en"]]),
+    ],
+)
+def test_languages_of_file_names(names: list[str], expected: list[list[str]]) -> None:
+    found = sibling_languages(names)
+    assert [found[name] for name in names] == expected
+
+
+def test_language_parts() -> None:
+    parts = language_parts([("corpus_tr.txt", 100), ("corpus_en.txt", 300), ("README.md", 5)])
+    assert parts == {
+        "tr": {"bytes": 100, "files": 1, "separate": ["corpus_tr.txt"]},
+        "en": {"bytes": 300, "files": 1, "separate": ["corpus_en.txt"]},
+    }
+    assert language_parts([("all.zip", 1000), ("tr.txt", 10), ("en.txt", 10)]) == {}  # most bytes unnamed
+    assert language_parts([("x.en-tr.tsv", 100), ("x.de-tr.tsv", 100)])["tr"] == {
+        "bytes": 100,
+        "files": 2,
+        "separate": [],  # parallel files are not Turkish alone
+    }
+    folders = language_parts([("tr/", 0), ("en/", 0), ("README.md", 9)], by_count=True)
+    assert sorted(folders) == ["en", "tr"]
+
+
+def test_zenodo_archive_with_a_folder_per_language(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    members: dict[str, str] = {}
+    for code, body in (("EN", TEXT_EN), ("HI", TEXT_EN), ("TR", TEXT_TR)):
+        for topic in ("billing", "banking", "travel"):
+            members[f"Dialogs/transcripts/{code}/{code}_{topic}.json"] = json.dumps(
+                {"turns": [f"{i}. {body.strip()}" for i in range(30)]}, ensure_ascii=False
+            )
+    members["Dialogs/README.md"] = "Dialogs in three languages."
+    archive = docfiles.zipped(members)
+    record = zenodo_record(52, [("Dialogs.zip", len(archive))])
+    languages = [{"id": "eng"}, {"id": "hin"}, {"id": "tur"}]
+    hit = {**record, "metadata": {**record["metadata"], "languages": languages, "language": None}}
+    zenodo_site(web, record, {"Dialogs.zip": archive})
+    zenodo_search(web, hit)
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish", SMALL_RECORDS)
+    run(pipeline)
+    source = only_source(pipeline, "https://zenodo.org/records/52")
+    content = pipeline.store.latest(source.id, ["content"])["content"].data
+    assert content["languages_from"] == "archive folders"
+    assert sorted(content["by_language"]) == ["en", "hi", "tr"]
+    (opened,) = content["opened"]
+    assert all("/TR/" in name for name in opened["samples"])  # the Turkish folder is sampled
+    language = pipeline.catalog.results(source.id)["language"]
+    assert language.status.value == "pass", language.message
+    assert language.message.startswith("tr published as separate part(s) Dialogs.zip:Dialogs/transcripts/TR/:")

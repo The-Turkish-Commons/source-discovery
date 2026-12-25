@@ -22,7 +22,7 @@ from urllib.parse import unquote, urlsplit
 from source_discovery.config.schema import HttpConfig, VerificationConfig
 from source_discovery.core.errors import SourceDiscoveryError
 from source_discovery.core.knowledge import KnowledgeBase
-from source_discovery.core.languages import known_language
+from source_discovery.core.languages import known_language, normalize_languages, tag_language
 from source_discovery.core.models import (
     ArtifactRef,
     CriterionResult,
@@ -100,6 +100,25 @@ def _skip_link(url: str) -> bool:
 
 
 _DOCUMENT_PATH = re.compile(r"\.(?:pdf|docx|odt|epub|rtf)$", re.IGNORECASE)
+_LANGUAGE_SEGMENT = re.compile(r"^/([A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})?)(?:/|$)")
+
+
+def language_alternates(document: HtmlDocument) -> dict[str, str]:
+    """The page's versions in other languages: ``{language: URL}`` from ``hreflang`` links."""
+    found: dict[str, str] = {}
+    for link in document.links_with_rel("alternate"):
+        tag = (link.get("hreflang") or "").strip()
+        url = document.absolute(link.get("href"))
+        code = tag_language(tag) if tag and tag.lower() != "x-default" else None
+        if code and url and code not in found:
+            found[code] = url
+    return found
+
+
+def path_language(url: str) -> str | None:
+    """The language of a URL's first path segment (``/tr/…``, ``/en-us/…``), if it names one."""
+    match = _LANGUAGE_SEGMENT.match(urlsplit(url).path)
+    return tag_language(match.group(1)) if match else None
 
 
 def select_document_links(document: HtmlDocument, count: int, within: list[str] | None = None) -> list[tuple[str, str]]:
@@ -194,12 +213,18 @@ def _within(path: str, segments: list[str]) -> bool:
     return any(parts[i : i + size] == segments for i in range(len(parts) - size + 1))
 
 
-def select_sample_links(document: HtmlDocument, count: int, within: list[str] | None = None) -> list[str]:
+def select_sample_links(
+    document: HtmlDocument, count: int, within: list[str] | None = None, languages: Iterable[str] = ()
+) -> list[str]:
     """Deterministically choose internal content links for sampling.
 
     With *within* (see :func:`record_segments`) only links that belong to the record
-    are considered: on a data platform, the other links lead to unrelated records.
+    are considered: on a data platform, the other links lead to unrelated records. With
+    *languages*, links into a section in one of them (``/tr/…``) are preferred and links
+    into a section in another language (``/en/…``) avoided: a multilingual site is
+    sampled in the wanted language.
     """
+    wanted = set(languages)
     if count <= 0 or not document.base_url:
         return []
     base = document.base_url
@@ -220,6 +245,10 @@ def select_sample_links(document: HtmlDocument, count: int, within: list[str] | 
         if within is not None and not _within(path, within):
             continue
         preference = 0
+        if wanted:
+            section = path_language(url)
+            if section is not None:
+                preference += 4 if section in wanted else -4
         if not anchor.in_footer:
             preference += 2
         if len(anchor.text.split()) >= 3:
@@ -453,10 +482,17 @@ class ProbeContext:
                     else (landing.text() if (landing.media_type or "").startswith("text/") else "")
                 )
                 samples.append(Sample(landing.final_url, landing, document, text, self.landing_artifact))
-            if document is not None and wanted > 0:
+            languages = normalize_languages(self.variables.get("languages") or [])
+            links_from = document
+            if document is not None and languages and landing is not None:
+                alternate = await self._wanted_alternate(document, landing.final_url, languages)
+                if alternate is not None:
+                    samples.append(alternate)
+                    links_from = alternate.document or document
+            if links_from is not None and wanted > 0:
                 within = record_segments(self.source.uri) if record else None
                 seen = {sample.url.rstrip("/") for sample in samples}
-                for url in select_sample_links(document, wanted, within=within):
+                for url in select_sample_links(links_from, wanted, within=within, languages=languages):
                     result, ref = await self.fetch(url, archive=self.config.store_bodies)
                     if not result.ok or not result.is_html or result.final_url.rstrip("/") in seen:
                         continue  # redirected back to a page we already have, e.g. the landing page
@@ -473,6 +509,23 @@ class ProbeContext:
             self.scratch["samples"] = samples
             self.scratch["samples_count"] = wanted
             return samples
+
+    async def _wanted_alternate(self, document: HtmlDocument, url: str, languages: list[str]) -> Sample | None:
+        """The landing page's version in a wanted language, when the landing page is in another one."""
+        alternates = language_alternates(document)
+        self.scratch["alternates"] = alternates
+        page_language = known_language(document.lang) if document.lang else None
+        if page_language in languages:
+            return None
+        target = next((alternates[code] for code in languages if code in alternates), None)
+        if target is None or target.rstrip("/") == url.rstrip("/"):
+            return None
+        result, ref = await self.fetch(target, archive=self.config.store_bodies)
+        if not result.ok or not result.is_html:
+            return None
+        self.scratch["alternate_sampled"] = result.final_url
+        page = HtmlDocument(result.text(), base_url=result.final_url)
+        return Sample(result.final_url, result, page, page.main_text(), ref)
 
     async def _document_samples(self, pages: list[HtmlDocument], within: list[str] | None) -> list[Sample]:
         """The text of documents (PDF, Word …) the sampled pages link to: often the content itself."""

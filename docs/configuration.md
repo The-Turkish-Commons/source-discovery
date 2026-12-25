@@ -123,6 +123,7 @@ holds `catalog.sqlite`, `evidence/` and `reports/`.
 | `api_user_agent` | the user agent without `Bot` (`SourceDiscovery/<version> (…)`) | User-Agent of API requests (discovery back-ends, platform APIs): documented programmatic interfaces, not crawling; some APIs (Zenodo, DOAJ) refuse agents containing "Bot" |
 | `contact` | none | appended to the User-Agent (`; contact`); please set it |
 | `robots_agent` | `SourceDiscoveryBot` | product token matched against robots.txt groups |
+| `accept_language` | `auto` | `Accept-Language` header: `auto` builds it from `vars.languages` (`tr` → `tr, *;q=0.5`), so that sites negotiating the language serve the wanted one; `null` or `""` sends none. An `Accept-Language` in `headers` wins |
 | `respect_robots` | `true` | obey robots.txt for verification fetches; disable only for your own sites |
 | `respect_robots_for_apis` | `false` | also apply robots.txt to documented discovery APIs |
 | `respect_crawl_delay`, `max_crawl_delay` | `true`, `30` | honour `Crawl-delay` up to this many seconds |

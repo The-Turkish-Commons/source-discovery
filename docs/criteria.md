@@ -46,7 +46,7 @@ The parameter tables of every probe and criterion are in
 | `content` | `content` | Records on data platforms: text samples and sizes of the record itself — Internet Archive text files (`_djvu.txt`), Hugging Face configuration sizes per language (dataset viewer or card) and first rows, Zenodo text files (plain text, CSV, JSON Lines, XML, linked data …, read through the files API) and its archives and documents, opened (see below) |
 | `access` | `access` | APIs, OAI-PMH, CKAN, bulk downloads, git repositories, feeds, sitemaps; login walls, paywalls, CAPTCHAs/bot challenges, JavaScript-only pages, HTTPS |
 | `privacy` | `privacy` | Counts and density of personal-data matches (validated where possible), masked examples, privacy policy link, user-generated content signals |
-| `terms` | `terms` | Terms / legal pages and the sentences that restrict or permit AI use, scraping, reproduction or commercial use, and attribution requirements |
+| `terms` | `terms` | Terms / legal pages and the sentences that restrict or permit AI use, scraping, reproduction or commercial use, and attribution requirements; also what the host tells automated tools in the comments of its robots.txt and in its `/llms.txt` (`statements`) |
 | `tdmrep` | `tdmrep` | W3C TDMRep reservation from `/.well-known/tdmrep.json`, `tdm-reservation` / `tdm-policy` headers and meta tags |
 | `ai_txt` | `ai_txt` | Spawning `ai.txt` rules, reduced to "text / images reserved" plus the reserved patterns |
 | `rsl` | `rsl` | RSL 1.0 licence documents (from robots.txt `License:`, `<link rel="license" type="application/rsl+xml">` or headers): permitted / prohibited usages, payment terms |
@@ -203,12 +203,16 @@ the kinds listed in `catalog_kinds` (`dataset`, `collection`, `document`, `repos
 `api`, `file`). They are judged, in this order, by:
 
 1. **sizes per language** (`content` evidence), when the record's parts are named after
-   languages — e.g. Hugging Face configurations `tr`, `tur_Latn`, `20231101.tr`, `en-tr`
-   (a pair counts half for each language) — and those parts make up at least
+   languages — Hugging Face configurations `tr`, `tur_Latn`, `20231101.tr`, `en-tr` (a
+   pair counts half for each language); folders or files of a Hugging Face repository
+   (`data/tr/`, `wikipedia.tr.jsonl`) when its configurations name no language; files of
+   a Zenodo record (`corpus_tr.zip`, `dbnary_tr.ttl.bz2`); folders or files inside an
+   opened archive (`Dialogs.zip:Dialogs/TR/`) — and those parts make up at least
    `min_sized_share` of the record. With `separable_parts` (default) a record that
-   publishes a wanted language as a part of its own passes with score 1: that part can
-   be collected on its own, and the volume criterion's `languages` counts only it.
-   Otherwise the share of the wanted languages applies to `min_share` / `warn_share`;
+   publishes a wanted language as a part of its own passes with score 1, whether its
+   other parts are sized or not: that part can be collected on its own, and the volume
+   criterion's `languages` counts only it. Otherwise the share of the wanted languages
+   applies to `min_share` / `warn_share`;
 2. **the record's content** (`content` samples: an archived book's text, a dataset's first
    rows), detected like a page's text;
 3. **the languages declared** in the catalogue metadata (language tags, language fields).
@@ -222,7 +226,15 @@ record in a wanted language. When the sample is in another language and the cata
 declares several languages including a wanted one, the catalogue decides (as in step 3)
 but the result is at most `warn`.
 
-Websites are always judged by their text.
+Websites are always judged by their text. **Multilingual sites** are sampled in the
+wanted languages where they publish them: when the landing page is in another language
+and lists a version in a wanted one (`<link rel="alternate" hreflang="tr">`), that
+version is sampled and its links followed; links into a section in a wanted language
+(`/tr/…`) are preferred and links into another language's section (`/en/…`) avoided.
+Requests carry an `Accept-Language` header built from `vars.languages`
+(`http.accept_language`). The message names the site's languages and, when its sitemaps
+show it, the share of its pages in the wanted languages ("the site is published in de,
+en, tr; tr: 20% of its pages").
 
 With less than `min_chars` of text and no catalogue declaration, the languages a page
 declares (`<html lang>`, metadata) give at most a warning; without any declaration the
@@ -285,7 +297,11 @@ text is too small but whose unopened files (old binary Office formats, 7z, rar �
 hold the rest is reported as `on_unknown` ("at least …", with the formats); a record
 none of whose files holds text (audio, images, code, archives of those) fails with "no
 text" and `details.no_text` (the Turkish Commons profile excludes such records). With `languages`, only the part of a record in those languages
-counts when its size is known per language. `metric` selects `text_bytes`, `pages` or
+counts when its size is known per language, and only the part of a multilingual site in
+those languages: its sitemaps give the share of pages per language, from the names of
+its child sitemaps (`sitemap-tr.xml`, `/tr/sitemap.xml`) when most of them name one,
+else from the sampled page URLs (`hreflang` alternates of each `<url>`, or a language
+path `/tr/…`). `metric` selects `text_bytes`, `pages` or
 `tokens`; the score grows logarithmically from `min` (below: `fail`) to `target`
 (score 1).
 
