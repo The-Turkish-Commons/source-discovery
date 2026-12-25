@@ -7,6 +7,7 @@ import html
 import json
 import re
 import time
+import tracemalloc
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -488,6 +489,37 @@ def test_markup_without_closing_brackets_is_read_in_linear_time() -> None:
     assert found is not None
     assert found.group(1) == "Merhaba &amp; dünya"
     assert _PRE.search("<preview>yok</preview>") is None
+
+
+def test_large_files_are_read_only_as_far_as_their_sample() -> None:
+    # A body of up to 16 MB was converted whole for its first 40,000 characters (150 MB and
+    # 2 s of the event loop), and a CSV of short cells took 20 s: its cells were added up
+    # again for every row.
+    sentence = "Türkiye'nin dağlık bölgelerinde yaşayan çiftçiler üzüm topluyor."
+    rows = [{"id": i, "metin": sentence} for i in range(60_000)]
+    bodies = {
+        "derlem.txt": f"{sentence}\n" * 60_000,
+        "derlem.xml": "".join(f"<s n='{i}'>{sentence}</s>\n" for i in range(60_000)),
+        "veri.jsonl": "\n".join(json.dumps(row, ensure_ascii=False) for row in rows),
+        "veri.json": json.dumps(rows, ensure_ascii=False),
+        "veri.csv": "id,metin\n" + "".join(f'{i},"{sentence}"\n' for i in range(60_000)),
+        "kelimeler.csv": "kelime,sıklık\n" + "".join(f"ev,{i}\n" for i in range(60_000)),
+        "sayfa.html": "<html><body>" + f"<p>{sentence}</p>" * 60_000 + "</body></html>",
+    }
+    for name, body in bodies.items():
+        tracemalloc.start()
+        started = time.perf_counter()
+        try:
+            text = file_text(name, body, max_chars=40_000)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert len(text) == 40_000, name
+        assert time.perf_counter() - started < 1, name
+        assert peak < 5_000_000, (name, peak)
+    # The items of a top-level JSON array are its rows, as the lines of JSON Lines (only
+    # its first 50 were read).
+    assert file_text("veri.json", bodies["veri.json"], max_chars=50_000).count(sentence) > 500
 
 
 def test_multilingual_zenodo_record_with_a_turkish_part(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
