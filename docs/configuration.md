@@ -193,7 +193,8 @@ Installed packages that declare entry points are found automatically; see
 
 Candidates are normalised (scheme and host case, IDNA, default ports, dot segments,
 fragments, `utm_*` and other tracking parameters) and de-duplicated; a source found by several discoverers keeps the
-provenance and the metadata claims of each.
+provenance and the metadata claims of each. A source that a discoverer finds again in later runs keeps the
+provenance of its first and its latest discovery by it.
 
 ### `verification`
 

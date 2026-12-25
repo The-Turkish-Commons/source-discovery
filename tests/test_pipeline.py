@@ -211,6 +211,19 @@ def test_older_reports_are_compressed(make_pipeline: Callable[..., Pipeline], we
     assert not list((plain.workspace / "out").rglob("*.gz"))
 
 
+def test_a_source_found_again_keeps_its_first_and_latest_discovery(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    # Each discovery added a row for every source it found again: a year of daily runs listed
+    # 365 discoveries per source and discoverer in every report.
+    pipeline = make_pipeline("default")
+    runs = [run(pipeline, stages=["discover"]).run.id for _ in range(4)]
+    for source in pipeline.catalog.sources():
+        found = pipeline.catalog.discoveries(source.id)
+        assert [p.run_id for p in found] == [runs[0], runs[-1]]
+        assert {p.discoverer for p in found} == {"seeds"}
+
+
 def test_default_profile(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
     pipeline = make_pipeline("default")
     assert pipeline.validate() == []

@@ -79,7 +79,9 @@ its source is verified again: verifying the 200 sources of the run above once mo
 55 MB. At the default `verification.max_sources` (200 per run), a daily run adds up to
 about 20 GB a year; a catalog of 1,000 sources verified again every 30 days
 (`verification.reverify_after`), about 3.5 GB. Plan the volume accordingly, or set
-`verification.store_bodies: false` to keep only evidence records.
+`verification.store_bodies: false` to keep only evidence records. Each discovery also
+archives the API responses it read, as evidence of where its candidates came from: about
+23 MB, 4 MB compressed, for the Turkish Commons profile (`discovery.store_responses`).
 
 Reports take about 55 KB per reported source for the newest run, most of it in the JSON
 and JSON Lines reports, which list every source. In older runs these two are compressed

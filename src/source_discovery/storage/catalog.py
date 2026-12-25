@@ -326,6 +326,14 @@ class Catalog:
                         isoformat(provenance.retrieved_at),
                     ),
                 )
+                # Found again by the same discoverer: its first discovery and its latest are kept.
+                # A daily run finds most sources again, and every report lists their discoveries.
+                db.execute(
+                    """DELETE FROM discoveries WHERE source_id = ? AND discoverer = ? AND id NOT IN (
+                           SELECT MIN(id) FROM discoveries WHERE source_id = ? AND discoverer = ?
+                           UNION SELECT MAX(id) FROM discoveries WHERE source_id = ? AND discoverer = ?)""",
+                    (source.id, provenance.discoverer) * 3,
+                )
         return stored, created
 
     def update_source_status(
