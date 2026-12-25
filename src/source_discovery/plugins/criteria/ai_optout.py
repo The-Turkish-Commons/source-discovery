@@ -12,6 +12,7 @@ from pydantic import Field
 
 from source_discovery.core.models import CriterionResult, Status
 from source_discovery.core.plugin import Params
+from source_discovery.http.fetcher import TRANSIENT_STATUSES
 from source_discovery.http.signals import ALLOW, DISALLOW, parse_aipref
 from source_discovery.verification.base import Criterion, CriterionContext
 
@@ -68,6 +69,17 @@ class AiOptOutCriterion(Criterion):
         found: list[dict[str, Any]] = []
         checked: list[str] = []
         unavailable: list[str] = []
+        page = ctx.data("page")
+        # The landing page as served: its headers and markup are where page-level opt-outs
+        # are. A page not fetched (an error, robots.txt unavailable) or standing in for the
+        # site (HTTP 5xx, a maintenance notice) shows none, which says nothing.
+        page_read = (
+            page is not None
+            and not page.get("error")
+            and not page.get("blocked_by_robots")
+            and page.get("status") not in TRANSIENT_STATUSES
+            and page.get("placeholder") != "maintenance"
+        )
 
         def note(signal: str, value: str, detail: str, kind: str) -> None:
             found.append({"signal": signal, "value": value, "detail": detail, "evidence": ctx.ids(kind)})
@@ -117,8 +129,7 @@ class AiOptOutCriterion(Criterion):
             unavailable.append("robots")
 
         if self.enabled("http_header"):
-            page = ctx.data("page")
-            if page is None:
+            if page is None or not page_read:
                 unavailable.append("page")
             else:
                 checked.append("http_header")
@@ -140,7 +151,7 @@ class AiOptOutCriterion(Criterion):
                     note("tdmrep", ALLOW, "TDM rights not reserved", "tdmrep")
         if self.enabled("noai_meta"):
             meta = ctx.data("html_meta")
-            if meta is None:
+            if meta is None or not page_read:
                 unavailable.append("html_meta")
             else:
                 checked.append("noai_meta")
@@ -171,7 +182,7 @@ class AiOptOutCriterion(Criterion):
                         note("rsl", ALLOW, "RSL permits ai-train", "rsl")
         if self.enabled("terms"):
             terms = ctx.data("terms")
-            if terms is None:
+            if terms is None or not page_read:  # the terms are found through the page's links
                 unavailable.append("terms")
             else:
                 checked.append("terms")
@@ -191,6 +202,18 @@ class AiOptOutCriterion(Criterion):
                 details=details,
                 evidence=cite,
                 message=f"opt-out: {message}",
+            )
+        # robots.txt and the landing page are where sites say no: not read, nothing is known.
+        # (A verification cut short keeps the earlier verdict instead.)
+        channels = (("robots.txt", "robots"), ("the landing page", "page"))
+        missed = [name for name, kind in channels if kind in unavailable]
+        if missed:
+            return self.result(
+                Status.UNKNOWN,
+                confidence=0.2,
+                details=details,
+                evidence=cite,
+                message=f"no opt-out signal found, but {' and '.join(missed)} could not be read",
             )
         if conditional:
             return self.result(

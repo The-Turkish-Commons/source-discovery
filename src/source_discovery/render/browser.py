@@ -174,8 +174,10 @@ class BrowserRenderer:
             page_result.html = await page.content()
         except PlaywrightTimeout:
             page_result.error = f"rendering took longer than {self.config.timeout:g} s"
+            page_result.error_kind = "timeout"
         except PlaywrightError as exc:
             page_result.error = f"browser error: {_first_line(exc, 300)}"
+            page_result.error_kind = "browser"
         finally:
             with contextlib.suppress(PlaywrightError):
                 await context.close()

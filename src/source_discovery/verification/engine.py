@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -21,9 +22,59 @@ from source_discovery.rules.expr import UNKNOWN
 from source_discovery.storage.catalog import TRANSIENT_PREFIX, Catalog
 from source_discovery.verification.base import Criterion, CriterionContext, Probe, ProbeContext
 
-__all__ = ["LazyProbes", "VerificationEngine", "VerificationOutcome", "VerificationStats"]
+__all__ = ["CutShort", "LazyProbes", "VerificationEngine", "VerificationOutcome", "VerificationStats", "cut_short"]
 
 logger = logging.getLogger(__name__)
+
+_DECIDED = (Status.PASS, Status.WARN, Status.FAIL)
+
+
+@dataclass(frozen=True)
+class CutShort:
+    """Why a verification could not gather what an earlier one may have."""
+
+    reason: str
+    retry: bool  # a temporary failure: verified again after ``retry_errors_after``
+
+
+def cut_short(evidence: Mapping[str, Evidence]) -> CutShort | None:
+    """Whether the verification of this evidence was cut short, and why.
+
+    So it was when the landing page could not be fetched for a temporary reason (a timeout,
+    a connection failure, HTTP 5xx or 429, robots.txt unavailable, a maintenance notice), or
+    when its text is written by scripts and the browser could not show it.
+    """
+    page = evidence.get("page")
+    if page is None:
+        return None
+    data = page.data
+    if page.is_error or data.get("error"):
+        if data.get("error_kind") in TRANSIENT_ERROR_KINDS:
+            return CutShort(str(data.get("error")), retry=True)
+        return None
+    if data.get("status") in TRANSIENT_STATUSES:
+        return CutShort(f"HTTP {data.get('status')}", retry=True)
+    if data.get("placeholder") == "maintenance":
+        return CutShort("maintenance page", retry=True)
+    render = data.get("render")
+    landing = render.get("landing") if isinstance(render, Mapping) else None
+    if isinstance(landing, Mapping) and landing.get("error"):
+        if landing.get("transient"):
+            return CutShort(str(landing["error"]), retry=True)
+        if landing.get("unavailable"):  # the browser cannot start: not the source's doing
+            return CutShort(str(landing["error"]), retry=False)
+    return None
+
+
+def _kept(earlier: CriterionResult, reason: str) -> CriterionResult:
+    """*earlier*, marked as kept by a verification cut short for *reason*."""
+    kept = earlier.details.get("kept")
+    message = kept.get("message") if isinstance(kept, Mapping) else None
+    message = message if isinstance(message, str) else earlier.message
+    short = reason if len(reason) <= 120 else reason[:119] + "…"
+    note = f"verdict of {earlier.evaluated_at:%Y-%m-%d}, not checked again: {short}"
+    details = {**earlier.details, "kept": {"message": message, "reason": reason}}
+    return earlier.model_copy(update={"message": f"{message} ({note})", "details": details})
 
 
 class LazyProbes(Mapping[str, Probe]):
@@ -302,11 +353,43 @@ class VerificationEngine:
                 continue
             _, skipped = self._static_skips(source)
             results = self.evaluate_criteria(source, evidence, skipped)
+            short = cut_short(evidence)
+            if short is not None:
+                results = self.keep_earlier(source, results, short)
             self.catalog.save_results(source.id, results.values(), run_id)
             stats.verified += 1
             for result in results.values():
                 stats.count(result)
         return stats
+
+    def keep_earlier(
+        self, source: Source, results: dict[str, CriterionResult], short: CutShort
+    ) -> dict[str, CriterionResult]:
+        """*results* of a verification cut short, with earlier verdicts where it left none.
+
+        A criterion it could not decide (unknown) keeps the stored verdict, if that is a
+        verdict (pass, warn or fail) and not older than ``keep_verdicts_for``: a licence or a
+        privacy problem found before is not forgotten because a page did not load this time.
+        The results about the failure itself (availability, robots: marked ``transient``)
+        are this verification's.
+        """
+        if self.config.keep_verdicts_for <= 0:
+            return results
+        earlier = self.catalog.results(source.id)
+        oldest = utcnow() - dt.timedelta(seconds=self.config.keep_verdicts_for)
+        merged = dict(results)
+        for criterion, result in results.items():
+            before = earlier.get(criterion)
+            if (
+                result.status is Status.UNKNOWN
+                and not result.details.get("transient")
+                and before is not None
+                and before.status in _DECIDED
+                and before.plugin == result.plugin
+                and before.evaluated_at >= oldest
+            ):
+                merged[criterion] = _kept(before, short.reason)
+        return merged
 
     async def run(self, sources: list[Source], run_id: str) -> VerificationStats:
         stats = VerificationStats()
@@ -331,17 +414,17 @@ class VerificationEngine:
                         source.id, status="error", last_error=f"{type(exc).__name__}: {exc}"
                     )
                     return
-                self.catalog.save_results(source.id, outcome.results.values(), run_id)
+                results = outcome.results
+                short = cut_short(outcome.evidence)
+                if short is not None:
+                    results = self.keep_earlier(source, results, short)
+                self.catalog.save_results(source.id, results.values(), run_id)
                 page = outcome.evidence.get("page")
                 error = None
                 if page is not None and (page.is_error or page.data.get("error")):
                     error = str(page.data.get("error"))
-                    if page.data.get("error_kind") in TRANSIENT_ERROR_KINDS:
-                        error = TRANSIENT_PREFIX + error
-                elif page is not None and page.data.get("status") in TRANSIENT_STATUSES:
-                    error = f"{TRANSIENT_PREFIX}HTTP {page.data.get('status')}"
-                elif page is not None and page.data.get("placeholder") == "maintenance":
-                    error = f"{TRANSIENT_PREFIX}maintenance page"
+                if short is not None and short.retry:
+                    error = TRANSIENT_PREFIX + short.reason
                 title = page.data.get("title") if page is not None and not page.is_error else None
                 self.catalog.update_source_status(
                     source.id,
@@ -352,7 +435,7 @@ class VerificationEngine:
                     title=title if isinstance(title, str) and title.strip() else None,
                 )
                 stats.verified += 1
-                for result in outcome.results.values():
+                for result in results.values():
                     stats.count(result)
 
         await asyncio.gather(*(one(s) for s in sources))

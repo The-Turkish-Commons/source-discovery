@@ -369,7 +369,9 @@ warning.
 
 * The engine refuses requests to loopback, private, link-local and reserved addresses,
   including after DNS resolution and on redirects, so a malicious page cannot make it
-  read the cloud metadata service (169.254.169.254) or internal hosts. Keep
+  read the cloud metadata service (169.254.169.254) or internal hosts. It connects to
+  the address it checked, so a name that answers differently the second time (DNS
+  rebinding) cannot lead it there either. Keep
   `http.block_private_networks: true`; list exceptions explicitly in
   `http.allow_private_hosts` (e.g. a SearXNG instance on localhost).
 * XML is parsed with entity expansion disabled, response bodies are size-capped, rule

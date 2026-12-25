@@ -459,7 +459,7 @@ class ProbeContext:
                     document = None
                     if result is not None and result.ok and result.is_html:
                         document = HtmlDocument(result.text(), base_url=result.final_url)
-                        document, ref = await self._maybe_render(result, document)
+                        document, ref = await self._maybe_render(result, document, landing=True)
                         if ref is not None:
                             self.scratch["landing_rendered_artifact"] = ref
                     self.scratch["document"] = document
@@ -473,6 +473,8 @@ class ProbeContext:
             return None
         summary = {key: state[key] for key in ("reason", "rendered", "error", "refused")}
         summary["pages"] = list(state["pages"]) if pages else len(state["pages"])
+        if "landing" in state:
+            summary["landing"] = dict(state["landing"])
         return summary
 
     def _render_reason(self, result: FetchResult, document: HtmlDocument) -> str | None:
@@ -489,9 +491,14 @@ class ProbeContext:
         return None
 
     async def _maybe_render(
-        self, result: FetchResult, document: HtmlDocument
+        self, result: FetchResult, document: HtmlDocument, *, landing: bool = False
     ) -> tuple[HtmlDocument, ArtifactRef | None]:
-        """The page as a browser shows it, when its text is written by scripts (``render``)."""
+        """The page as a browser shows it, when its text is written by scripts (``render``).
+
+        For the landing page (*landing*), how it went is kept apart (``landing`` of the render
+        state): when the browser could not show it, the verdicts that need its text are not
+        made this time (see ``cut_short``).
+        """
         reason = self._render_reason(result, document)
         if reason is None:
             return document, None
@@ -502,6 +509,8 @@ class ProbeContext:
             state["error"] = (
                 "rendering unavailable: install the 'render' extra and run 'playwright install --with-deps chromium'"
             )
+            if landing:
+                state["landing"] = {"rendered": False, "error": state["error"], "unavailable": True}
             return document, None
         if len(state["pages"]) >= self.config.render.max_pages:
             return document, None
@@ -509,6 +518,8 @@ class ProbeContext:
             page = await self.renderer.render(result.final_url)
         except RenderUnavailable as exc:
             state["error"] = f"rendering unavailable: {exc}"
+            if landing:
+                state["landing"] = {"rendered": False, "error": state["error"], "unavailable": True}
             return document, None
         state["pages"].append(page.summary())
         for item in page.blocked:
@@ -516,7 +527,12 @@ class ProbeContext:
                 state["refused"].setdefault(host_of(item["url"]) or item["url"][:60], item["reason"])
         if not page.ok:
             state["error"] = page.error or f"HTTP {page.status}"
+            if landing:
+                error = page.error or f"the browser got HTTP {page.status}"
+                state["landing"] = {"rendered": False, "error": error, "transient": page.transient}
             return document, None
+        if landing:
+            state["landing"] = {"rendered": True}
         state["rendered"] += 1
         ref = None
         if self.config.store_bodies:

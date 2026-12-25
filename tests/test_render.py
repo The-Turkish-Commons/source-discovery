@@ -19,10 +19,11 @@ from source_discovery.core.text import HtmlDocument
 from source_discovery.http.fetcher import Fetcher
 from source_discovery.pipeline import Pipeline
 from source_discovery.render import RenderedPage, RequestPolicy, looks_like_app_shell, render_note
+from source_discovery.render.proxy import _upstream_from_env
 from tests.conftest import EXAMPLE_PROFILE
 from tests.mockweb import TEXT_TR, MockWeb, html_page, no_sleep, paragraphs, public_resolver, text
 from tests.test_pipeline import EXTERNAL_DISCOVERERS
-from tests.test_sites import results_for, robots, site_pipeline, source_of, urlset
+from tests.test_sites import is_excluded, results_for, robots, site_pipeline, source_of, urlset
 
 SHELL = (
     '<!doctype html><html lang="tr"><head><title>Sözlük</title><script src="/static/app.js"></script></head>'
@@ -470,3 +471,76 @@ def test_unavailable_browser_is_reported(monkeypatch: pytest.MonkeyPatch) -> Non
     message = asyncio.run(render())
     assert message.startswith("the browser could not start")
     assert "playwright install --with-deps chromium" in message
+
+
+def test_the_browser_goes_through_the_proxy_httpx_uses(monkeypatch: pytest.MonkeyPatch) -> None:
+    # With both spellings set, the browser's proxy took HTTPS_PROXY and httpx https_proxy.
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://upper.example:1")
+    monkeypatch.setenv("https_proxy", "http://lower.example:2")
+    assert _upstream_from_env("https") == ("lower.example", 2, None)
+    assert _upstream_from_env("http") == ("lower.example", 2, None)  # plain HTTP: the HTTPS proxy, as before
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("ALL_PROXY", "http://user:secret@all.example:3")
+    host, port, auth = _upstream_from_env("https") or ("", 0, None)
+    assert (host, port, auth) == ("all.example", 3, "Basic dXNlcjpzZWNyZXQ=")
+
+
+def test_a_failed_render_is_a_temporary_failure() -> None:
+    def page(**kwargs: Any) -> RenderedPage:
+        return RenderedPage("https://a.example/", "https://a.example/", kwargs.pop("status", None), "", **kwargs)
+
+    assert page(error="rendering took longer than 30 s", error_kind="timeout").transient
+    assert page(error="browser error: net::ERR_CONNECTION_RESET", error_kind="browser").transient
+    assert page(status=503).transient
+    assert not page(error="disallowed by robots.txt").transient  # refused: the site's choice
+    assert not page(status=404).transient
+    assert page(status=503).summary()["transient"] is True
+
+
+class FailingRenderer(FakeRenderer):
+    def __init__(self, error: str, kind: str) -> None:
+        super().__init__({})
+        self.error = error
+        self.kind = kind
+
+    async def render(self, url: str) -> RenderedPage:
+        self.calls.append(url)
+        return RenderedPage(url, url, None, "", error=self.error, error_kind=self.kind)
+
+
+def test_a_failed_render_does_not_undo_what_was_found(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    # The rendered page said "all rights reserved"; when the browser failed once, the licence
+    # was unknown and the source, excluded before, was let in with a lower score.
+    host = "sozluk.example.org"
+    uri = f"https://{host}/"
+    pages = spa_site(web, host)
+    footer = "© 2026 Örnek Kurumu. Tüm hakları saklıdır."
+    pages[uri] = html_page("Sözlük", paragraphs(TEXT_TR, 5, label="Madde"), lang="tr", footer=footer)
+    renderer: dict[str, Any] = {"now": FakeRenderer(pages)}
+    pipeline = site_pipeline(make_pipeline, uri, renderer_factory=lambda fetcher, config: renderer["now"])
+    found = results_for(pipeline, uri)["license"]
+    assert found.status.value == "fail", found.message
+    source = source_of(pipeline, uri)
+
+    error = "browser error: Page.goto: net::ERR_CONNECTION_RESET at https://sozluk.example.org/"
+    renderer["now"] = FailingRenderer(error, "browser")
+    asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
+    license_ = pipeline.catalog.results(source.id)["license"]
+    assert license_.status.value == "fail"
+    assert license_.details["kept"]["reason"] == error
+    assert is_excluded(pipeline, source.id)
+    assert source_of(pipeline, uri).last_error == f"transient: {error}"  # tried again after a day
+    landing = pipeline.store.latest(source.id)["page"].data["render"]["landing"]
+    assert landing == {"rendered": False, "error": error, "transient": True}
+
+    # A browser that cannot start: kept too, but that is no reason to verify the source sooner.
+    renderer["now"] = None
+    asyncio.run(pipeline.run(stages=["verify", "classify", "prioritize"], reverify=True))
+    license_ = pipeline.catalog.results(source.id)["license"]
+    assert license_.status.value == "fail"
+    assert license_.details["kept"]["reason"].startswith("rendering unavailable")
+    assert license_.message.count("not checked again") == 1
+    assert source_of(pipeline, uri).last_error is None

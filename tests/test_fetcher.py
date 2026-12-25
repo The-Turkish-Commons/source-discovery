@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import http.server
+import shutil
+import ssl
+import subprocess
+import threading
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterator
+from pathlib import Path
 from typing import Any
 
+import httpcore
 import httpx
 import pytest
 
 from source_discovery.config.schema import HttpConfig
+from source_discovery.http import fetcher as fetcher_module
 from source_discovery.http.fetcher import Fetcher
 from source_discovery.http.ratelimit import HostRateLimiter
 from tests.mockweb import MockWeb, public_resolver, text
@@ -112,6 +120,147 @@ def test_private_hosts_can_be_allowed_explicitly() -> None:
     web.add("127.0.0.1", "/search", text("{}", "application/json"))
     result = run(fetch(make(web, allow_private_hosts=["127.0.0.1"]), "http://127.0.0.1:8888/search", purpose="api"))
     assert result.ok
+
+
+def test_hosts_past_the_proxy_are_checked_for_private_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Behind a proxy the guard leaves names to the proxy, which resolves them. But NO_PROXY
+    # sends some hosts straight to the address their name has here: an internal host was
+    # fetched (a link to it in any page was enough).
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(
+            name,
+            "localhost, .corp.example,*.svc.example,partner.example,10.0.0.0/8,intranet.example:8080,"
+            "http://legacy.example:8000/,::1,[fd00::1]:80",
+        )
+    asked: list[str] = []
+
+    async def resolver(host: str) -> list[str]:
+        asked.append(host)
+        return ["10.0.0.5"]
+
+    monkeypatch.setattr(fetcher_module, "_system_resolver", resolver)
+    fetcher = Fetcher(HttpConfig())
+    bypassing = ("wiki.corp.example", "corp.example", "db.svc.example", "partner.example", "a.partner.example")
+    for host in (*bypassing, "intranet.example", "legacy.example"):
+        assert "non-public address 10.0.0.5" in (run(fetcher.check_host(host)) or ""), host
+    for host in ("example.org", "notpartner.example"):
+        assert run(fetcher.check_host(host)) is None, host  # through the proxy, which resolves names
+    assert "example.org" not in asked
+    assert "notpartner.example" not in asked
+
+
+def serve(
+    asked: list[str], tls: ssl.SSLContext | None = None
+) -> tuple[http.server.ThreadingHTTPServer, threading.Thread]:
+    """A web server on 127.0.0.1 that records the paths it is asked for."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked.append(self.path)
+            body = b"<html><title>local</title><p>local page</p></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+@pytest.fixture
+def local_site() -> Iterator[tuple[int, list[str]]]:
+    """A web server on 127.0.0.1: its port, and the paths it was asked for."""
+    asked: list[str] = []
+    server, thread = serve(asked)
+    try:
+        yield server.server_address[1], asked
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_connections_go_to_the_address_that_was_checked(local_site: tuple[int, list[str]]) -> None:
+    # The guard checked a name, and the HTTP client looked it up again to connect: a second
+    # answer could point inside (DNS rebinding, to the cloud metadata service say).
+    port, asked = local_site
+    lookups: dict[str, int] = {}
+
+    async def resolver(host: str) -> list[str]:
+        lookups[host] = lookups.get(host, 0) + 1
+        if host == "rebind.example":  # public when checked, then loopback
+            return ["93.184.216.34"] if lookups[host] == 1 else ["127.0.0.1"]
+        return ["127.0.0.1"]
+
+    config = HttpConfig(trust_env=False, allow_private_hosts=["pinned.example"], retries=0)
+    fetcher = Fetcher(config, resolver=resolver)
+    result = run(fetcher.fetch(f"http://rebind.example:{port}/", purpose="api"))
+    assert result.error_kind == "blocked_network"
+    assert result.error == "host rebind.example resolves to non-public address 127.0.0.1"
+    assert asked == []
+    # The connection goes to the address the guard looked up: there is no such name in DNS.
+    result = run(fetcher.fetch(f"http://pinned.example:{port}/", purpose="api"))
+    assert result.ok, result.error
+    assert asked == ["/"]
+    run(fetcher.aclose())
+
+
+def test_a_guarded_connection_checks_the_certificate_for_the_name(tmp_path: Path) -> None:
+    # Connected to the address the guard checked, TLS still verifies the name asked for.
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("openssl is not installed")
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(
+        [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=pinned.example",
+         "-addext", "subjectAltName=DNS:pinned.example", "-keyout", str(key), "-out", str(cert)],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    asked: list[str] = []
+    server, thread = serve(asked, tls)
+    port = server.server_address[1]
+
+    async def resolver(host: str) -> list[str]:
+        return ["127.0.0.1"]
+
+    config = HttpConfig(trust_env=False, allow_private_hosts=["pinned.example", "other.example"], retries=0)
+    fetcher = Fetcher(config, resolver=resolver)
+    guarded = fetcher_module._GuardedBackend(fetcher, httpcore.AnyIOBackend())
+    trust = ssl.create_default_context(cafile=str(cert))
+    trust.verify_flags &= ~ssl.VERIFY_X509_STRICT  # a self-signed certificate, made for the test
+
+    async def get(host: str) -> int:
+        async with httpcore.AsyncConnectionPool(ssl_context=trust, network_backend=guarded) as pool:
+            return (await pool.request("GET", f"https://{host}:{port}/")).status
+
+    try:
+        assert run(get("pinned.example")) == 200
+        # httpcore before 1.0.6 lets the SSL error through, later versions raise ConnectError.
+        with pytest.raises((httpcore.ConnectError, ssl.SSLError), match=r"not valid for 'other\.example'"):
+            run(get("other.example"))
+        # The fetcher does not trust this certificate: a failed fetch, not an exception.
+        result = run(fetcher.fetch(f"https://pinned.example:{port}/", purpose="api"))
+        assert result.error_kind == "connect"
+        assert "CERTIFICATE_VERIFY_FAILED" in (result.error or "")
+        run(fetcher.aclose())
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert asked == ["/"]
 
 
 def test_too_many_redirects() -> None:

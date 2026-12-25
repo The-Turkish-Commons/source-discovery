@@ -95,7 +95,7 @@ sdisc --set http.per_host_delay=3 \
 | `SD_WORKSPACE` | default for `--workspace` |
 | `SD_PROFILE_PATH` | extra directories to search for profile names |
 | `SD_CONTACT` | contact URL or e-mail the built-in profiles add to the User-Agent |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | honoured when `http.trust_env` is true |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | honoured when `http.trust_env` is true, the lower-case names first (by the browser too); hosts that `NO_PROXY` sends past the proxy are checked for private addresses as without one |
 
 ## Sections
 
@@ -133,7 +133,7 @@ holds `catalog.sqlite`, `evidence/` and `reports/`.
 | `max_bytes` | `5000000` | response body limit (`5MB`, `512KiB` … accepted); longer bodies are truncated |
 | `max_redirects` | `5` | redirects are followed manually; every hop is checked |
 | `retries`, `backoff`, `max_retry_after` | `2`, `1.5`, `120` | retries for 429/5xx/network errors with exponential backoff; `Retry-After` is honoured up to the maximum |
-| `block_private_networks` | `true` | refuse loopback, private, link-local and reserved addresses (also after DNS resolution and on redirects) |
+| `block_private_networks` | `true` | refuse loopback, private, link-local and reserved addresses (also after DNS resolution and on redirects); a connection goes to an address that was checked, so a second DNS answer cannot point inside (DNS rebinding) |
 | `allow_private_hosts` | `[]` | host patterns exempt from the block, e.g. a local SearXNG at `127.0.0.1` |
 | `verify_tls` | `true` | TLS certificate verification |
 | `trust_env` | `true` | use proxy settings from the environment |
@@ -204,7 +204,8 @@ provenance of its first and its latest discovery by it.
 | `max_sources` | `200` | sources verified per run |
 | `order` | `priority` | `priority` (discovery hint), `oldest`, `newest`, `random` |
 | `reverify_after` | `30d` | sources verified more recently are skipped unless `--reverify` |
-| `retry_errors_after` | `1d` | sources that were temporarily unreachable (timeouts, 5xx, robots.txt unavailable) are verified again after this delay |
+| `retry_errors_after` | `1d` | sources that were temporarily unreachable (timeouts, 5xx, robots.txt unavailable, a page the browser could not show) are verified again after this delay |
+| `keep_verdicts_for` | `90d` | criteria that a verification cut short leaves `unknown` keep an earlier verdict not older than this ([criteria.md](criteria.md#verifications-cut-short)); `0`: they do not |
 | `concurrency` | `4` | sources verified in parallel (per-host politeness still applies) |
 | `source_timeout` | `300` | seconds per source |
 | `sample_pages` | `3` | internal pages sampled besides the landing page (language, quality, privacy) |
@@ -307,7 +308,9 @@ downloads and QUIC are off and TLS errors are never ignored. The rendered page i
 archived next to the page as served, and the `page` evidence lists the requests each
 rendered page made and the ones refused (`render`). A page that needed rendering but
 could not be rendered is named in the `language` and `quality` verdicts, so an empty
-result is not mistaken for an empty site.
+result is not mistaken for an empty site. When that page is the landing page, the
+verification is [cut short](criteria.md#verifications-cut-short): the verdicts that
+need its text are kept from an earlier verification.
 
 **Sites and records.** A site is sampled across its host and its volume is estimated
 from its sitemaps. A record — a dataset on Hugging Face, an item on the Internet

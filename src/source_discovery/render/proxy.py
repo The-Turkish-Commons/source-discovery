@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import os
+import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
@@ -30,9 +30,10 @@ class _Refused(Exception):
 
 
 def _upstream_from_env(scheme: str) -> tuple[str, int, str | None] | None:
-    names = ("HTTPS_PROXY", "https_proxy") if scheme == "https" else ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY")
-    for name in names:
-        value = os.environ.get(name)
+    # Read as httpx reads them (the lower-case name first, then ALL_PROXY), so that the browser
+    # goes through the proxy the other requests go through.
+    proxies = urllib.request.getproxies()
+    for value in (proxies.get(scheme), proxies.get("all"), proxies.get("https") if scheme == "http" else None):
         if not value:
             continue
         parts = urlsplit(value if "://" in value else f"http://{value}")

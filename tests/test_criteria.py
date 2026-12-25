@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 
 import pytest
 
@@ -400,6 +401,34 @@ class TestAiOptOut:
         outcome = evaluate("ai_optout", ctx=ctx)
         assert outcome.status == Status.PASS
         assert outcome.score == 0.8
+
+    @pytest.mark.parametrize(
+        ("robots", "page", "missed"),
+        [
+            ({"mode": "disallow_all"}, {"error": "not fetched: robots.txt unreachable", "error_kind": "robots_unavailable"},
+             "robots.txt and the landing page"),
+            ({"mode": "allow_all"}, {"status": 503, "headers": {}}, "the landing page"),
+            ({"mode": "allow_all"}, {"status": 200, "headers": {}, "placeholder": "maintenance"}, "the landing page"),
+        ],
+    )  # fmt: skip
+    def test_nothing_read_is_not_a_pass(self, robots: dict[str, Any], page: dict[str, Any], missed: str) -> None:
+        # robots.txt unavailable or the page not fetched: the other signals were checked on
+        # nothing, and an opt-out in robots.txt went unseen: the source passed.
+        ctx = criterion_ctx(
+            robots=robots,
+            page=page,
+            tdmrep={"reservation": None},
+            html_meta={"noai": False, "noimageai": False},
+            ai_txt={"found": False},
+            rsl={"found": False},
+        )
+        outcome = evaluate("ai_optout", ctx=ctx)
+        assert outcome.status == Status.UNKNOWN
+        assert outcome.message == f"no opt-out signal found, but {missed} could not be read"
+        assert "http_header" not in outcome.details["checked"]
+        # An opt-out found elsewhere still counts.
+        ctx.evidence["tdmrep"] = ctx.evidence["tdmrep"].model_copy(update={"data": {"reservation": 1}})
+        assert evaluate("ai_optout", ctx=ctx).status == Status.FAIL
 
     def test_header_refusal(self) -> None:
         ctx = criterion_ctx(page={"headers": {"content-usage": "train-ai=n"}})
