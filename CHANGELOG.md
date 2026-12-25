@@ -155,6 +155,9 @@ All notable changes to this project are documented here. The format follows
   * The JSON report was built as one string. It is now written row by row.
   * `reporting.top` built every row and then dropped the ones past the limit. It now
     stops at the limit.
+  * The `outlinks` discoverer, at each discovery, and `sources list` read every priority,
+    each with a contribution per criterion: 108 MB for 6,027 sources. They now read the
+    priorities they use (`Catalog.best_priorities()`).
 
   The labels, priorities, ranks and report files are the same as before, checked on
   catalogs of 287 and 6,027 sources. A report of 6,027 sources takes 20 s instead of

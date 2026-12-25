@@ -412,7 +412,7 @@ def sources_list(ctx: click.Context, status: str | None, order: str, limit: int,
     """List sources (best first)."""
     pipeline = _state(ctx).pipeline()
     items = pipeline.catalog.sources(status=status, order=order, limit=limit)
-    priorities = pipeline.catalog.priorities()
+    priorities = {s.id: p for s in items if (p := pipeline.catalog.priority(s.id)) is not None}
     if as_json:
         echo_json(
             [

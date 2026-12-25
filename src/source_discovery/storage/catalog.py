@@ -663,7 +663,18 @@ class Catalog:
         return self._priority(rows[0]) if rows else None
 
     def priorities(self) -> dict[str, PriorityResult]:
+        """Every priority. Each holds a contribution per criterion: for the best ones of a large
+        catalog, use ``best_priorities()``."""
         return {r["source_id"]: self._priority(r) for r in self._query("SELECT * FROM priorities")}
+
+    def best_priorities(self, *, min_score: float = 0.0, limit: int | None = None) -> list[PriorityResult]:
+        """The priorities of the sources that are not excluded, from ``min_score``, best first."""
+        sql = "SELECT * FROM priorities WHERE excluded = 0 AND score >= ? ORDER BY score DESC, source_id"
+        params: list[Any] = [min_score]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return [self._priority(r) for r in self._query(sql, params)]
 
     @staticmethod
     def _priority(row: sqlite3.Row) -> PriorityResult:

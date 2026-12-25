@@ -286,6 +286,10 @@ class TestCatalog:
         assert list(catalog.iter_sources([])) == []
 
         assert catalog.priority_states(ids) == {ids[0]: (True, None), ids[1]: (False, "A")}
+        catalog.save_priorities([PriorityResult(source_id=ids[5], score=90.0, tier="A")], "run-1")
+        assert [p.source_id for p in catalog.best_priorities()] == sorted([ids[1], ids[5]])  # ties by id
+        assert [p.source_id for p in catalog.best_priorities(min_score=95.0)] == []  # excluded: left out
+        assert len(catalog.best_priorities(limit=1)) == 1
         catalog.set_ranks([(ids[1], 1), (ids[0], None), (ids[2], 5)])  # ids[2] has no priority
         assert [catalog.priority(i).rank for i in ids[:2]] == [None, 1]  # type: ignore[union-attr]
         assert catalog.priority(ids[2]) is None

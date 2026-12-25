@@ -73,11 +73,7 @@ class OutlinksDiscoverer(Discoverer):
     async def discover(self, ctx: DiscoveryContext) -> AsyncIterator[Candidate]:
         if ctx.store is None:
             return
-        priorities = ctx.catalog.priorities()
-        parents = sorted(
-            (p for p in priorities.values() if not p.excluded and p.score >= self.params.min_score),
-            key=lambda p: -p.score,
-        )[: self.params.max_sources]
+        parents = ctx.catalog.best_priorities(min_score=self.params.min_score, limit=self.params.max_sources)
         suffixes = ctx.knowledge.public_suffixes
         known = {registrable_domain(h, suffixes) for h in ctx.catalog.known_hosts()}
         emitted: set[str] = set()
