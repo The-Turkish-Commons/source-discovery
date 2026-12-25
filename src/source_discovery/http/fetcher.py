@@ -415,7 +415,9 @@ class Fetcher:
                 self.stats["cache_hits"] += 1
                 return FetchResult(**{**cached.__dict__, "from_cache": True})
 
-        started = time.monotonic()
+        # The response time: the HTTP exchanges of the redirect chain, without the waits
+        # for robots.txt, the host's turn (rate limit) or a retry.
+        network = 0.0
         redirects: list[str] = []
         current = url
         current_method = method
@@ -455,6 +457,7 @@ class Fetcher:
                         )
                     break
             result = await self._request_with_retries(current, current_method, max_bytes, headers, cookies)
+            network += result.elapsed
             result.url = url
             if result.error is None and result.status in _REDIRECTS:
                 location = result.header("location")
@@ -478,7 +481,7 @@ class Fetcher:
         assert result is not None
         result.redirects = redirects
         result.final_url = current
-        result.elapsed = time.monotonic() - started
+        result.elapsed = network
         if result.error:
             self.stats["errors"] += 1
         if use_cache and result.error is None and result.status < 500:
@@ -521,6 +524,19 @@ class Fetcher:
         max_bytes: int,
         headers: Mapping[str, str] | None,
         cookies: httpx.Cookies | None = None,
+    ) -> FetchResult:
+        started = time.monotonic()
+        result = await self._exchange(url, method, max_bytes, headers, cookies)
+        result.elapsed = time.monotonic() - started
+        return result
+
+    async def _exchange(
+        self,
+        url: str,
+        method: str,
+        max_bytes: int,
+        headers: Mapping[str, str] | None,
+        cookies: httpx.Cookies | None,
     ) -> FetchResult:
         client = self._ensure_client()
         self.stats["requests"] += 1

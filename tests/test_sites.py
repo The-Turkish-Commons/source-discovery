@@ -564,6 +564,7 @@ def test_rules_for_automated_tools_in_robots_comments(make_pipeline: Callable[..
     usage = results["usage_rights"]
     assert usage.status.value == "fail", usage.message  # the ai-training profile: restrictions fail
     assert "ai_training: robots.txt comments: prohibits_scraping" in usage.message
+    assert web.paths_requested(host).count("/robots.txt") == 1  # one copy per run, shared by the probes
 
 
 def test_ai_restriction_in_llms_txt(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
