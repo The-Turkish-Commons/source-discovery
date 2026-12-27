@@ -14,6 +14,8 @@ for a profile of your own.
 | [`profile.yaml`](profile.yaml) | the profile |
 | [`licenses.yaml`](licenses.yaml) | Turkish licence knowledge merged into the built-in licence base |
 | [`seeds.txt`](seeds.txt) | hand-picked starting points (`url \| kind \| title`) |
+| [`ttc-1000.yaml`](ttc-1000.yaml) | the same conditions with the limits of a bulk run, for collecting 1000 sources that meet all of them |
+| [`1000-kaynak.md`](1000-kaynak.md) | how to collect them on a server with [`scripts/collect_qualified.py`](../../../scripts/collect_qualified.py) (in Turkish) |
 
 ## What it does
 
@@ -101,6 +103,22 @@ sdisc -p examples/profiles/turkish-commons \
   rescore
 ```
 
+## Collecting a number of sources
+
+[`scripts/collect_qualified.py`](../../../scripts/collect_qualified.py) runs a profile until
+a given number of sources meet every one of its conditions: not excluded by the
+prioritiser, and every gate `pass` (a `warn` or `unknown` gate does not count; such
+sources are listed apart for review). It discovers in waves (`vars.collect_waves`),
+verifies in rounds, stops as soon as enough sources qualify and writes them to CSV and
+JSON Lines. It can be stopped and started again at any time. With
+[`ttc-1000.yaml`](ttc-1000.yaml):
+
+```bash
+python scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000
+```
+
+[`1000-kaynak.md`](1000-kaynak.md) describes a run on a server (in Turkish).
+
 ## Adapting it
 
 * Add seeds to `seeds.txt` (being listed is not a judgement: seeds are verified like
@@ -133,4 +151,6 @@ arşiv kayıtları platformun sayfasıyla değil kendi içerikleriyle değerlend
 metniyle, çok dilli bir veri seti Türkçe bölümünün boyutuyla. Internet Archive'a
 yükleyenlerin beyan ettiği lisanslar doğrulanması gereken uyarı olarak işaretlenir. Keşif için yalnızca ücretsiz ve anahtarsız kaynaklar
 kullanılır (Hugging Face, Zenodo, DOAJ, Internet Archive, Wikidata, Common Crawl, İBB CKAN).
-Çalıştırmak için yukarıdaki komutlara bakın. Buradaki hiçbir şey hukuki tavsiye değildir.
+Çalıştırmak için yukarıdaki komutlara bakın. Profilin bütün koşullarına uyan 1000 kaynağı bir
+sunucuda toplamak için [`1000-kaynak.md`](1000-kaynak.md) kılavuzunu izleyin. Buradaki hiçbir şey
+hukuki tavsiye değildir.

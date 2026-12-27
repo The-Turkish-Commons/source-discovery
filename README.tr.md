@@ -157,7 +157,8 @@ Commons** için eksiksiz bir örnek profildir: Türkçe kaynaklar, Wikidata'dan 
 kurumları, Common Crawl dizininden `.tr` alan adları, DOAJ dergileri, Hugging Face ve
 Zenodo veri setleri, İBB açık veri portalı, Türkçe lisans ifadeleri, Türkçe kişisel veri
 dedektörleri (T.C. kimlik numarası, telefon, IBAN) ve resmî eserler (FSEK m.31) için
-hukuki inceleme işareti.
+hukuki inceleme işareti. Profilin bütün koşullarına uyan 1000 kaynağı bir sunucuda toplamak için
+[`1000-kaynak.md`](examples/profiles/turkish-commons/1000-kaynak.md) kılavuzuna bakın.
 
 Kendi profiliniz genellikle şöyle başlar:
 
