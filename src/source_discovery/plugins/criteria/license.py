@@ -1,4 +1,10 @@
-"""Licence: is the content offered under an acceptable licence?"""
+"""Licence: is the content offered under an acceptable licence?
+
+A licence can cover a compilation and not the works in it: a database licence (ODbL, ODC-By:
+``covers_contents: false`` in the knowledge base) leaves the texts of a corpus to their authors,
+and a web corpus under CC0 may say on its card that its makers do not own the texts. Such a
+licence answers for the content only as far as ``on_contents_not_covered`` says.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +12,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field
 
+from source_discovery.core.licenses import LicenseDef
 from source_discovery.core.models import CriterionResult, Status
 from source_discovery.core.plugin import Params
 from source_discovery.plugins.criteria.overrides import (
@@ -32,6 +39,15 @@ class LicenseParams(Params):
     on_review: Outcome = "warn"
     on_conflict: Outcome = "warn"
     on_other: Outcome = Field(default="warn", description="Licence found but neither allowed nor denied.")
+    on_contents_not_covered: Outcome = Field(
+        default="warn",
+        description=(
+            "Outcome when an acceptable licence covers a compilation and not the works in it: a database "
+            "licence (covers_contents: false in the knowledge base: ODbL, ODC-By), or a statement found "
+            "beside it ('we do not own any of the text', 'subject to Common Crawl's terms of use'). "
+            "pass where the contents are facts rather than works (open data tables)."
+        ),
+    )
     use_declared: bool = True
     score: Literal["openness", "binary"] = "openness"
     exceptions: list[CriterionException] = Field(
@@ -48,7 +64,7 @@ class LicenseCriterion(Criterion):
     """Checks the primary licence against allowed/denied families and ids."""
 
     name: ClassVar[str] = "license"
-    version: ClassVar[str] = "1.0.0"
+    version: ClassVar[str] = "1.1.0"
     requires: ClassVar[tuple[str, ...]] = ("license",)
     Params = LicenseParams
     params: LicenseParams
@@ -118,6 +134,9 @@ class LicenseCriterion(Criterion):
             "others": sorted({c["id"] for c in candidates if c["id"] != license_id}),
             "conflict": data.get("conflict", False),
         }
+        uncovered = self._contents_not_covered(definition, primary, data)
+        if uncovered:
+            details["contents_not_covered"] = uncovered
         score = openness if self.params.score == "openness" else None
         confidence = float(primary.get("confidence", 0.5))
         label = f"{license_id} ({family})"
@@ -154,6 +173,16 @@ class LicenseCriterion(Criterion):
                 details=details,
                 evidence=cite,
                 message=f"licence not in the allowed list: {label}",
+            )
+        if uncovered and self.params.on_contents_not_covered != "pass":
+            status = self.params.on_contents_not_covered
+            return self.result(
+                status,
+                score=0.0 if status == "fail" else (None if status == "unknown" else score),
+                confidence=confidence,
+                details=details,
+                evidence=cite,
+                message=f"{label} {uncovered['reason']}",
             )
         if confidence < self.params.min_confidence:
             message = f"{label} found with low confidence ({primary.get('method')})"
@@ -194,3 +223,29 @@ class LicenseCriterion(Criterion):
             evidence=cite,
             message=f"{label} via {primary.get('method')}",
         )
+
+    @staticmethod
+    def _contents_not_covered(
+        definition: LicenseDef | None, primary: dict[str, Any], data: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Why the licence covers a compilation and not the works in it, or None.
+
+        The knowledge base is read now, not when the evidence was gathered: a rescore applies
+        what it has learnt since (``covers_contents``) to stored evidence.
+        """
+        attributes = definition.attributes if definition is not None else primary.get("attributes") or {}
+        statements = [s for s in data.get("contents_not_covered") or [] if isinstance(s, dict)]
+        terms = attributes.get("covers_contents") is False
+        if not (terms or statements):
+            return None
+        found: dict[str, Any] = {"licence_terms": terms}
+        if statements:
+            found["statements"] = [
+                {k: s.get(k) for k in ("phrase", "location", "url", "excerpt", "artifact") if s.get(k) is not None}
+                for s in statements
+            ]
+            phrase = statements[0].get("phrase", "")
+            found["reason"] = f'covers the compilation, not the works in it: the source says "{phrase}"'
+        else:
+            found["reason"] = "is a database licence: it covers the database, not the works collected in it"
+        return found

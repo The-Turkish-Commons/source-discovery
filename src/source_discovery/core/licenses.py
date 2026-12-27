@@ -24,6 +24,7 @@ ATTRIBUTE_KEYS = (
     "redistribution",
     "open_definition",
     "osi_approved",
+    "covers_contents",  # false: a database licence, which leaves the works collected in it to their authors
 )
 
 _CC_URL = re.compile(

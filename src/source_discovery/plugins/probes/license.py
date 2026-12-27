@@ -1,4 +1,9 @@
-"""Licence probe: gathers licence statements from metadata, markup, text and claims."""
+"""Licence probe: gathers licence statements from metadata, markup, text and claims.
+
+It also records statements that the licence covers a compilation and not the works in it
+(``contents_not_covered``): a web corpus licensed under CC0 or ODC-By whose card says that its
+makers do not own the texts, or that their use is also subject to Common Crawl's terms of use.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,7 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
+from source_discovery.core.errors import PluginError
 from source_discovery.core.licenses import LicenseDef
 from source_discovery.core.models import ArtifactRef, EvidenceDraft
 from source_discovery.core.plugin import Params
@@ -31,6 +37,30 @@ METHOD_CONFIDENCE = {
 
 ALL_RIGHTS_RESERVED = "LicenseRef-All-Rights-Reserved"
 
+# Statements that the licence covers a compilation (its selection, packaging, metadata or
+# annotations) and not the works collected in it, which stay their authors'. Corpora built from
+# crawled web pages say so on their cards: OSCAR and HPLT, that they do not own the texts and
+# license only the packaging; FineWeb and C4, that use is also subject to Common Crawl's terms.
+# They are precise on purpose: "authors retain copyright" beside a CC BY licence is not one.
+DEFAULT_CONTENTS_NOT_COVERED = [
+    r"\b(?:we|i)\s+(?:do\s+not|don['’]t)\s+(?:own|hold)\s+(?:the\s+)?(?:copyrights?\s+(?:in|of|to|on|for)\s+)?"
+    r"(?:any\s+(?:of\s+)?)?(?:the\s+)?(?:texts?|contents?|documents?|materials?|articles?|works?)\b",
+    r"\blicen[cs]e\s+(?:only\s+)?the\s+(?:actual\s+)?packaging\b",
+    r"\bcommon\s*crawl(?:\s+foundation)?(?:['’]s)?\s+terms\s+of\s+use\b",
+    r"\b(?:does|do)\s+not\s+(?:apply|extend)\s+to\s+the\s+(?:underlying|original|source|individual|crawled|scraped)\s+"
+    r"(?:texts?|contents?|documents?|works?|web\s*pages?|articles?)\b",
+    r"\b(?:copyright|rights?)\s+(?:of|in|to|on|over)\s+the\s+(?:underlying|original|source|individual|crawled|"
+    r"scraped|collected)\s+(?:texts?|contents?|documents?|works?|web\s*pages?|articles?)\s+"
+    r"(?:remains?|belongs?|stays?|rests?|lies|(?:is|are)\s+retained)\b",
+    r"\b(?:texts?|contents?|articles?|documents?)\s+(?:remains?|are|is)\s+(?:the\s+)?(?:property|copyright)\s+of\s+"
+    r"(?:their|the)\s+(?:original|respective)\s+(?:copyright\s+|rights?\s+)?(?:owners?|holders?|publishers?|sources?)\b",
+    r"\b(?:metinlerin|[iİ][çc]eriklerin|verilerin|belgelerin)\s+sahibi\s+de[ğg]il(?:iz|dir)\b",
+    r"\bcommon\s*crawl\S{0,4}\s+kullan[ıi]m\s+(?:ko[şs]ullar|[şs]artlar)",
+    r"\b(?:metin|[iİ][çc]erik|haber|makale|belge)\w*\s+(?:telif\s+)?haklar[ıi]\s+(?:orijinal|as[ıi]l|ilgili|kaynak)\s+"
+    r"(?:\w+\s+)?(?:sahip|yay[ıi]nc[ıi]|kaynak|site|kurum)\w*\s+aittir\b",
+]
+MAX_CONTENTS_STATEMENTS = 5
+
 
 class LicenseParams(Params):
     scan_footer: bool = True
@@ -39,6 +69,15 @@ class LicenseParams(Params):
     max_license_pages: int = 2
     link_pattern: str = DEFAULT_LINK_PATTERN
     method_confidence: dict[str, float] = Field(default_factory=lambda: dict(METHOD_CONFIDENCE))
+    contents_not_covered_phrases: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_CONTENTS_NOT_COVERED),
+        description=(
+            "Patterns of statements that the licence covers a compilation and not the works in it "
+            "('we do not own any of the text', 'subject to Common Crawl's terms of use'), looked for "
+            "in the texts read for licences. Found ones are kept as evidence (contents_not_covered); "
+            "the licence criterion's on_contents_not_covered decides what they mean."
+        ),
+    )
     uploaded_by_users: dict[str, float] = Field(
         default_factory=lambda: {"archive.org": 0.45, "huggingface.co": 0.75},
         description=(
@@ -55,9 +94,17 @@ class LicenseProbe(Probe):
 
     name: ClassVar[str] = "license"
     provides: ClassVar[str] = "license"
-    version: ClassVar[str] = "1.0.0"
+    version: ClassVar[str] = "1.1.0"
     Params = LicenseParams
     params: LicenseParams
+
+    def setup(self) -> None:
+        super().setup()
+        phrases = self.params.contents_not_covered_phrases
+        try:
+            self._contents = re.compile("|".join(f"(?:{p})" for p in phrases), re.IGNORECASE) if phrases else None
+        except re.error as exc:
+            raise PluginError(f"invalid parameters for probe '{self.id}': contents_not_covered_phrases: {exc}") from exc
 
     def _candidate(
         self,
@@ -93,6 +140,33 @@ class LicenseProbe(Probe):
             found.append(self._candidate(match.license, method, location, url=url, excerpt=excerpt, raw=match.matched))
         return found
 
+    def _scan_contents(
+        self,
+        ctx: ProbeContext,
+        text: str,
+        location: str,
+        artifact: ArtifactRef | None,
+        url: str | None,
+        found: list[dict[str, Any]],
+    ) -> None:
+        """Statements in *text* that the licence covers a compilation, not the works in it."""
+        if self._contents is None:
+            return
+        for match in self._contents.finditer(text):
+            if len(found) >= MAX_CONTENTS_STATEMENTS:
+                return
+            phrase = re.sub(r"\s+", " ", match.group(0)).strip()
+            if any(item["phrase"].casefold() == phrase.casefold() for item in found):
+                continue
+            found.append(
+                {
+                    "phrase": phrase,
+                    "location": location,
+                    "url": url,
+                    **ctx.excerpt(artifact, text, match.start(), match.end()),
+                }
+            )
+
     async def collect(self, ctx: ProbeContext) -> EvidenceDraft:
         kb = ctx.knowledge.licenses
         declared = await ctx.require("declared")
@@ -100,6 +174,7 @@ class LicenseProbe(Probe):
         document = await ctx.document()
         landing = await ctx.landing()
         candidates: list[dict[str, Any]] = []
+        statements: list[dict[str, Any]] = []
         derived = [e.id for e in (declared, meta) if e is not None]
         artifacts: list[ArtifactRef | None] = [ctx.landing_artifact]
 
@@ -130,21 +205,22 @@ class LicenseProbe(Probe):
                     candidates.append(self._candidate(definition, "meta", "meta rights", raw=value))
                 else:
                     candidates.extend(self._scan_text(ctx, value, "meta", "meta rights", None, None))
+                self._scan_contents(ctx, str(value), "meta rights", None, None, statements)
 
         license_pages: list[dict[str, Any]] = []
         if document is not None and landing is not None:
             if self.params.scan_footer:
+                footer = document.footer_text()
                 candidates.extend(
-                    self._scan_text(
-                        ctx, document.footer_text(), "footer", "footer", ctx.landing_artifact, landing.final_url
-                    )
+                    self._scan_text(ctx, footer, "footer", "footer", ctx.landing_artifact, landing.final_url)
                 )
+                self._scan_contents(ctx, footer, "footer", ctx.landing_artifact, landing.final_url, statements)
             if self.params.scan_main_text:
+                main = document.main_text()
                 candidates.extend(
-                    self._scan_text(
-                        ctx, document.main_text(), "main_text", "main text", ctx.landing_artifact, landing.final_url
-                    )
+                    self._scan_text(ctx, main, "main_text", "main text", ctx.landing_artifact, landing.final_url)
                 )
+                self._scan_contents(ctx, main, "main text", ctx.landing_artifact, landing.final_url, statements)
             if self.params.follow_license_links and self.params.max_license_pages > 0:
                 for url in self._license_links(document):
                     result, ref = await ctx.fetch(url)
@@ -173,7 +249,8 @@ class LicenseProbe(Probe):
                     candidates.extend(
                         self._scan_text(ctx, text[:200_000], "license_page", "licence page", ref, result.final_url)
                     )
-        return self._summarise(ctx, candidates, license_pages, artifacts, derived)
+                    self._scan_contents(ctx, text[:200_000], "licence page", ref, result.final_url, statements)
+        return self._summarise(ctx, candidates, license_pages, artifacts, derived, statements)
 
     @staticmethod
     def _conflicting(ctx: ProbeContext, primary: dict[str, Any] | None, items: list[dict[str, Any]]) -> bool:
@@ -224,6 +301,7 @@ class LicenseProbe(Probe):
         license_pages: list[dict[str, Any]],
         artifacts: list[ArtifactRef | None],
         derived: list[str],
+        statements: list[dict[str, Any]] | None = None,
     ) -> EvidenceDraft:
         # Deduplicate identical (id, method, location) findings.
         unique: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -266,6 +344,8 @@ class LicenseProbe(Probe):
                 notes.append("licence requires manual review")
             if primary.get("uploader_declared"):
                 notes.append(f"stated by the uploader on {ctx.source.host}, not necessarily the rights holder")
+        if statements:
+            notes.append("the source says its licence covers the compilation, not the works in it")
         data: dict[str, Any] = {
             "primary": primary,
             "candidates": items[:50],
@@ -275,6 +355,7 @@ class LicenseProbe(Probe):
             "all_rights_reserved": bool(arr_items),
             "found": bool(items),
             "license_pages": license_pages,
+            "contents_not_covered": list(statements or []),
             "notes": notes,
         }
         return self.draft(

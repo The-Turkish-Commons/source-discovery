@@ -9,6 +9,11 @@
 # an existing id is merged (lists are appended, attributes updated).
 #
 # attribute values: true / false / null (unknown)
+#
+# covers_contents: false marks a database licence, which by its own terms covers the
+# database (its selection and arrangement, the database right) and not the works collected
+# in it: texts in an ODC-By corpus stay their authors'. A criterion decides what that means
+# for a use (the licence criterion's on_contents_not_covered).
 
 families:
   public_domain:
@@ -146,17 +151,24 @@ licenses:
   - id: ODbL-1.0
     name: Open Data Commons Open Database License v1.0
     family: copyleft
-    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    attributes: {attribution: true, share_alike: true, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false, covers_contents: false}
     urls: ["opendatacommons.org/licenses/odbl", "www.opendatacommons.org/licenses/odbl"]
     aliases: ["odbl", "odc-odbl", "ODbL", "Open Database License"]
     patterns: ['\bOpen\s+Database\s+Licen[cs]e\b', '\bODbL\b']
+    notes: >-
+      Covers the database, not its contents (section 2.4: "this License does not cover any rights
+      (other than Database Rights or in contract) in individual Contents contained in the Database").
   - id: ODC-By-1.0
     name: Open Data Commons Attribution License v1.0
     family: permissive
-    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false}
+    attributes: {attribution: true, share_alike: false, commercial_use: true, derivatives: true, redistribution: true, open_definition: true, osi_approved: false, covers_contents: false}
     urls: ["opendatacommons.org/licenses/by", "www.opendatacommons.org/licenses/by"]
     aliases: ["odc-by", "ODC-BY", "odc-by-1.0"]
     patterns: ['\bOpen\s+Data\s+Commons\s+Attribution\s+Licen[cs]e\b']
+    notes: >-
+      Covers the database, not its contents (section 2.4: "if used on a Database of images (the
+      Contents), this License would not apply to copyright over individual images"). Web corpora
+      built from Common Crawl (C4, mC4, FineWeb, MADLAD-400) use it for the compilation.
   - id: OGL-UK-3.0
     name: Open Government Licence v3.0
     family: permissive

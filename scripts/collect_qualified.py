@@ -23,6 +23,11 @@ with the same options, and it goes on where it stopped (a discoverer that comple
 again unless its settings changed, or ``--rediscover``). ``--status`` prints the counts and
 ``--export-only`` writes the lists, both without touching the network.
 
+When what judges the sources changed since the last start (the profile, the data files it
+names, or source-discovery itself: a ``git pull``), the sources verified before are judged again
+from their stored evidence first (``source-discovery rescore``: no page is fetched again), so
+that the count follows the conditions in force.
+
 A long run on its own is guarded against what would otherwise spoil it:
 
 * a source whose verification fails twice (a timeout, a crash) is set aside instead of being
@@ -62,6 +67,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Protocol
 
+import source_discovery
 from source_discovery.config.loader import load_profile
 from source_discovery.core.errors import ConfigError, SourceDiscoveryError
 from source_discovery.core.models import PriorityResult, isoformat, utcnow
@@ -85,6 +91,8 @@ OUTAGE_MIN_SOURCES = 5
 OUTAGE_SHARE = 0.9
 #: Rounds in a row that verify nothing (only failures) before the wave is given up.
 MAX_IDLE_ROUNDS = 5
+#: Files of source-discovery whose change can change a verdict (code and built-in data).
+ENGINE_SUFFIXES = frozenset({".py", ".yaml", ".yml", ".json"})
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -130,6 +138,8 @@ class Settings:
     discoverer_keys: dict[str, str] = field(default_factory=dict)
     #: discoverers that read what was verified (outlinks): run again every time
     always_discover: set[str] = field(default_factory=set)
+    #: a digest of what judges the sources (profile, data files, engine): a change judges them again
+    judging_key: str = ""
 
     @property
     def catalog_path(self) -> Path:
@@ -158,6 +168,8 @@ class Engine(Protocol):
 
     def report(self, top: int) -> Outcome: ...
 
+    def rescore(self) -> Outcome: ...
+
 
 class NoEngine:
     """For ``--status`` and ``--export-only``: nothing is run."""
@@ -169,6 +181,9 @@ class NoEngine:
         raise EngineFailed("bu kipte komut çalıştırılmaz")
 
     def report(self, top: int) -> Outcome:
+        raise EngineFailed("bu kipte komut çalıştırılmaz")
+
+    def rescore(self) -> Outcome:
         raise EngineFailed("bu kipte komut çalıştırılmaz")
 
 
@@ -227,6 +242,9 @@ class CliEngine:
 
     def report(self, top: int) -> Outcome:
         return self._run(["report", "--top", str(top), "--json"])
+
+    def rescore(self) -> Outcome:
+        return self._run(["rescore", "--no-report", "--json"])
 
     def _run(self, args: Sequence[str]) -> Outcome:
         process = subprocess.Popen(
@@ -358,6 +376,9 @@ def describe(catalog: Catalog, priority: PriorityResult, gates: Sequence[str], p
         return result.details if result is not None else {}
 
     licence, language, volume = results.get("license"), results.get("language"), details("volume")
+    # Why a source is only a candidate for review: the gates it does not pass, in their own words.
+    pending = [gate for gate in gates if gate in results and results[gate].status.value != "pass"]
+    reasons = " | ".join(f"{gate}: {' '.join(results[gate].message.split())}" for gate in pending)
     row: dict[str, Any] = {
         "rank": position,
         "score": round(priority.score, 2),
@@ -374,6 +395,7 @@ def describe(catalog: Catalog, priority: PriorityResult, gates: Sequence[str], p
         "text_bytes": _number(volume.get("value") if volume.get("metric") == "text_bytes" else None, 0),
         "sector": labels.get("sector", ""),
         "needs_legal_review": labels.get("needs_legal_review", ""),
+        "review_reasons": reasons,
         "discovered_by": ";".join(discovered_by),
         "last_verified": isoformat(source.last_verified) or "",
         "last_error": source.last_error or "",
@@ -824,10 +846,34 @@ class Collector:
                 break
         return rounds
 
+    def rejudge(self, counts: dict[str, int]) -> None:
+        """Judge what was verified again when the profile or the engine changed since the last start."""
+        key = self.settings.judging_key
+        if not key or self._state().get("judged") == key:
+            return
+        verified = counts.get("verified", 0)
+        if verified:
+            before, review = self.qualified, self.review
+            self.log(
+                f"koşullar ya da source-discovery değişti: doğrulanmış {verified} kaynak saklı kanıtlarıyla "
+                "yeniden değerlendiriliyor (sayfalar yeniden indirilmez)"
+            )
+            self.step("yeniden değerlendirme", self.engine.rescore)
+            self.refresh()
+            self.log(
+                f"  yeniden değerlendirildi: uygun {before} → {self.qualified}, "
+                f"incelemeye aday {review} → {self.review}"
+            )
+        state = self._state()
+        state["judged"] = key
+        self._save_state(state)
+
     def collect(self) -> int:
         settings = self.settings
         self.log(f"hedef: {settings.target} kaynak · koşullar (hepsi pass olmalı): {', '.join(settings.gates)}")
-        self.log("başlangıç: " + self.line(self.refresh()))
+        counts = self.refresh()
+        self.log("başlangıç: " + self.line(counts))
+        self.rejudge(counts)
         rounds = 0
         for index, wave in enumerate(settings.waves, start=1):
             if self.reached():
@@ -1000,6 +1046,28 @@ def discoverer_keys(profile: Any, base_dir: Path) -> dict[str, str]:
     return keys
 
 
+def engine_digest(package: Path | None = None) -> str:
+    """A digest of the code and built-in data of the source-discovery that runs."""
+    root = package or Path(source_discovery.__file__).resolve().parent
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.suffix in ENGINE_SUFFIXES and "__pycache__" not in path.parts and path.is_file():
+            digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def judging_key(loaded: Any, package: Path | None = None) -> str:
+    """A digest of what judges the sources: the profile, the data files it names, and the engine.
+
+    It changes with a ``git pull`` that brings new criteria or licence knowledge, an edited
+    profile or another ``--set``: what was verified before is then judged again.
+    """
+    data = _file_digests(loaded.profile.data.model_dump(mode="json"), loaded.base_dir)
+    text = json.dumps([loaded.digest, data, engine_digest(package)], sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 def build_settings(args: argparse.Namespace) -> Settings:
     loaded = load_profile(args.profile, overrides=args.overrides)
     profile = loaded.profile
@@ -1028,6 +1096,7 @@ def build_settings(args: argparse.Namespace) -> Settings:
         rediscover=args.rediscover,
         discoverer_keys=discoverer_keys(profile, loaded.base_dir),
         always_discover={d.instance_id for d in profile.discovery.discoverers if (d.plugin or d.id) == "outlinks"},
+        judging_key=judging_key(loaded),
     )
 
 
