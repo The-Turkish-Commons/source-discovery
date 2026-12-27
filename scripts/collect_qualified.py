@@ -20,7 +20,7 @@ The script drives the ``source-discovery`` command line, one step at a time:
 
 Everything is kept in the workspace: the script can be stopped at any time and started again
 with the same options, and it goes on where it stopped (a discoverer that completed is not run
-again unless its settings changed, or ``--rediscover``). ``--status`` prints the counts and
+again unless its settings changed, or ``--rediscover`` [names]). ``--status`` prints the counts and
 ``--export-only`` writes the lists, both without touching the network.
 
 When what judges the sources changed since the last start (the profile, the data files it
@@ -739,7 +739,10 @@ class Collector:
         ]
         skipped = [name for name in wave if name not in todo]
         if skipped:
-            self.log(f"  daha önce tamamlanan keşif atlandı: {', '.join(skipped)} (yeniden yapmak için --rediscover)")
+            self.log(
+                f"  daha önce tamamlanan keşif atlandı: {', '.join(skipped)} "
+                "(yeniden yapmak için --rediscover AD, hepsi için --rediscover)"
+            )
         if not todo:
             return
         # A discoverer that failed at the last start too (a site unreachable from this machine) is
@@ -995,7 +998,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--max-rounds", type=int, help="en çok bu kadar doğrulama turu")
     parser.add_argument("--max-hours", type=float, help="en çok bu kadar saat çalış")
     parser.add_argument("--min-free-gb", type=float, default=2.0, help="diskte bundan az yer kalınca dur (2)")
-    parser.add_argument("--rediscover", action="store_true", help="tamamlanmış keşifleri de yeniden yap")
+    parser.add_argument(
+        "--rediscover",
+        nargs="*",
+        metavar="KEŞİFÇİ",
+        help="tamamlanmış keşifleri de yeniden yap: adı verilenleri, ad verilmezse hepsini",
+    )
     parser.add_argument("--report", action="store_true", help="sonunda source-discovery raporlarını da yaz")
     parser.add_argument("--status", action="store_true", help="sayıları yaz ve çık")
     parser.add_argument("--export-only", action="store_true", help="yalnızca listeleri yaz (ağ kullanılmaz)")
@@ -1113,12 +1121,21 @@ def build_settings(args: argparse.Namespace) -> Settings:
     if missing:
         raise ConfigError(f"koşul olarak verilen kriter(ler) profilde kapalı veya yok: {', '.join(missing)}")
     workspace = resolve_workspace(args.workspace, profile.workspace)
+    waves = waves_of(profile, args.wave)
+    # --rediscover alone: every discoverer; with names: those only (a misspelt one would be no rediscovery).
+    named = set(args.rediscover or [])
+    unknown = sorted(named - {name for wave in waves for name in wave})
+    if unknown:
+        raise ConfigError(
+            f"--rediscover: dalgalarda olmayan keşifçi(ler): {', '.join(unknown)} "
+            f"(dalgalardakiler: {', '.join(name for wave in waves for name in wave)})"
+        )
     return Settings(
         workspace=workspace,
         out_dir=Path(args.out).expanduser().resolve() if args.out else workspace / "collected",
         gates=gates,
         target=args.target,
-        waves=waves_of(profile, args.wave),
+        waves=waves,
         batch=args.batch or profile.verification.max_sources,
         profile_name=profile.name,
         reverify_after=profile.verification.reverify_after,
@@ -1127,9 +1144,10 @@ def build_settings(args: argparse.Namespace) -> Settings:
         max_seconds=args.max_hours * 3600 if args.max_hours else None,
         report=args.report,
         min_free_bytes=int(args.min_free_gb * 1024**3),
-        rediscover=args.rediscover,
+        rediscover=args.rediscover == [],
         discoverer_keys=discoverer_keys(profile, loaded.base_dir),
-        always_discover={d.instance_id for d in profile.discovery.discoverers if (d.plugin or d.id) == "outlinks"},
+        always_discover=named
+        | {d.instance_id for d in profile.discovery.discoverers if (d.plugin or d.id) == "outlinks"},
         judging_key=judging_key(loaded),
     )
 

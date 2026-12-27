@@ -375,19 +375,85 @@ def test_when_no_dataset_answers_the_failures_are_errors(make_pipeline: Callable
     ]
 
 
+def test_a_refused_token_is_dropped_and_the_search_goes_on(
+    make_pipeline: Callable[..., Pipeline],
+    web: MockWeb,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    inner, sent = viewer(), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append("authorization" in request.headers)
+        if "authorization" in request.headers:  # a wrong token is refused, even for an open dataset
+            return httpx.Response(401, json={"error": "Invalid credentials in Authorization header"})
+        return inner(request)
+
+    web.add(VIEWER, "/search", handler)
+    monkeypatch.setenv("HF_TOKEN", "hf_mistyped")
+    with caplog.at_level(logging.WARNING):
+        params = {"datasets": TARGETS, "queries": [PHRASE], "exclude_hosts": ["tumblr.com"]}
+        pipeline, stats = discover(make_pipeline, "dataset_search", params)
+    assert (
+        "the token in HF_TOKEN was refused (HTTP 401 (Invalid credentials in Authorization header)); "
+        "searching without it: renew the token"
+    ) in caplog.text
+    assert sent[:2] == [True, False]
+    assert not any(sent[2:])  # dropped for the rest of the run
+    assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}
+    assert "cannot be searched" not in caplog.text
+    assert not stats["errors"]
+
+
+def test_a_dataset_the_token_does_not_open_is_skipped_and_the_token_kept(
+    make_pipeline: Callable[..., Pipeline],
+    web: MockWeb,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    asked: list[httpx.Request] = []
+    web.add(VIEWER, "/search", viewer(statuses={"gated/one": 401}, asked=asked))
+    monkeypatch.setenv("HF_TOKEN", "hf_secret")
+    datasets = [{"dataset": "gated/one"}, TARGETS[1]]
+    with caplog.at_level(logging.WARNING):
+        pipeline, stats = discover(make_pipeline, "dataset_search", {"datasets": datasets, "queries": [PHRASE]})
+    assert "gated/one default/train cannot be searched, skipped: HTTP 401 (simulated 401)" in caplog.text
+    assert "was refused" not in caplog.text  # refused without it too: the dataset is closed, not the token wrong
+    tokens = [(request.url.params["dataset"], request.headers.get("authorization")) for request in asked]
+    assert tokens[:2] == [("gated/one", "Bearer hf_secret"), ("gated/one", None)]
+    assert {token for dataset, token in tokens if dataset == "web/hplt"} == {"Bearer hf_secret"}
+    assert by_uri(pipeline)
+    assert not stats["errors"]
+
+
 def test_a_token_is_sent_when_there_is_one(
     make_pipeline: Callable[..., Pipeline], web: MockWeb, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[httpx.Request] = []
-    web.add(VIEWER, "/search", viewer(statuses={"gated/one": 403}, asked=asked))
+    web.add(VIEWER, "/search", viewer(asked=asked))
     monkeypatch.setenv("HF_TOKEN", "hf_secret")
-    _, stats = discover(make_pipeline, "dataset_search", {"datasets": [{"dataset": "gated/one"}], "queries": ["a"]})
+    _, stats = discover(make_pipeline, "dataset_search", {"datasets": TARGETS[1:], "queries": [PHRASE]})
     assert asked[0].headers["authorization"] == "Bearer hf_secret"
     assert not stats["errors"]
     monkeypatch.delenv("HF_TOKEN")
     asked.clear()
-    discover(make_pipeline, "dataset_search", {"datasets": [{"dataset": "gated/one"}], "queries": ["a"]})
+    discover(make_pipeline, "dataset_search", {"datasets": TARGETS[1:], "queries": [PHRASE]})
     assert "authorization" not in asked[0].headers
+
+
+def test_a_search_that_can_search_no_dataset_is_an_error(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    # Taken for done with nothing found, it would not be tried again: an error, so it is.
+    web.add(VIEWER, "/search", viewer(statuses={"web/fineweb": 401, "web/hplt": 401}))
+    _, stats = discover(make_pipeline, "dataset_search", {"datasets": TARGETS, "queries": QUERIES})
+    assert stats["errors"] == ["under_test: no dataset can be searched: HTTP 401 (simulated 401)"]
+    # For different reasons, each is named.
+    web.add(VIEWER, "/search", viewer(statuses={"gated/two": 403}))
+    params = {"datasets": [{"dataset": "gone/one"}, {"dataset": "gated/two"}], "queries": QUERIES}
+    _, stats = discover(make_pipeline, "dataset_search", params)
+    assert stats["errors"] == [
+        "under_test: no dataset can be searched: gone/one default/train: HTTP 404 (The dataset does not exist on "
+        "the Hub.); gated/two default/train: HTTP 403 (simulated 403)"
+    ]
 
 
 def test_columns_are_found_or_named(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

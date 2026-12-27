@@ -147,6 +147,20 @@ export SD_CONTACT="https://projeniz.example/iletisim"   # kendi adresiniz: sitel
 sdisc -p examples/profiles/turkish-commons/ttc-1000.yaml config validate
 ```
 
+Hugging Face anahtarı için `Read` yetkisi yeter (huggingface.co → Settings → Access Tokens →
+Create new token → Read); `Write` vermeyin. Anahtarı ekranda ve komut geçmişinde görünmeden
+tanımlamak, sonra denetlemek için:
+
+```bash
+read -rsp "HF_TOKEN: " HF_TOKEN; echo; export HF_TOKEN
+echo "${#HF_TOKEN} karakter, başı: ${HF_TOKEN:0:3}"
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/api/whoami-v2
+```
+
+Gizli istemde yapıştırılan görünmez, ve çoğu terminalde Ctrl+V yapıştırmaz (Ctrl+Shift+V,
+sağ tık ya da Mac'te Cmd+V). İkinci satır `hf_` ile başlayan, 30'dan uzun bir anahtar
+göstermeli; üçüncü satırda `200` geçerli, `401` yanlış ya da silinmiş demektir.
+
 `.[all]` dil tanıma, PDF ve metin çıkarma paketlerini de kurar. Kaynakların doğru
 değerlendirilmesi için bunlar gereklidir.
 
@@ -216,8 +230,8 @@ kill $(pgrep -f collect_qualified.py)   # ya da ön plandaysa Ctrl-C
 
 Betik, çalışan adıma durmasını söyler. Adım kanıtlarını kapatır (bu birkaç dakika
 sürebilir), sonra listeler yazılır. Devam etmek için aynı komutu yeniden çalıştırın.
-Daha önce tamamlanan keşifler atlanır (`--rediscover` hepsini yeniden yaptırır),
-doğrulanmış kaynaklar yeniden doğrulanmaz.
+Daha önce tamamlanan keşifler atlanır (`--rediscover` hepsini, `--rediscover corpus_search_tr`
+yalnızca adı verileni yeniden yaptırır), doğrulanmış kaynaklar yeniden doğrulanmaz.
 
 ### Koşullar değişince (güncelleme sonrası)
 
@@ -354,6 +368,8 @@ değiştirir. Hangi koşulların kullanıldığı her zaman `summary.md` dosyas�
 | `önceki başlatmada da hata verdi, beklemeden geçiliyor` | keşifçinin sitesine bu sunucudan ulaşılamıyor olabilir (ör. `data.ibb.gov.tr`). İletideki `--set discovery.discoverers.<ad>.enabled=false` ile kapatabilirsiniz |
 | `cannot be searched, skipped` | derlem araması bir veri setini atladı: veri seti kaldırılmış, erişimi kısıtlı (`HF_TOKEN` gerekir) ya da Dataset Viewer'da aranamıyor. Diğerleri aranmaya devam eder |
 | `the Dataset Viewer asks to slow down` | Hugging Face'in hız sınırına gelindi: arama bekler ve aynı sayfayı yeniden sorar. Sık görülürse `HF_TOKEN` tanımlayın (huggingface.co'da ücretsiz bir hesapla: Settings → Access Tokens, `read` yetkisi yeter) |
+| `no dataset can be searched` | derlem araması hiçbir veri setinde arama yapamadı (adres, anahtar ya da veri setleri değişmiş olabilir; sebep satırda yazar). Hata sayılır: toplayıcı aramayı bir sonraki başlatmada yeniden dener |
+| `the token in HF_TOKEN was refused` | Hugging Face anahtarı kabul etmedi (yanlış yazılmış, süresi geçmiş ya da silinmiş). Derlem araması anahtarsız sürer, ama hız sınırı düşük kalır: yeni bir `Read` anahtarı alın |
 | `searches not done after two tries, skipped` | derlem araması bir veri setinin birkaç aramasını iki denemede de yapamadı (çoğu zaman zaman aşımı). Diğer aramaların sonuçları kullanılır; sık görülürse `HF_TOKEN` tanımlayın |
 | `ayrıldı (2 kez doğrulanamadı)` | doğrulaması iki kez çöken bir kaynak kenara ayrıldı (`summary.md`: "doğrulanamayan") |
 | `diskte yer azaldı` | yer açın ve yeniden çalıştırın |
