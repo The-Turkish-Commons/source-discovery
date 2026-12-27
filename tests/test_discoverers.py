@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,9 @@ import httpx
 import pytest
 
 from source_discovery.pipeline import Pipeline
+from source_discovery.plugins.discoverers import huggingface
+from source_discovery.plugins.discoverers._util import as_count
+from source_discovery.plugins.discoverers.huggingface import card_sizes, item_claims
 from tests.mockweb import MockWeb, text
 
 
@@ -279,6 +283,110 @@ def test_huggingface_link_pagination(make_pipeline: Callable[..., Pipeline], web
     claims = sources["https://huggingface.co/datasets/org/first"].metadata["claims"]["under_test"]
     assert claims["license"] == "cc-by-4.0"
     assert claims["languages"] == ["tr"]
+
+
+def test_huggingface_cards_written_by_hand(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    # A card is YAML written by people. "1000+" rows once ended the whole listing at that
+    # dataset: the datasets after it were never discovered.
+    plus = {"splits": [{"name": "train", "num_bytes": "2,500", "num_examples": "1000+"}, {"num_examples": 20}]}
+    items = [
+        {"id": "org/plus", "tags": ["language:tr"], "cardData": {"dataset_info": plus}},
+        {"id": "org/odd", "tags": "language:tr", "downloads": "many", "cardData": {"pretty_name": ["a", "list"]}},
+        {"id": "org/text-card", "tags": ["language:tr"], "cardData": "not a mapping"},
+        {"id": "org/number-tags", "tags": 5},
+        {"id": "org/after", "tags": ["language:tr", "license:mit"]},
+    ]
+    web.add("huggingface.co", "/api/datasets", json_response(items))
+    pipeline, stats = discover(make_pipeline, "huggingface", {"filters": ["language:tr"]})
+    assert stats["errors"] == []
+    sources = by_uri(pipeline)
+    names = ("plus", "odd", "text-card", "number-tags", "after")
+    assert set(sources) == {f"https://huggingface.co/datasets/org/{name}" for name in names}
+    claims = sources["https://huggingface.co/datasets/org/plus"].metadata["claims"]["under_test"]
+    assert claims["records"] == 1020
+    assert claims["size_bytes"] == 2500
+    assert claims["config_sizes"] == {"default": [2500, 1020]}
+    assert sources["https://huggingface.co/datasets/org/odd"].metadata["claims"]["under_test"]["languages"] == ["tr"]
+    assert sources["https://huggingface.co/datasets/org/after"].metadata["claims"]["under_test"]["license"] == "mit"
+
+
+def test_dataset_cards_in_odd_shapes_are_read_as_far_as_they_go() -> None:
+    card = {
+        "dataset_info": [
+            {"config_name": "tr", "splits": [{"num_bytes": "2,500", "num_examples": "1000+"}, {"num_examples": 20}]},
+            {"config_name": "en", "splits": 5, "dataset_size": float("inf")},
+            {"config_name": "de", "splits": {"num_examples": 7}, "dataset_size": "3,000 bytes"},
+            "junk",
+        ]
+    }
+    assert card_sizes(card, 10) == {"tr": [2500, 1020], "en": [0, 0], "de": [3000, 7]}
+    assert item_claims({"id": "a/b", "tags": "language:tr", "cardData": "not a mapping"})["languages"] == ["tr"]
+    assert item_claims({"id": "a/b", "cardData": ["a", "list"]})["config_sizes"] is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (1000, 1000),
+        (1000.9, 1000),
+        (1.0e6, 1_000_000),
+        ("1000", 1000),
+        ("1000+", 1000),
+        ("1,000,000+", 1_000_000),
+        ("1,234,567", 1_234_567),
+        (" 42 rows\n", 42),
+        ("0", 0),
+        # Not a count: 0 rather than a guess (once "10K" was read as 10).
+        ("10K", 0),
+        ("1.5M", 0),
+        ("1e6", 0),
+        ("12.000", 0),
+        ("1 000", 0),
+        ("1,00", 0),
+        ("50%", 0),
+        ("1000-2000", 0),
+        ("2020-01-01", 0),
+        ("~1000", 0),
+        ("-5", 0),
+        ("many", 0),
+        (-5, 0),
+        (float("inf"), 0),
+        (float("nan"), 0),
+        (True, 0),
+        (None, 0),
+        ([1, 2], 0),
+        ({"n": 1}, 0),
+        pytest.param(10**19, 0, id="huge-int"),
+        pytest.param(1e300, 0, id="huge-float"),
+        pytest.param("9" * 20, 0, id="20-digits"),
+        pytest.param("9" * 5000, 0, id="5000-digits"),  # int() refuses that many: never asked
+    ],
+)
+def test_counts_written_by_hand(value: Any, expected: int) -> None:
+    assert as_count(value) == expected
+
+
+def test_a_record_that_cannot_be_read_costs_only_that_record(
+    make_pipeline: Callable[..., Pipeline],
+    web: MockWeb,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    original = huggingface.item_claims
+
+    def claims(item: dict[str, Any], max_configs: int = 500) -> dict[str, Any]:
+        if item["id"] == "org/broken":
+            raise ValueError("unreadable card")
+        return original(item, max_configs)
+
+    monkeypatch.setattr(huggingface, "item_claims", claims)
+    items = [{"id": "org/broken", "tags": ["language:tr"]}, {"id": "org/fine", "tags": ["language:tr"]}]
+    web.add("huggingface.co", "/api/datasets", json_response(items))
+    with caplog.at_level(logging.WARNING):
+        pipeline, stats = discover(make_pipeline, "huggingface", {"filters": ["language:tr"]})
+    assert set(by_uri(pipeline)) == {"https://huggingface.co/datasets/org/fine"}
+    assert stats["errors"] == []  # not a failed discovery: nothing to try again
+    assert "skipped org/broken: ValueError: unreadable card" in caplog.text
 
 
 def test_doaj(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
