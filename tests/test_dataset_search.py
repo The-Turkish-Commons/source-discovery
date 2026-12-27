@@ -430,15 +430,30 @@ def test_a_token_is_sent_when_there_is_one(
     make_pipeline: Callable[..., Pipeline], web: MockWeb, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[httpx.Request] = []
-    web.add(VIEWER, "/search", viewer(statuses={"gated/one": 403}, asked=asked))
+    web.add(VIEWER, "/search", viewer(asked=asked))
     monkeypatch.setenv("HF_TOKEN", "hf_secret")
-    _, stats = discover(make_pipeline, "dataset_search", {"datasets": [{"dataset": "gated/one"}], "queries": ["a"]})
+    _, stats = discover(make_pipeline, "dataset_search", {"datasets": TARGETS[1:], "queries": [PHRASE]})
     assert asked[0].headers["authorization"] == "Bearer hf_secret"
     assert not stats["errors"]
     monkeypatch.delenv("HF_TOKEN")
     asked.clear()
-    discover(make_pipeline, "dataset_search", {"datasets": [{"dataset": "gated/one"}], "queries": ["a"]})
+    discover(make_pipeline, "dataset_search", {"datasets": TARGETS[1:], "queries": [PHRASE]})
     assert "authorization" not in asked[0].headers
+
+
+def test_a_search_that_can_search_no_dataset_is_an_error(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    # Taken for done with nothing found, it would not be tried again: an error, so it is.
+    web.add(VIEWER, "/search", viewer(statuses={"web/fineweb": 401, "web/hplt": 401}))
+    _, stats = discover(make_pipeline, "dataset_search", {"datasets": TARGETS, "queries": QUERIES})
+    assert stats["errors"] == ["under_test: no dataset can be searched: HTTP 401 (simulated 401)"]
+    # For different reasons, each is named.
+    web.add(VIEWER, "/search", viewer(statuses={"gated/two": 403}))
+    params = {"datasets": [{"dataset": "gone/one"}, {"dataset": "gated/two"}], "queries": QUERIES}
+    _, stats = discover(make_pipeline, "dataset_search", params)
+    assert stats["errors"] == [
+        "under_test: no dataset can be searched: gone/one default/train: HTTP 404 (The dataset does not exist on "
+        "the Hub.); gated/two default/train: HTTP 403 (simulated 403)"
+    ]
 
 
 def test_columns_are_found_or_named(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

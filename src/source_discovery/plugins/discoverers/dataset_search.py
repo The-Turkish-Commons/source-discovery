@@ -22,7 +22,8 @@ whole corpus, such as FineWeb-2's ``test``, widens the reach.
 A dataset that is missing, gated or not searchable is skipped with a warning. When the Dataset
 Viewer says to slow down (429: its rate limit, lower without a token), the page is asked again
 after a wait (``rate_limit_pause``, or the wait it names), within ``max_rate_limit_wait``. A token
-that is refused where none is needed (mistyped, expired) is dropped with a warning. The searches
+that is refused where none is needed (mistyped, expired) is dropped with a warning; when no
+dataset at all can be searched, that is an error (to be tried again, not done). The searches
 that fail are tried once more at the end, after ``retry_pause``, never answered from the run's
 cache. What is still not done then is named
 in a warning when the dataset never answered while others did (it has no search index, say) or
@@ -226,9 +227,9 @@ class _Run:
     partial: set[str] = field(default_factory=set)
     read: dict[str, int] = field(default_factory=dict)
     kept: dict[str, int] = field(default_factory=dict)
-    #: dataset splits that answered at least once, and those that cannot be searched
+    #: dataset splits that answered at least once, and those that cannot be searched (and why)
     answered: set[str] = field(default_factory=set)
-    unsearchable: set[str] = field(default_factory=set)
+    unsearchable: dict[str, str] = field(default_factory=dict)
     #: per dataset split, why its searches of the last pass failed
     failed: dict[str, list[str]] = field(default_factory=dict)
     #: the next wait for the Dataset Viewer's rate limit (0: the first one), and the seconds waited
@@ -292,7 +293,7 @@ class DatasetSearchDiscoverer(Discoverer):
                         else:
                             self._record(ctx, sites, url, target, text, excerpt, label in run.partial)
                 except _Unsearchable as exc:
-                    run.unsearchable.add(label)
+                    run.unsearchable[label] = str(exc)
                     ctx.log.warning("discoverer %s: %s cannot be searched, skipped: %s", ctx.discoverer_id, label, exc)
                     continue
                 except _Refused as exc:
@@ -320,6 +321,16 @@ class DatasetSearchDiscoverer(Discoverer):
             )
             await ctx.sleep(self.params.retry_pause)
         self._report_failures(ctx, run, todo, planned)
+        if planned and set(planned) <= set(run.unsearchable):
+            # Nothing was searched (the address of the viewer, the token …): an error, so that the
+            # search is tried again, not taken for done with nothing found.
+            reasons = dict.fromkeys(run.unsearchable[label] for label in planned)
+            why = (
+                next(iter(reasons))
+                if len(reasons) == 1
+                else "; ".join(f"{label}: {run.unsearchable[label]}" for label in planned)
+            )
+            ctx.errors.append(f"no dataset can be searched: {why}")
         for label in sorted(run.read):
             ctx.log.info(
                 "discoverer %s: %s: %d rows read, %d kept%s",
