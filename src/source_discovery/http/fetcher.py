@@ -17,6 +17,7 @@ import email.utils
 import json
 import logging
 import os
+import re
 import socket
 import ssl
 import time
@@ -251,6 +252,22 @@ def _retry_after(value: str | None) -> float | None:
     if parsed is None:
         return None
     return max(0.0, parsed.timestamp() - time.time())
+
+
+_RATELIMIT_RESET = re.compile(r"(?:^|[;,\s])t=(\d+(?:\.\d+)?)")
+
+
+def advertised_wait(result: FetchResult) -> float | None:
+    """Seconds an answer asks to wait before the next request.
+
+    ``Retry-After`` (seconds or a date), else the reset of a ``RateLimit`` header
+    (``"api";r=0;t=55``: the quota comes back in 55 seconds), else None.
+    """
+    wait = _retry_after(result.header("retry-after"))
+    if wait is None:
+        found = _RATELIMIT_RESET.search(result.header("ratelimit") or "")
+        wait = float(found.group(1)) if found else None
+    return wait
 
 
 class Fetcher:
@@ -609,7 +626,8 @@ class Fetcher:
         result.elapsed = network
         if result.error:
             self.stats["errors"] += 1
-        if use_cache and result.error is None and result.status < 500:
+        # A passing refusal (429, 408 …) is not kept: the next request for the URL is a new try.
+        if use_cache and result.error is None and result.status < 500 and result.status not in TRANSIENT_STATUSES:
             self._remember(cache_key, result, max_bytes)
         return result
 

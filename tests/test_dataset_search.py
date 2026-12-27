@@ -238,9 +238,89 @@ def test_a_dataset_that_stops_answering_has_the_discovery_done_again(
     params = {"datasets": TARGETS[1:], "queries": QUERIES, "retry_pause": 0}
     pipeline, stats = discover(make_pipeline, "dataset_search", params)
     assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}  # found first
-    [error] = stats["errors"]
-    assert error.startswith("under_test: web/hplt tur_Latn/train: 2 of 3 searches not done after two tries (https://")
-    assert error.endswith("HTTP 500 (The server is busy.)): Atıf 4.0 Uluslararası, Creative Commons Atıf")
+    # Short enough for a log line: what failed and why, not the address of the request.
+    assert stats["errors"] == [
+        "under_test: web/hplt tur_Latn/train: 2 of 3 searches not done after two tries "
+        "(HTTP 500 (The server is busy.)): Atıf 4.0 Uluslararası, Creative Commons Atıf"
+    ]
+
+
+def test_a_search_that_failed_is_asked_again_and_not_answered_from_memory(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    inner, asked = viewer(), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params["query"])
+        if len(asked) == 1:  # a page of the service's own, not an answer: kept by a cache, it would be again
+            return httpx.Response(
+                200, text="<html><body>Bir hata oluştu</body></html>", headers={"content-type": "text/html"}
+            )
+        return inner(request)
+
+    web.add(VIEWER, "/search", handler)
+    pipeline, stats = discover(make_pipeline, "dataset_search", {"datasets": TARGETS[1:], "queries": [PHRASE]})
+    assert asked == [PHRASE, PHRASE]
+    assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}
+    assert not stats["errors"]
+
+
+def rate_limited(times: int, headers: dict[str, str] | None = None) -> Callable[[httpx.Request], httpx.Response]:
+    """The simulated viewer, answering 429 to the first *times* requests."""
+    inner, calls = viewer(), [0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls[0] += 1
+        if calls[0] <= times:
+            return httpx.Response(429, json={"error": "Rate limit reached"}, headers=headers or {})
+        return inner(request)
+
+    return handler
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits of the pipelines made from now on (the run's clock; a test's does not wait)."""
+    seen: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        seen.append(seconds)
+
+    monkeypatch.setattr(conftest, "no_sleep", sleep)
+    return seen
+
+
+def test_when_the_viewer_says_to_slow_down_the_same_page_is_asked_again_later(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, caplog: pytest.LogCaptureFixture, waits: list[float]
+) -> None:
+    # Refused once (a test's fetcher does not retry); the quota comes back in 240 s.
+    web.add(VIEWER, "/search", rate_limited(1, {"RateLimit": '"api";r=0;t=240'}))
+    with caplog.at_level(logging.WARNING):
+        params = {"datasets": TARGETS, "queries": [PHRASE], "exclude_hosts": ["tumblr.com"]}
+        pipeline, stats = discover(make_pipeline, "dataset_search", params)
+    assert "the Dataset Viewer asks to slow down (HTTP 429 (Rate limit reached)); asked again in 240 s" in caplog.text
+    assert [w for w in waits if w >= 60] == [240]  # waited once, as the answer said, then all went on
+    # An answer that names a short wait is believed once; said again, the wait grows.
+    waits.clear()
+    web.add(VIEWER, "/search", rate_limited(2, {"Retry-After": "20"}))
+    discover(make_pipeline, "dataset_search", {"datasets": TARGETS[1:], "queries": [PHRASE]})
+    assert [w for w in waits if w >= 20] == [20, 40]
+    assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}
+    assert "searches not done" not in caplog.text  # nothing failed: the search was asked again, not given up
+    assert not stats["errors"]
+
+
+def test_the_waits_for_the_rate_limit_grow_and_have_an_end(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, waits: list[float]
+) -> None:
+    web.add(VIEWER, "/search", rate_limited(1000))
+    params = {"datasets": TARGETS[1:], "queries": [PHRASE], "rate_limit_pause": 100, "max_rate_limit_wait": 300}
+    _, stats = discover(make_pipeline, "dataset_search", params)
+    assert [w for w in waits if w >= 60] == [100, 200, 60]  # doubled, until a third (400 s) would be too many
+    assert stats["errors"] == [  # then it counts as failed (the 60 s: the pause before the second try)
+        "under_test: web/hplt tur_Latn/train: 1 of 1 searches not done after two tries "
+        f"(HTTP 429 (Rate limit reached)): {PHRASE}"
+    ]
 
 
 def test_a_few_searches_that_keep_failing_are_named_and_skipped(
