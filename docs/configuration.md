@@ -160,8 +160,9 @@ data:
 * **Licences** (`src/source_discovery/data/licenses.yaml`) — families with an openness
   score, and licences with SPDX-style ids, names, aliases, URL prefixes, text patterns
   and attributes (`attribution`, `share_alike`, `commercial_use`, `derivatives`,
-  `redistribution`, `open_definition`, `osi_approved`, `review`). An entry with an
-  existing id is merged.
+  `redistribution`, `open_definition`, `osi_approved`, `covers_contents`, `review`).
+  `covers_contents: false` marks a database licence (ODbL, ODC-By), which covers the
+  database and not the works collected in it. An entry with an existing id is merged.
 * **AI agents** (`data/ai_agents.yaml`) — robots.txt product tokens with categories
   (`training`, `search`, `assistant`, `agent`, `data_provider`, `undocumented`) and
   policy tokens such as `__usage_ai-training`. Refresh with

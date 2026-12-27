@@ -152,17 +152,28 @@ The criterion checks the primary licence, in this order:
 2. a `denied` id or a licence of the `denied_families` → `fail`;
 3. an `allowed` id or a licence of the `allowed_families` whose attributes do not match
    `require_attributes` → `fail`; neither allowed nor denied → `on_other`;
-4. confidence below `min_confidence` → `warn` (for example a licence stated by the
+4. a licence that covers a compilation and not the works in it → `on_contents_not_covered`
+   (`warn` by default). A database licence says so in its own terms: ODbL and ODC-By
+   (`covers_contents: false` in the knowledge base) do "not cover any rights (other than
+   Database Rights or in contract) in individual Contents contained in the Database", so
+   the texts of a corpus under ODC-By (C4, mC4, FineWeb, MADLAD-400) stay their authors'.
+   A web corpus under CC0 can say the same on its card ("we do not own any of the text",
+   "subject to Common Crawl's terms of use"): the probe keeps such statements, each with
+   an excerpt of the page it was found on, in its evidence (`contents_not_covered`; the
+   patterns are its `contents_not_covered_phrases`). The knowledge base is read when the
+   criterion runs, so a `rescore` applies it to evidence gathered before. Set `pass`
+   where the contents are facts rather than works (open data tables);
+5. confidence below `min_confidence` → `warn` (for example a licence stated by the
    uploader of a record on an open platform: the probe's `uploaded_by_users` caps the
    confidence of licences found for records on such hosts — `archive.org` 0.45,
    `huggingface.co` 0.75 by default — because the uploader is not necessarily the
    rights holder);
-5. a licence flagged for review in the knowledge base (e.g. official works) → `on_review`;
-6. a statement of another licence family that is about as strong as the primary one
+6. a licence flagged for review in the knowledge base (e.g. official works) → `on_review`;
+7. a statement of another licence family that is about as strong as the primary one
    (confidence within 0.1) or more restrictive (a "non-commercial" footer beside a
    CC BY-SA link) → `on_conflict`; weaker mentions of more open licences, such as a
    copyright policy page that also names CC0 or public-domain texts, are not conflicts;
-7. otherwise → `pass`.
+8. otherwise → `pass`.
 
 `score: openness` uses the family's openness (public domain 1.0, permissive 1.0,
 copyleft 0.9 …), `binary` gives 1 or 0.

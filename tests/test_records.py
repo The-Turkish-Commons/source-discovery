@@ -338,6 +338,60 @@ def test_dataset_size_falls_back_to_the_repository(make_pipeline: Callable[..., 
     assert content.data["records"] is None
 
 
+def test_licences_that_cover_a_compilation_and_not_its_texts(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    items = [
+        {"id": f"org/{name}", "tags": ["language:tr", f"license:{licence}", "modality:text"]}
+        for name, licence in (
+            ("web-tr", "cc0-1.0"),
+            ("derleme", "odc-by"),
+            ("oscar-mini", "cc0-1.0"),
+            ("kitaplar", "cc-by-4.0"),
+        )
+    ]
+    web.add("huggingface.co", "/api/datasets", json_handler(items))
+    platform_robots(web, "huggingface.co")
+    cards = {
+        # a web corpus whose card says what its CC0 covers
+        "web-tr": "<h2>Licensing</h2><p>We do not own any of the text from which these data has been extracted. "
+        "We license the actual packaging of these data under CC0.</p>",
+        # a corpus under a database licence: the licence itself says it leaves the texts out
+        "derleme": "<p>A corpus of Turkish texts.</p>",
+        # a copy of a web corpus whose card leaves out what the original says
+        "oscar-mini": "<p>A small sample for quick experiments.</p>",
+        # the authors themselves license their texts
+        "kitaplar": "<p>The authors retain copyright and license their texts under CC BY 4.0.</p>",
+    }
+    for name, card in cards.items():
+        page = html_page(f"org/{name} · Datasets at Hugging Face", card + paragraphs(TEXT_EN, 4))
+        web.add("huggingface.co", f"/datasets/org/{name}", text(page))
+
+    pipeline = records_pipeline(make_pipeline, "hf_turkish")
+    run(pipeline)
+
+    def judged(name: str) -> tuple[Any, Any]:
+        source = only_source(pipeline, f"https://huggingface.co/datasets/org/{name}")
+        return pipeline.catalog.results(source.id)["license"], pipeline.store.latest(source.id)["license"]
+
+    stated, evidence = judged("web-tr")
+    assert stated.status.value == "warn", stated.message
+    assert 'the source says "We do not own any of the text"' in stated.message
+    phrases = [s["phrase"] for s in evidence.data["contents_not_covered"]]
+    assert phrases == ["We do not own any of the text", "license the actual packaging"]
+    assert evidence.data["contents_not_covered"][0]["artifact"]  # the quote can be checked against the page
+    database, _ = judged("derleme")
+    assert database.status.value == "warn", database.message
+    assert database.details["contents_not_covered"]["licence_terms"] is True
+    named, _ = judged("oscar-mini")  # The Turkish Commons knows web corpora by name too
+    assert named.status.value == "warn", named.message
+    assert named.details["exception"] == "web_crawl_corpus"
+    licensed, evidence = judged("kitaplar")
+    assert licensed.status.value == "pass", licensed.message
+    assert "contents_not_covered" not in licensed.details
+    assert evidence.data["contents_not_covered"] == []
+
+
 def zenodo_record(record_id: int, files: list[tuple[str, int]]) -> dict[str, Any]:
     api = f"https://zenodo.org/api/records/{record_id}"
     return {

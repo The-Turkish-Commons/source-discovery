@@ -27,6 +27,24 @@ ise sayılır:
 **uymak sayılmaz**. Böyle kaynaklar hedefe sayılmaz, ayrı bir listede (`review.csv`)
 incelemeye aday olarak verilir. Bir koşulu `fail` olan kaynak hiçbir listede yer almaz.
 
+### Web derlemleri neden sayılmaz
+
+FineWeb, C4, mC4, MADLAD-400, OSCAR, HPLT, CulturaX gibi derlemler Common Crawl'ın taradığı
+sıradan web sayfalarından oluşur. Bu sayfaların çoğu "tüm hakları saklı"dır. Derlemin
+üzerindeki lisans (ODC-By, CC0) yalnızca derlemenin kendisini kapsar: sayfaların seçilmesini,
+paketlenmesini, üst veriyi. İçindeki metinleri kapsamaz:
+
+* ODC-By ve ODbL bunu kendi metinlerinde söyler (madde 2.4: lisans, veritabanındaki tek tek
+  içeriklerdeki hakları kapsamaz). source-discovery bunu lisans bilgi tabanından bilir.
+* OSCAR ve HPLT kartlarında metinlerin sahibi olmadıklarını, yalnızca paketlemeyi
+  lisansladıklarını yazar; FineWeb ve C4, kullanımın Common Crawl'ın koşullarına da tabi
+  olduğunu ekler. source-discovery bu ifadeleri kanıtıyla (alıntı ve sayfanın kopyası) saklar.
+* Bu ifadeleri kartından çıkarmış kopyalar için profil, bilinen derlemleri adlarından da
+  tanır (`web_crawl_corpus`: fineweb, c4, oscar, hplt, culturax, madlad, cc100 …).
+
+Böyle bir kaynağın `license` koşulu `warn` olur: 1000'e sayılmaz, `review.csv`'de gerekçesiyle
+yer alır.
+
 ## Nasıl çalışır
 
 1. Bir *dalganın* keşifçilerini çalıştırır. Dalgalar, `ttc-1000.yaml` içindeki
@@ -159,6 +177,31 @@ sürebilir), sonra listeler yazılır. Devam etmek için aynı komutu yeniden ç
 Daha önce tamamlanan keşifler atlanır (`--rediscover` hepsini yeniden yaptırır),
 doğrulanmış kaynaklar yeniden doğrulanmaz.
 
+### Koşullar değişince (güncelleme sonrası)
+
+`git pull` source-discovery'ye yeni koşul ya da lisans bilgisi getirdiyse, profili
+değiştirdiyseniz ya da başka bir `--set` verdiyseniz, betik başlarken bunu fark eder.
+Kaldığı yerden devam etmeden önce doğrulanmış kaynakları **saklı kanıtlarıyla bir kez yeniden
+değerlendirir** (`source-discovery rescore`). Sayfalar yeniden indirilmez; birkaç bin kaynak
+birkaç dakika sürer. Günlükte şöyle görünür:
+
+```text
+koşullar ya da source-discovery değişti: doğrulanmış 2400 kaynak saklı kanıtlarıyla yeniden değerlendiriliyor (sayfalar yeniden indirilmez)
+  yeniden değerlendirildi: uygun 1000 → 930, incelemeye aday 600 → 670
+```
+
+Ardından eksilenlerin yerini doldurmak için doğrulamaya devam eder. Çalışan bir toplayıcıyı
+güncellemek için:
+
+```bash
+kill $(pgrep -f collect_qualified.py)        # düzenli durur, listeleri yazar
+while pgrep -f collect_qualified.py > /dev/null; do sleep 5; done   # durmasını bekler
+cd ~/source-discovery && git pull && . .venv/bin/activate
+export SD_CONTACT="https://projeniz.example/iletisim"
+nohup python scripts/collect_qualified.py \
+  -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000 >> ~/ttc-1000.log 2>&1 &
+```
+
 ## Çıktılar
 
 `~/ttc-1000/collected/` dizinine yazılır:
@@ -178,6 +221,8 @@ CSV sütunlarından bazıları:
 * `language_score`: örneklenen metindeki Türkçe payı.
 * `text_bytes`: metin miktarı.
 * `discovered_by`: kaynağı bulan keşifçi.
+* `review_reasons`: incelemeye adaylarda `pass` olmayan her koşulun iletisi. Örneğin bir web
+  derlemi için `license: CC0-1.0 (public_domain) covers the compilation, not the works in it: …`.
 * `last_error`: incelemeye adaylarda kararın neden verilemediği. Örneğin `transient: …`
   ile başlayan bir değer, sitenin geçici olarak ulaşılamadığını gösterir. Böyle bir site
   bir gün sonra yeniden denenir.

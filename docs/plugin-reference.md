@@ -297,6 +297,7 @@ Finds licences declared for the source and selects the most reliable one.
 | `max_license_pages` | int | `2` |  |
 | `link_pattern` | str | `"licen[cs]\|lisans\|telif\|copyright\|creative\\s*commons\|açık\\s+veri\|open\\s+da…` |  |
 | `method_confidence` | dict[str, float] | `{"rel_license": 0.95, "jsonld": 0.9, "declared": 0.85, "meta": 0.8, "license_…` |  |
+| `contents_not_covered_phrases` | list[str] | `["\\b(?:we\|i)\\s+(?:do\\s+not\|don['’]t)\\s+(?:own\|hold)\\s+(?:the\\s+)?(?:cop…` | Patterns of statements that the licence covers a compilation and not the works in it ('we do not own any of the text', 'subject to Common Crawl's terms of use'), looked for in the texts read for licences. Found ones are kept as evidence (contents_not_covered); the licence criterion's on_contents_not_covered decides what they mean. |
 | `uploaded_by_users` | dict[str, float] | `{"archive.org": 0.45, "huggingface.co": 0.75}` | Hosts (patterns) where anyone can upload a record and state its licence: the statement is the uploader's, who is not necessarily the rights holder. The confidence of licences found for records on these hosts is capped at the value; below the licence criterion's min_confidence the result is a warning. |
 
 ### `page`
@@ -519,6 +520,7 @@ Checks the primary licence against allowed/denied families and ids.
 | `on_review` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` |  |
 | `on_conflict` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` |  |
 | `on_other` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | Licence found but neither allowed nor denied. |
+| `on_contents_not_covered` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | Outcome when an acceptable licence covers a compilation and not the works in it: a database licence (covers_contents: false in the knowledge base: ODbL, ODC-By), or a statement found beside it ('we do not own any of the text', 'subject to Common Crawl's terms of use'). pass where the contents are facts rather than works (open data tables). |
 | `use_declared` | bool | `true` |  |
 | `score` | "openness" \| "binary" | `"openness"` |  |
 | `exceptions` | list[CriterionException] | `[]` | Outcomes that replace the criterion's own when a condition holds, e.g. official works (FSEK art. 31) behind an 'all rights reserved' footer: {name, when, status: warn, applies_to: [fail, unknown], message}. |

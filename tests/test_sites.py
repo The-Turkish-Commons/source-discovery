@@ -12,6 +12,7 @@ import pytest
 
 from source_discovery.config.loader import load_profile
 from source_discovery.config.schema import HttpConfig
+from source_discovery.core.errors import PluginError
 from source_discovery.core.knowledge import KnowledgeBase
 from source_discovery.core.langdetect import Detection, detect_language, prose_text
 from source_discovery.core.models import CriterionResult, Source, Status, isoformat, utcnow
@@ -20,6 +21,7 @@ from source_discovery.extract import pdf_supported
 from source_discovery.http.fetcher import Fetcher
 from source_discovery.pipeline import Pipeline, accept_language
 from source_discovery.plugins.probes.access import _PAYWALL
+from source_discovery.plugins.probes.license import LicenseProbe
 from source_discovery.plugins.probes.volume import _language_shares, parse_sitemap_languages
 from source_discovery.verification.base import select_sample_links
 from source_discovery.verification.engine import _made_unread
@@ -317,6 +319,44 @@ def test_cookies_last_for_one_redirect_chain() -> None:
 )
 def test_turkish_licence_names(statement: str, expected: list[str]) -> None:
     assert [m.license.id for m in KB.licenses.match_text(statement)] == expected
+
+
+@pytest.mark.parametrize(
+    ("statement", "found"),
+    [
+        # what corpora built from crawled pages, and copies of them, say on their cards
+        ("We do not own any of the text from which these data has been extracted.", True),
+        ("We license the actual packaging, the metadata and the annotations of these data under CC0.", True),
+        ("The use of this dataset is also subject to CommonCrawl's Terms of Use.", True),
+        ("By using it you are also bound by the Common Crawl terms of use in respect of the content.", True),
+        ("The licence does not apply to the underlying texts, which stay with their publishers.", True),
+        ("Copyright of the original articles remains with the news outlets.", True),
+        ("The texts remain the property of their respective owners.", True),
+        ("I don't own the content: it was scraped from public forums.", True),
+        ("Metinlerin sahibi değiliz; yalnızca derlemeyi paylaşıyoruz.", True),
+        ("Haberlerin telif hakları ilgili kaynak sitelere aittir.", True),
+        ("İçeriklerin telif hakları ilgili sahiplerine aittir.", True),
+        ("Veri seti Common Crawl'ın kullanım koşullarına tabidir.", True),
+        # what open sources say about the rights in their own texts
+        ("Authors retain copyright and grant the journal the right of first publication under CC BY 4.0.", False),
+        ("Makalelerin telif hakları yazarlarına aittir ve CC BY-NC 4.0 ile lisanslanmıştır.", False),
+        ("Yayınlanan makalelerin telif hakları ilgili yazarlarına aittir.", False),
+        ("All trademarks and copyrights belong to their respective owners.", False),
+        ("This dataset was built from Wikipedia and is released under CC BY-SA 4.0.", False),
+        ("We do not own a car, and we hold the data in Ankara.", False),
+        ("© 2026 Kapalı Yayın A.Ş. Tüm hakları saklıdır.", False),
+    ],
+)
+def test_statements_that_a_licence_covers_only_the_compilation(statement: str, found: bool) -> None:
+    pattern = LicenseProbe()._contents
+    assert pattern is not None
+    assert (pattern.search(statement) is not None) is found
+
+
+def test_a_statement_pattern_that_does_not_compile_is_a_configuration_error() -> None:
+    with pytest.raises(PluginError, match="contents_not_covered_phrases"):
+        LicenseProbe({"contents_not_covered_phrases": ["(unclosed"]})
+    assert LicenseProbe({"contents_not_covered_phrases": []})._contents is None
 
 
 def test_policy_pages_naming_other_licences_are_not_conflicts(

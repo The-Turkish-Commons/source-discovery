@@ -122,6 +122,52 @@ class TestLicense:
         outcome = evaluate("license", {"use_declared": False}, license={"primary": entry, "candidates": [entry]})
         assert outcome.status == Status.UNKNOWN
 
+    def test_a_database_licence_does_not_cover_the_works_in_it(self) -> None:
+        # ODC-By and ODbL say so themselves (section 2.4): the texts of a corpus under them stay their authors'.
+        entry = license_entry("ODC-By-1.0", method="declared", confidence=0.75)
+        data = {"primary": entry, "candidates": [entry], "found": True}
+        outcome = evaluate("license", license=data)
+        assert outcome.status == Status.WARN
+        assert "database licence" in outcome.message
+        assert outcome.details["contents_not_covered"]["licence_terms"] is True
+        # Where the contents are facts (open data tables), a profile lets it pass; the finding stays.
+        facts = evaluate("license", {"on_contents_not_covered": "pass"}, license=data)
+        assert facts.status == Status.PASS
+        assert facts.details["contents_not_covered"]["licence_terms"] is True
+        strict = evaluate("license", {"on_contents_not_covered": "fail"}, license=data)
+        assert strict.status == Status.FAIL
+        assert strict.score == 0.0
+
+    def test_a_statement_that_the_licence_covers_only_the_compilation(self) -> None:
+        entry = license_entry("CC0-1.0", method="declared", confidence=0.75)
+        statement = {
+            "phrase": "We do not own any of the text",
+            "location": "main text",
+            "url": "https://huggingface.co/datasets/org/web",
+            "excerpt": "We do not own any of the text from which these data has been extracted.",
+            "artifact": "0" * 64,
+        }
+        data = {"primary": entry, "candidates": [entry], "found": True, "contents_not_covered": [statement]}
+        outcome = evaluate("license", license=data)
+        assert outcome.status == Status.WARN
+        assert 'the source says "We do not own any of the text"' in outcome.message
+        found = outcome.details["contents_not_covered"]
+        assert found["licence_terms"] is False
+        assert found["statements"] == [statement]
+        # It never makes a licence that is not acceptable any better.
+        refused = license_entry("LicenseRef-All-Rights-Reserved", method="footer", confidence=0.7)
+        data = {"primary": refused, "candidates": [refused], "contents_not_covered": [statement]}
+        assert evaluate("license", license=data).status == Status.FAIL
+
+    def test_evidence_gathered_before_the_licence_knowledge(self) -> None:
+        # A rescore judges stored evidence: no statements were looked for then, and the licence's
+        # attributes were copied from an older knowledge base. The knowledge base of today decides.
+        stored = license_entry("ODC-By-1.0", method="declared", confidence=0.75)
+        del stored["attributes"]["covers_contents"]
+        assert evaluate("license", license={"primary": stored, "candidates": [stored]}).status == Status.WARN
+        cc0 = license_entry("CC0-1.0", method="declared", confidence=0.75)
+        assert evaluate("license", license={"primary": cc0, "candidates": [cc0]}).status == Status.PASS
+
 
 class TestLanguage:
     def test_share_thresholds(self) -> None:
