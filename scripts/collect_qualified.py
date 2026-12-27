@@ -222,20 +222,23 @@ class CliEngine:
         self.heartbeat_every = heartbeat_every
         self.grace = grace
 
-    def command(self, *args: str) -> list[str]:
+    def command(self, *args: str, verbose: bool = False) -> list[str]:
         command = [sys.executable, "-m", "source_discovery"]
         if self.profile:
             command += ["-p", self.profile]
         command += ["-w", str(self.workspace)]
         for item in self.overrides:
             command += ["--set", item]
+        if verbose:
+            command.append("-v")
         return [*command, *args]
 
     def discover(self, wave: Sequence[str]) -> Outcome:
         args = ["discover", "--json"]
         for discoverer in wave:
             args += ["--discoverer", discoverer]
-        return self._run(args)
+        # With the discoverers' reports (how far a corpus search is, what it read and kept).
+        return self._run(args, verbose=True)
 
     def verify(self, limit: int) -> Outcome:
         return self._run(["run", "--stages", "verify,classify,prioritize", "--limit", str(limit), "--json"])
@@ -246,9 +249,9 @@ class CliEngine:
     def rescore(self) -> Outcome:
         return self._run(["rescore", "--no-report", "--json"])
 
-    def _run(self, args: Sequence[str]) -> Outcome:
+    def _run(self, args: Sequence[str], *, verbose: bool = False) -> Outcome:
         process = subprocess.Popen(
-            self.command(*args),
+            self.command(*args, verbose=verbose),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             text=True,
@@ -747,10 +750,12 @@ class Collector:
             outcome = self.step("keşif", lambda names=tuple(todo): self.engine.discover(names))
             info = outcome.stats.get("discover") or {}
             errors = [str(error) for error in info.get("errors") or []]
+            failed = [name for name in todo if any(error.startswith(f"{name}: ") for error in errors)]
             self.log(f"  keşif: {info.get('emitted', 0)} aday, {info.get('new', 0)} yeni, {len(errors)} hata")
+            if len(todo) > 1:
+                self.log_by_discoverer(todo, info.get("by_discoverer") or {}, failed)
             for error in errors[:5]:
                 self.log(f"    ! {error[:200]}")
-            failed = [name for name in todo if any(error.startswith(f"{name}: ") for error in errors)]
             self.mark_discovered([name for name in todo if name not in failed])
             for name in failed:
                 if name in failing_before:
@@ -768,6 +773,15 @@ class Collector:
         if still:
             self.mark_failing(still)
             self.log(f"  hâlâ hata veren keşifçiler (betik yeniden çalıştırılınca yeniden denenir): {', '.join(still)}")
+
+    def log_by_discoverer(self, names: Sequence[str], counts: dict[str, Any], failed: Sequence[str]) -> None:
+        for name in names:
+            mine = counts.get(name) if isinstance(counts.get(name), dict) else {}
+            notes = [note for note, on in (("hata", name in failed), ("bütçe doldu", mine.get("budget_reached"))) if on]
+            self.log(
+                f"    {name}: {mine.get('emitted', 0)} aday, {mine.get('new', 0)} yeni"
+                + (f" ({', '.join(notes)})" if notes else "")
+            )
 
     def mark_discovered(self, names: Sequence[str]) -> None:
         keys = {name: self.settings.discoverer_keys[name] for name in names if self.settings.discoverer_keys.get(name)}

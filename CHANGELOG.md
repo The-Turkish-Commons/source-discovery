@@ -45,9 +45,12 @@ All notable changes to this project are documented here. The format follows
   matching pages, examples and an excerpt, never a licence: a row is an old copy made by
   someone else, and the site is verified on the site. A dataset that is missing, gated or
   not searchable is skipped with a warning. Searches that fail are tried once more at the
-  end of the run, after a pause (`retry_pause`); a dataset that still never answered while
-  others did is skipped with a warning too, and other failures are errors, which have the
-  discovery done again later. The Turkish Commons profile adds
+  end of the run, after a pause (`retry_pause`), those set aside first. What is still not
+  done is named in a warning when the dataset never answered while others did, or when at
+  most half of its searches are left (queries too heavy for it); it is an error, which has
+  the discovery done again later, only when the dataset stopped answering or nothing
+  answered at all. A progress line is logged each tenth of the way (`-v`). The Turkish
+  Commons profile adds
   `corpus_search_tr`, 58 phrases with which Turkish and English pages state a licence its
   conditions can accept (CC BY, CC BY-SA, CC0, public domain), searched in
   mogan-turkish-web, FineWeb-2 (`tur_Latn`, train and test) and HPLT 2.0 (`tur_Latn`), in
@@ -59,6 +62,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+* `scripts/collect_qualified.py` logs what each discoverer of a wave found (candidates, new
+  ones, an error, the candidate budget reached), and runs discovery with `-v`, so that the
+  discoverers' own reports, such as how far a corpus search is, reach its log.
 * `scripts/collect_qualified.py` no longer waits for a discoverer that failed at its last
   start too (a site unreachable from the machine, such as a portal that blocks its
   address): it is tried once, the run goes on, and the log says how to switch it off. It

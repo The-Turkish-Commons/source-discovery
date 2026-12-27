@@ -679,11 +679,17 @@ def test_a_discoverer_that_fails_is_tried_again(rig: Callable[..., Rig]) -> None
 
 def test_only_the_discoverers_that_failed_are_tried_again(rig: Callable[..., Rig]) -> None:
     r = rig()
-    partly = cq.Outcome(0, {"stats": {"discover": {"emitted": 5, "new": 5, "errors": ["wave_b: timed out"]}}})
-    engine = Scripted(r.pipeline, discover=[partly])
+    by = {"wave_a": {"emitted": 5, "new": 4}, "wave_b": {"emitted": 0, "new": 0, "budget_reached": 1}}
+    found = {"emitted": 5, "new": 4, "errors": ["wave_b: timed out"], "by_discoverer": by}
+    engine = Scripted(r.pipeline, discover=[cq.Outcome(0, {"stats": {"discover": found}})])
     assert r.collector("--wave", "wave_a,wave_b", "--target", "2", engine=engine).run() == cq.EXIT_OK
     assert engine.discovered == [("wave_a", "wave_b"), ("wave_b",)]
     assert r.sleeps == [60]
+    # What each discoverer of the wave found, under the total.
+    at = r.lines.index(next(line for line in r.lines if line.endswith("keşif: 5 aday, 4 yeni, 1 hata")))
+    assert r.lines[at + 1].endswith("    wave_a: 5 aday, 4 yeni")
+    assert r.lines[at + 2].endswith("    wave_b: 0 aday, 0 yeni (hata, bütçe doldu)")
+    assert r.lines[at + 3].endswith("    ! wave_b: timed out")
 
 
 def test_a_discoverer_still_failing_is_tried_again_on_the_next_run(rig: Callable[..., Rig]) -> None:
@@ -952,6 +958,7 @@ def test_the_real_commands_run_offline(rig: Callable[..., Rig], tmp_path: Path) 
 
     found = engine.discover(["wave_a"])
     assert found.returncode == 0
+    assert engine.command("discover", verbose=True)[-2:] == ["-v", "discover"]  # the discoverers' reports
     assert found.stats["discover"]["new"] == len(PASSING_A) + len(FAILING) + len(REVIEW)
     assert found.stats["discover"]["by_discoverer"].keys() == {"wave_a"}
     assert cq.count_by_status(tmp_path / "cli-ws" / "catalog.sqlite") == {"new": 7}
@@ -983,7 +990,7 @@ def test_the_real_rescore_judges_the_verified_sources_again(rig: Callable[..., R
 
 
 def fake_command(code: str) -> Callable[..., list[str]]:
-    return lambda *args: [sys.executable, "-c", code]
+    return lambda *args, verbose=False: [sys.executable, "-c", code]
 
 
 @posix_only
