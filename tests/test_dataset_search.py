@@ -225,7 +225,7 @@ def test_searches_that_failed_are_tried_once_more(
     params = {"datasets": TARGETS[1:], "queries": QUERIES[:2]}
     with caplog.at_level(logging.WARNING):
         pipeline, stats = discover(make_pipeline, "dataset_search", params)
-    assert "2 searches failed (web/hplt tur_Latn/train); tried once more in 60 s" in caplog.text
+    assert "2 searches not done (web/hplt tur_Latn/train); tried once more in 60 s" in caplog.text
     assert 60 in waits  # by the run's clock, which a test's pipeline does not wait by
     assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}
     assert not stats["errors"]
@@ -239,16 +239,59 @@ def test_a_dataset_that_stops_answering_has_the_discovery_done_again(
     pipeline, stats = discover(make_pipeline, "dataset_search", params)
     assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}  # found first
     [error] = stats["errors"]
-    assert error.startswith("under_test: web/hplt tur_Latn/train: not searched after two tries (https://")
+    assert error.startswith("under_test: web/hplt tur_Latn/train: 2 of 3 searches not done after two tries (https://")
     assert error.endswith("HTTP 500 (The server is busy.)): Atıf 4.0 Uluslararası, Creative Commons Atıf")
+
+
+def test_a_few_searches_that_keep_failing_are_named_and_skipped(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, caplog: pytest.LogCaptureFixture
+) -> None:
+    heavy = ["Atıf 4.0 Uluslararası", "Creative Commons Atıf"]  # always too slow for the dataset
+    inner, asked = viewer(), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params["query"])
+        if request.url.params["query"] in heavy:
+            return httpx.Response(500, json={"error": "The query took too long."})
+        return inner(request)
+
+    web.add(VIEWER, "/search", handler)
+    queries = [*heavy, PHRASE, "Creative Commons", "Uluslararası Lisansı"]
+    with caplog.at_level(logging.WARNING):
+        pipeline, stats = discover(make_pipeline, "dataset_search", {"datasets": TARGETS[1:], "queries": queries})
+    assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}
+    # Two failures in a row set the dataset aside; the second time, what was set aside is asked
+    # first, so the two heavy queries do not have it taken for down again.
+    assert asked == [*heavy, PHRASE, "Creative Commons", "Uluslararası Lisansı", *heavy]
+    # At most half of its searches left: named, and not an error that would have every search
+    # done again for them.
+    assert "web/hplt tur_Latn/train: 2 of 5 searches not done after two tries, skipped (" in caplog.text
+    assert "The query took too long.)): Atıf 4.0 Uluslararası, Creative Commons Atıf" in caplog.text
+    assert not stats["errors"]
+
+
+def test_how_far_the_searches_are_is_reported(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, caplog: pytest.LogCaptureFixture
+) -> None:
+    web.add(VIEWER, "/search", viewer())
+    queries = [PHRASE, "Creative Commons", "Uluslararası Lisansı", "Atıf 4.0", "Commons Atıf"]
+    with caplog.at_level(logging.INFO, logger="source_discovery.discovery.under_test"):
+        discover(make_pipeline, "dataset_search", {"datasets": TARGETS, "queries": queries})
+    progress = [r.getMessage() for r in caplog.records if "searches done" in r.getMessage()]
+    assert len(progress) == 9  # each tenth of the 10 searches
+    # The first search finds three pages of one site and one of a platform (nothing is excluded).
+    assert progress[0] == "discoverer under_test: 1 of 10 searches done, 4 matching pages on 2 sites so far"
+    assert progress[-1] == "discoverer under_test: 9 of 10 searches done, 5 matching pages on 3 sites so far"
+    assert "web/fineweb tur_Latn/train: 30 rows read, 25 kept" in caplog.text  # a row with only some words
+    assert "web/hplt tur_Latn/train: 10 rows read, 10 kept" in caplog.text
 
 
 def test_when_no_dataset_answers_the_failures_are_errors(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
     web.add(VIEWER, "/search", overloaded(100, 502))
     _, stats = discover(make_pipeline, "dataset_search", {"datasets": TARGETS, "queries": QUERIES, "retry_pause": 0})
     assert [error.split(" (")[0] for error in stats["errors"]] == [
-        "under_test: web/fineweb tur_Latn/train: not searched after two tries",
-        "under_test: web/hplt tur_Latn/train: not searched after two tries",
+        "under_test: web/fineweb tur_Latn/train: 3 of 3 searches not done after two tries",
+        "under_test: web/hplt tur_Latn/train: 3 of 3 searches not done after two tries",
     ]
 
 

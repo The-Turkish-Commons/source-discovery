@@ -20,15 +20,17 @@ The Dataset Viewer searches the whole of a small dataset but only the first rows
 whole corpus, such as FineWeb-2's ``test``, widens the reach.
 
 A dataset that is missing, gated or not searchable is skipped with a warning. The searches that
-fail are tried once more at the end, after ``retry_pause``: a dataset that never answered while
-others did is then skipped with a warning too (it has no search index, say), and what else still
-fails is an error, which has the discovery done again later.
+fail are tried once more at the end, after ``retry_pause``. What is still not done then is named
+in a warning when the dataset never answered while others did (it has no search index, say) or
+when at most half of its searches are left (queries too heavy for it, say); it is an error, which
+has the discovery done again later, when the dataset stopped answering or nothing answered at all.
 """
 
 from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Literal
@@ -226,17 +228,22 @@ class DatasetSearchDiscoverer(Discoverer):
         run = _Run()
         sites: dict[str, _Site] = {}
         pages: set[str] = set()
+        planned = Counter(target.label for target, _, _ in searches)
+        every = max(1, len(searches) // 10)  # a progress line each tenth of the way
         todo: list[_Search] = searches
         for attempt in (1, 2):
             run.failed = {}
-            retry: list[_Search] = []
+            untried: list[_Search] = []  # set aside without asking: tried first the next time
+            failed: list[_Search] = []
             in_a_row: dict[str, int] = {}  # failed searches in a row, per dataset split
-            for target, mode, text in todo:
+            for index, (target, mode, text) in enumerate(todo):
+                if attempt == 1 and index and index % every == 0:
+                    self._progress(ctx, index, len(todo), sites, pages)
                 label = target.label
                 if label in run.unsearchable:
                     continue
                 if in_a_row.get(label, 0) >= 2:  # taken for down: the other datasets are still searched
-                    retry.append((target, mode, text))
+                    untried.append((target, mode, text))
                     continue
                 try:
                     async for url, excerpt in self._search(ctx, run, target, mode, text, headers):
@@ -267,22 +274,24 @@ class DatasetSearchDiscoverer(Discoverer):
                     ctx.log.warning("discoverer %s: %s: %s: %s", ctx.discoverer_id, label, text, exc)
                     run.failed.setdefault(label, []).append(str(exc))
                     in_a_row[label] = in_a_row.get(label, 0) + 1
-                    retry.append((target, mode, text))
+                    failed.append((target, mode, text))
                     continue
                 in_a_row[label] = 0
-            todo = [item for item in retry if item[0].label not in run.unsearchable]
+            # Those set aside first: two searches that keep failing (a query too heavy for the
+            # dataset, say) must not have a dataset that answers taken for down again.
+            todo = [item for item in (*untried, *failed) if item[0].label not in run.unsearchable]
             if not todo or attempt == 2:
                 break
             labels = ", ".join(sorted({target.label for target, _, _ in todo}))
             ctx.log.warning(
-                "discoverer %s: %d searches failed (%s); tried once more in %g s",
+                "discoverer %s: %d searches not done (%s); tried once more in %g s",
                 ctx.discoverer_id,
                 len(todo),
                 labels,
                 self.params.retry_pause,
             )
             await ctx.sleep(self.params.retry_pause)
-        self._report_failures(ctx, run, todo)
+        self._report_failures(ctx, run, todo, planned)
         for label in sorted(run.read):
             ctx.log.info(
                 "discoverer %s: %s: %d rows read, %d kept%s",
@@ -328,19 +337,34 @@ class DatasetSearchDiscoverer(Discoverer):
             if emitted >= limit:
                 return
 
+    def _progress(self, ctx: DiscoveryContext, done: int, total: int, sites: dict[str, _Site], pages: set[str]) -> None:
+        found = len(pages) if self.params.emit == "url" else sum(len(site.pages) for site in sites.values())
+        ctx.log.info(
+            "discoverer %s: %d of %d searches done, %d matching pages%s so far",
+            ctx.discoverer_id,
+            done,
+            total,
+            found,
+            f" on {len(sites)} sites" if self.params.emit == "host" else "",
+        )
+
     @staticmethod
-    def _report_failures(ctx: DiscoveryContext, run: _Run, todo: list[_Search]) -> None:
-        """Say which searches still fail after two tries.
+    def _report_failures(ctx: DiscoveryContext, run: _Run, todo: list[_Search], planned: Counter[str]) -> None:
+        """Say which searches are still not done after two tries.
 
         A dataset split that never answered while others did is not searchable now (no search
         index, for one): it is skipped with a warning, as one that says it cannot be searched.
-        Otherwise the failures are errors, which have the discovery done again later.
+        One that answered and has at most half of its searches left was searched well enough:
+        those left (queries too heavy for it, say) are named in a warning, as doing every search
+        again for them would cost more than they bring. Otherwise (it stopped answering, or
+        nothing answered at all) they are errors, which have the discovery done again later.
         """
         left: dict[str, list[str]] = {}
         for target, _, text in todo:
             left.setdefault(target.label, []).append(text)
         for label, texts in left.items():
             why = (run.failed.get(label) or ["no answer"])[-1]
+            shown = ", ".join(texts[:5]) + (f" … ({len(texts)} in all)" if len(texts) > 5 else "")
             if run.answered and label not in run.answered:
                 ctx.log.warning(
                     "discoverer %s: %s cannot be searched now, skipped: it never answered while others did (%s)",
@@ -348,9 +372,20 @@ class DatasetSearchDiscoverer(Discoverer):
                     label,
                     why,
                 )
-                continue
-            shown = ", ".join(texts[:5]) + (f" … ({len(texts)} in all)" if len(texts) > 5 else "")
-            ctx.errors.append(f"{label}: not searched after two tries ({why}): {shown}")
+            elif label in run.answered and 2 * len(texts) <= planned[label]:
+                ctx.log.warning(
+                    "discoverer %s: %s: %d of %d searches not done after two tries, skipped (%s): %s",
+                    ctx.discoverer_id,
+                    label,
+                    len(texts),
+                    planned[label],
+                    why,
+                    shown,
+                )
+            else:
+                ctx.errors.append(
+                    f"{label}: {len(texts)} of {planned[label]} searches not done after two tries ({why}): {shown}"
+                )
 
     def _excluded(self, url: str) -> bool:
         try:
