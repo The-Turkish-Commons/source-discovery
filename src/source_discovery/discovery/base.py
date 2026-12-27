@@ -85,6 +85,10 @@ class DiscoveryContext:
         self.errors.append(f"not queried after two failures in a row: {shown}")
         return True
 
+    async def sleep(self, seconds: float) -> None:
+        """Wait before asking a service again, by the run's clock."""
+        await self.fetcher.pause(seconds)
+
     def _archive(self, result: FetchResult) -> None:
         self.last_url = result.final_url
         self.last_artifact = None

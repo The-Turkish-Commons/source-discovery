@@ -12,6 +12,7 @@ import pytest
 from source_discovery.core.errors import PluginError
 from source_discovery.pipeline import Pipeline
 from source_discovery.plugins.discoverers.dataset_search import find_phrase, fold, phrase_pattern
+from tests import conftest
 from tests.mockweb import MockWeb
 from tests.test_discoverers import by_uri, discover
 
@@ -173,6 +174,7 @@ def test_a_dataset_that_cannot_be_searched_is_skipped_and_the_others_still_are(
             {"dataset": "web/hplt", "config": "tur_Latn"},
         ],
         "queries": [PHRASE, "Atıf 4.0 Uluslararası", "Creative Commons Atıf"],
+        "retry_pause": 0,
     }
     with caplog.at_level(logging.WARNING):
         pipeline, stats = discover(make_pipeline, "dataset_search", params)
@@ -183,14 +185,71 @@ def test_a_dataset_that_cannot_be_searched_is_skipped_and_the_others_still_are(
     assert (names.count("missing/one"), names.count("gated/one"), names.count("unindexed/one")) == (1, 1, 1)
     assert "missing/one default/train cannot be searched" in caplog.text
     assert "unindexed/one default/train cannot be searched" in caplog.text
-    # Failing: given up after two searches in a row, recorded as an error so that it is tried again.
-    assert names.count("busy/one") == 2
-    assert len(stats["errors"]) == 3
-    assert stats["errors"][0].startswith("under_test: busy/one default/train: Creative Commons")
-    assert "HTTP 500 (simulated 500)" in stats["errors"][0]
-    assert stats["errors"][-1] == (
-        "under_test: busy/one default/train: not searched after two failures in a row: Creative Commons Atıf"
-    )
+    # Failing: taken for down after two searches in a row, tried once more at the end, and as it
+    # never answered while another dataset did, skipped as one that cannot be searched now.
+    assert names.count("busy/one") == 4
+    assert "busy/one default/train cannot be searched now, skipped: it never answered while others did" in caplog.text
+    assert "HTTP 500 (simulated 500)" in caplog.text
+    assert not stats["errors"]
+
+
+def overloaded(times: int, status: int = 503, *, after: int = 0) -> Callable[[httpx.Request], httpx.Response]:
+    """The simulated viewer, answering *status* to requests number *after* + 1 to *after* + *times*."""
+    inner, calls = viewer(), [0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls[0] += 1
+        if after < calls[0] <= after + times:
+            return httpx.Response(status, json={"error": "The server is busy."})
+        return inner(request)
+
+    return handler
+
+
+QUERIES = [PHRASE, "Atıf 4.0 Uluslararası", "Creative Commons Atıf"]
+
+
+def test_searches_that_failed_are_tried_once_more(
+    make_pipeline: Callable[..., Pipeline],
+    web: MockWeb,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(conftest, "no_sleep", sleep)  # the clock of the pipelines made from now on
+    web.add(VIEWER, "/search", overloaded(2))
+    params = {"datasets": TARGETS[1:], "queries": QUERIES[:2]}
+    with caplog.at_level(logging.WARNING):
+        pipeline, stats = discover(make_pipeline, "dataset_search", params)
+    assert "2 searches failed (web/hplt tur_Latn/train); tried once more in 60 s" in caplog.text
+    assert 60 in waits  # by the run's clock, which a test's pipeline does not wait by
+    assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}
+    assert not stats["errors"]
+
+
+def test_a_dataset_that_stops_answering_has_the_discovery_done_again(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    web.add(VIEWER, "/search", overloaded(100, 500, after=1))
+    params = {"datasets": TARGETS[1:], "queries": QUERIES, "retry_pause": 0}
+    pipeline, stats = discover(make_pipeline, "dataset_search", params)
+    assert set(by_uri(pipeline)) == {"https://acik.example.tr/", "https://ikinci.example.tr/"}  # found first
+    [error] = stats["errors"]
+    assert error.startswith("under_test: web/hplt tur_Latn/train: not searched after two tries (https://")
+    assert error.endswith("HTTP 500 (The server is busy.)): Atıf 4.0 Uluslararası, Creative Commons Atıf")
+
+
+def test_when_no_dataset_answers_the_failures_are_errors(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    web.add(VIEWER, "/search", overloaded(100, 502))
+    _, stats = discover(make_pipeline, "dataset_search", {"datasets": TARGETS, "queries": QUERIES, "retry_pause": 0})
+    assert [error.split(" (")[0] for error in stats["errors"]] == [
+        "under_test: web/fineweb tur_Latn/train: not searched after two tries",
+        "under_test: web/hplt tur_Latn/train: not searched after two tries",
+    ]
 
 
 def test_a_token_is_sent_when_there_is_one(

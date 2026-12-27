@@ -284,6 +284,10 @@ class Fetcher:
         self._cache_bytes = 0
         self.stats: dict[str, int] = {"requests": 0, "errors": 0, "cache_hits": 0, "robots_blocked": 0}
 
+    async def pause(self, seconds: float) -> None:
+        """Wait *seconds* by the run's clock (the one the rate limiter waits by: none in tests)."""
+        await self._sleep(seconds)
+
     # -- lifecycle ------------------------------------------------------------
     async def __aenter__(self) -> Fetcher:
         self._ensure_client()

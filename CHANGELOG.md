@@ -44,8 +44,10 @@ All notable changes to this project are documented here. The format follows
   case, accents and punctuation aside). The candidates carry the phrases, the number of
   matching pages, examples and an excerpt, never a licence: a row is an old copy made by
   someone else, and the site is verified on the site. A dataset that is missing, gated or
-  not searchable is skipped with a warning; one that keeps failing is given up after two
-  failures in a row while the others are still searched. The Turkish Commons profile adds
+  not searchable is skipped with a warning. Searches that fail are tried once more at the
+  end of the run, after a pause (`retry_pause`); a dataset that still never answered while
+  others did is skipped with a warning too, and other failures are errors, which have the
+  discovery done again later. The Turkish Commons profile adds
   `corpus_search_tr`, 58 phrases with which Turkish and English pages state a licence its
   conditions can accept (CC BY, CC BY-SA, CC0, public domain), searched in
   mogan-turkish-web, FineWeb-2 (`tur_Latn`, train and test) and HPLT 2.0 (`tur_Latn`), in

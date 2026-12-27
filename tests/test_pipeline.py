@@ -35,6 +35,7 @@ EXTERNAL_DISCOVERERS = [
     "wikidata_public_bodies",
     "commoncrawl_tr",
     "ibb_open_data",
+    "corpus_search_tr",
     "outlinks",
 ]
 

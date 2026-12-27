@@ -67,8 +67,9 @@ CC BY 4.0* … NC ve ND lisansları aranmaz, çünkü bu siteler zaten elenirdi.
   taramalardan örneklenen küçük `test` bölümü ve 2025–2026 taramalarından oluşan
   mogan-turkish-web bu yüzden ayrıca aranır.
 * Aranamayan bir veri seti (kaldırılmış, erişimi kısıtlı, aramaya kapalı) uyarıyla atlanır.
-  Art arda iki kez hata veren bir veri seti o çalışmada bırakılır, diğerleri aranmaya
-  devam eder. Keşifçi hata vermiş sayılır ve sonra yeniden denenir.
+  Hata veren aramalar çalışmanın sonunda, bir dakika beklendikten sonra bir kez daha
+  denenir. Diğerleri yanıt verirken hiç yanıt vermeyen bir veri seti de uyarıyla atlanır.
+  Başka hatalarda keşifçi hata vermiş sayılır ve sonra yeniden denenir.
 
 ## Nasıl çalışır
 

@@ -18,6 +18,11 @@ carry no licence claim; a site found here is verified like any other, on the sit
 The Dataset Viewer searches the whole of a small dataset but only the first rows of a large one
 (roughly its first 5 GB), which its answers say (``partial``). A small split sampled from the
 whole corpus, such as FineWeb-2's ``test``, widens the reach.
+
+A dataset that is missing, gated or not searchable is skipped with a warning. The searches that
+fail are tried once more at the end, after ``retry_pause``: a dataset that never answered while
+others did is then skipped with a warning too (it has no search index, say), and what else still
+fails is an error, which has the discovery done again later.
 """
 
 from __future__ import annotations
@@ -148,6 +153,11 @@ class DatasetSearchParams(Params):
         gt=0,
         description="Seconds to wait for one answer (in place of http.timeout): a search in a large dataset is slow.",
     )
+    retry_pause: float = Field(
+        default=60.0,
+        ge=0,
+        description="Seconds to wait before the searches that failed are tried once more, at the end of the run.",
+    )
     token_env: str | None = Field(
         default="HF_TOKEN", description="Environment variable holding an optional Hugging Face token (gated datasets)."
     )
@@ -181,12 +191,20 @@ class _Site:
     partial: bool = False
 
 
+_Search = tuple[DatasetTarget, str, str]  # (dataset split, "search" or "filter", query or condition)
+
+
 @dataclass
 class _Run:
     columns: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     partial: set[str] = field(default_factory=set)
     read: dict[str, int] = field(default_factory=dict)
     kept: dict[str, int] = field(default_factory=dict)
+    #: dataset splits that answered at least once, and those that cannot be searched
+    answered: set[str] = field(default_factory=set)
+    unsearchable: set[str] = field(default_factory=set)
+    #: per dataset split, why its searches of the last pass failed
+    failed: dict[str, list[str]] = field(default_factory=dict)
 
 
 class DatasetSearchDiscoverer(Discoverer):
@@ -206,53 +224,65 @@ class DatasetSearchDiscoverer(Discoverer):
         searches = [(target, "search", query) for target in self.params.datasets for query in queries]
         searches += [(target, "filter", condition) for target in self.params.datasets for condition in filters]
         run = _Run()
-        unsearchable: set[str] = set()
-        failures: dict[str, int] = {}  # failed searches in a row, per dataset split
-        not_searched: dict[str, list[str]] = {}
         sites: dict[str, _Site] = {}
         pages: set[str] = set()
-        for target, mode, text in searches:
-            if target.label in unsearchable:
-                continue
-            if failures.get(target.label, 0) >= 2:  # taken for down; the other datasets are still searched
-                not_searched.setdefault(target.label, []).append(text)
-                continue
-            try:
-                async for url, excerpt in self._search(ctx, run, target, mode, text, headers):
-                    if self.params.emit == "url":
-                        page = url.split("#", 1)[0]
-                        if page in pages or self._excluded(url):
-                            continue
-                        pages.add(page)
-                        yield ctx.candidate(
-                            page,
-                            kind=SourceKind.DOCUMENT,
-                            metadata={"matched_queries": [text], "found_in": [target.label], "excerpt": excerpt},
-                            query=text,
-                            rank=len(pages),
-                        )
-                        if len(pages) >= limit:
-                            return
-                    else:
-                        self._record(ctx, sites, url, target, text, excerpt, target.label in run.partial)
-            except _Unsearchable as exc:
-                unsearchable.add(target.label)
-                ctx.log.warning(
-                    "discoverer %s: %s cannot be searched, skipped: %s", ctx.discoverer_id, target.label, exc
-                )
-                continue
-            except _Refused as exc:
-                ctx.log.warning("discoverer %s: search refused, skipped: %s", ctx.discoverer_id, exc)
-                continue
-            except FetchError as exc:
-                ctx.failed(f"{target.label}: {text}", exc)
-                failures[target.label] = failures.get(target.label, 0) + 1
-                continue
-            failures[target.label] = 0
-            ctx.succeeded()
-        for label, rest in not_searched.items():
-            shown = ", ".join(rest[:5]) + (f" … ({len(rest)} in all)" if len(rest) > 5 else "")
-            ctx.errors.append(f"{label}: not searched after two failures in a row: {shown}")
+        todo: list[_Search] = searches
+        for attempt in (1, 2):
+            run.failed = {}
+            retry: list[_Search] = []
+            in_a_row: dict[str, int] = {}  # failed searches in a row, per dataset split
+            for target, mode, text in todo:
+                label = target.label
+                if label in run.unsearchable:
+                    continue
+                if in_a_row.get(label, 0) >= 2:  # taken for down: the other datasets are still searched
+                    retry.append((target, mode, text))
+                    continue
+                try:
+                    async for url, excerpt in self._search(ctx, run, target, mode, text, headers):
+                        if self.params.emit == "url":
+                            page = url.split("#", 1)[0]
+                            if page in pages or self._excluded(url):
+                                continue
+                            pages.add(page)
+                            yield ctx.candidate(
+                                page,
+                                kind=SourceKind.DOCUMENT,
+                                metadata={"matched_queries": [text], "found_in": [label], "excerpt": excerpt},
+                                query=text,
+                                rank=len(pages),
+                            )
+                            if len(pages) >= limit:
+                                return
+                        else:
+                            self._record(ctx, sites, url, target, text, excerpt, label in run.partial)
+                except _Unsearchable as exc:
+                    run.unsearchable.add(label)
+                    ctx.log.warning("discoverer %s: %s cannot be searched, skipped: %s", ctx.discoverer_id, label, exc)
+                    continue
+                except _Refused as exc:
+                    ctx.log.warning("discoverer %s: search refused, skipped: %s", ctx.discoverer_id, exc)
+                    continue
+                except FetchError as exc:
+                    ctx.log.warning("discoverer %s: %s: %s: %s", ctx.discoverer_id, label, text, exc)
+                    run.failed.setdefault(label, []).append(str(exc))
+                    in_a_row[label] = in_a_row.get(label, 0) + 1
+                    retry.append((target, mode, text))
+                    continue
+                in_a_row[label] = 0
+            todo = [item for item in retry if item[0].label not in run.unsearchable]
+            if not todo or attempt == 2:
+                break
+            labels = ", ".join(sorted({target.label for target, _, _ in todo}))
+            ctx.log.warning(
+                "discoverer %s: %d searches failed (%s); tried once more in %g s",
+                ctx.discoverer_id,
+                len(todo),
+                labels,
+                self.params.retry_pause,
+            )
+            await ctx.sleep(self.params.retry_pause)
+        self._report_failures(ctx, run, todo)
         for label in sorted(run.read):
             ctx.log.info(
                 "discoverer %s: %s: %d rows read, %d kept%s",
@@ -297,6 +327,30 @@ class DatasetSearchDiscoverer(Discoverer):
             emitted += 1
             if emitted >= limit:
                 return
+
+    @staticmethod
+    def _report_failures(ctx: DiscoveryContext, run: _Run, todo: list[_Search]) -> None:
+        """Say which searches still fail after two tries.
+
+        A dataset split that never answered while others did is not searchable now (no search
+        index, for one): it is skipped with a warning, as one that says it cannot be searched.
+        Otherwise the failures are errors, which have the discovery done again later.
+        """
+        left: dict[str, list[str]] = {}
+        for target, _, text in todo:
+            left.setdefault(target.label, []).append(text)
+        for label, texts in left.items():
+            why = (run.failed.get(label) or ["no answer"])[-1]
+            if run.answered and label not in run.answered:
+                ctx.log.warning(
+                    "discoverer %s: %s cannot be searched now, skipped: it never answered while others did (%s)",
+                    ctx.discoverer_id,
+                    label,
+                    why,
+                )
+                continue
+            shown = ", ".join(texts[:5]) + (f" … ({len(texts)} in all)" if len(texts) > 5 else "")
+            ctx.errors.append(f"{label}: not searched after two tries ({why}): {shown}")
 
     def _excluded(self, url: str) -> bool:
         try:
@@ -359,7 +413,9 @@ class DatasetSearchDiscoverer(Discoverer):
             result = await ctx.get(
                 endpoint, params=params, headers=headers, max_bytes=MAX_RESPONSE_BYTES, timeout=self.params.timeout
             )
-            if not result.ok:
+            if result.ok:
+                run.answered.add(target.label)
+            else:
                 reason = f"{result.final_url}: {failure(result)}"
                 if result.status in UNSEARCHABLE or (result.status in REFUSED and mode == "search"):
                     raise _Unsearchable(reason)

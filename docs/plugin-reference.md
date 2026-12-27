@@ -65,6 +65,7 @@ Searches the rows of datasets (Hugging Face Dataset Viewer) and emits the websit
 | `emit` | "host" \| "url" | `"host"` | host: the websites of the matching pages; url: the pages themselves. |
 | `endpoint` | str | `"https://datasets-server.huggingface.co"` |  |
 | `timeout` | float | `60.0` | Seconds to wait for one answer (in place of http.timeout): a search in a large dataset is slow. |
+| `retry_pause` | float | `60.0` | Seconds to wait before the searches that failed are tried once more, at the end of the run. |
 | `token_env` | str \| null | `"HF_TOKEN"` | Environment variable holding an optional Hugging Face token (gated datasets). |
 
 ### `doaj`
