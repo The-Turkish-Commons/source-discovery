@@ -17,7 +17,7 @@ import pytest
 
 from source_discovery.config.schema import HttpConfig
 from source_discovery.http import fetcher as fetcher_module
-from source_discovery.http.fetcher import Fetcher
+from source_discovery.http.fetcher import Fetcher, FetchResult, advertised_wait
 from source_discovery.http.ratelimit import HostRateLimiter
 from tests.mockweb import MockWeb, public_resolver, text
 
@@ -309,6 +309,33 @@ def test_cache_and_single_robots_fetch() -> None:
     assert first.ok
     assert second.from_cache
     assert web.paths_requested("a.example") == ["/robots.txt", "/"]
+
+
+def test_a_passing_refusal_is_not_kept_for_the_rest_of_the_run() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    answers = iter([httpx.Response(429, json={"error": "Rate limit reached"}), httpx.Response(200, text="ok")])
+    web.add("a.example", "/", lambda request: next(answers))
+
+    async def twice() -> tuple[Any, Any]:
+        async with make(web, retries=0) as fetcher:
+            return await fetcher.fetch("https://a.example/"), await fetcher.fetch("https://a.example/")
+
+    first, second = run(twice())
+    assert first.status == 429
+    assert second.ok  # asked again: a refusal of the moment is no answer for the rest of the run
+    assert not second.from_cache
+
+
+def test_the_wait_an_answer_asks_for() -> None:
+    def answer(**headers: str) -> FetchResult:
+        return FetchResult(url="https://a.example/", final_url="https://a.example/", status=429, headers=headers)
+
+    assert advertised_wait(answer(**{"retry-after": "30"})) == 30
+    assert advertised_wait(answer(ratelimit='"api";r=0;t=55')) == 55  # the quota comes back in 55 s
+    assert advertised_wait(answer(**{"retry-after": "12", "ratelimit": '"api";r=0;t=55'})) == 12
+    assert advertised_wait(answer(ratelimit='"api";r=10')) is None
+    assert advertised_wait(answer()) is None
 
 
 def test_cache_keeps_the_most_recent_responses_within_its_budget() -> None:

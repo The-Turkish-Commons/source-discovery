@@ -44,8 +44,12 @@ All notable changes to this project are documented here. The format follows
   case, accents and punctuation aside). The candidates carry the phrases, the number of
   matching pages, examples and an excerpt, never a licence: a row is an old copy made by
   someone else, and the site is verified on the site. A dataset that is missing, gated or
-  not searchable is skipped with a warning. Searches that fail are tried once more at the
-  end of the run, after a pause (`retry_pause`), those set aside first. What is still not
+  not searchable is skipped with a warning. When the Dataset Viewer says to slow down
+  (429), the same page is asked again after a wait (`rate_limit_pause`, or the wait its
+  answer names, doubled while it keeps saying so), within `max_rate_limit_wait`: the rate
+  limit is the client's, so going on with another dataset would only be refused too.
+  Searches that fail are tried once more at the end of the run, after a pause
+  (`retry_pause`), those set aside first, with new requests (never from the run's cache). What is still not
   done is named in a warning when the dataset never answered while others did, or when at
   most half of its searches are left (queries too heavy for it); it is an error, which has
   the discovery done again later, only when the dataset stopped answering or nothing
@@ -56,9 +60,11 @@ All notable changes to this project are documented here. The format follows
   mogan-turkish-web, FineWeb-2 (`tur_Latn`, train and test) and HPLT 2.0 (`tur_Latn`), in
   the first wave of `ttc-1000.yaml`.
 * A discoverer can name the request a candidate came from (`DiscoveryContext.candidate`
-  with `api_url` and `artifact`) when it gathers what it emits over many requests, and a
+  with `api_url` and `artifact`) when it gathers what it emits over many requests, a
   request can wait longer than `http.timeout` (`DiscoveryContext.get(..., timeout=…)`,
-  `Fetcher.fetch(..., timeout=…)`).
+  `Fetcher.fetch(..., timeout=…)`), and a discoverer can ask again whatever the run was
+  answered before (`DiscoveryContext.get(..., use_cache=False)`). `advertised_wait()`
+  reads the wait an answer asks for (`Retry-After`, or the reset of a `RateLimit` header).
 
 ### Changed
 
@@ -76,6 +82,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* The run's response cache kept a refusal of the moment (429 too many requests, 408 …): a
+  later request for the same URL in the run got the refusal again without being sent, so
+  that trying again was no try at all. Such answers are no longer kept.
 * The Hugging Face discoverer stopped at the first dataset card with a count that is not a
   plain number (`num_examples: 1000+`): the datasets after it in the listing were never
   discovered. A count with a plus sign or thousands separators (`1000+`, `1,000`) is now
