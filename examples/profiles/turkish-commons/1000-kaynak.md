@@ -147,6 +147,14 @@ export SD_CONTACT="https://projeniz.example/iletisim"   # kendi adresiniz: sitel
 sdisc -p examples/profiles/turkish-commons/ttc-1000.yaml config validate
 ```
 
+Hugging Face anahtarı için `Read` yetkisi yeter (huggingface.co → Settings → Access Tokens →
+Create new token → Read); `Write` vermeyin. Anahtarın geçerli olduğunu şöyle deneyin: `200`
+geçerli, `401` yanlış ya da silinmiş demektir.
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/api/whoami-v2
+```
+
 `.[all]` dil tanıma, PDF ve metin çıkarma paketlerini de kurar. Kaynakların doğru
 değerlendirilmesi için bunlar gereklidir.
 
@@ -354,6 +362,7 @@ değiştirir. Hangi koşulların kullanıldığı her zaman `summary.md` dosyas�
 | `önceki başlatmada da hata verdi, beklemeden geçiliyor` | keşifçinin sitesine bu sunucudan ulaşılamıyor olabilir (ör. `data.ibb.gov.tr`). İletideki `--set discovery.discoverers.<ad>.enabled=false` ile kapatabilirsiniz |
 | `cannot be searched, skipped` | derlem araması bir veri setini atladı: veri seti kaldırılmış, erişimi kısıtlı (`HF_TOKEN` gerekir) ya da Dataset Viewer'da aranamıyor. Diğerleri aranmaya devam eder |
 | `the Dataset Viewer asks to slow down` | Hugging Face'in hız sınırına gelindi: arama bekler ve aynı sayfayı yeniden sorar. Sık görülürse `HF_TOKEN` tanımlayın (huggingface.co'da ücretsiz bir hesapla: Settings → Access Tokens, `read` yetkisi yeter) |
+| `the token in HF_TOKEN was refused` | Hugging Face anahtarı kabul etmedi (yanlış yazılmış, süresi geçmiş ya da silinmiş). Derlem araması anahtarsız sürer, ama hız sınırı düşük kalır: yeni bir `Read` anahtarı alın |
 | `searches not done after two tries, skipped` | derlem araması bir veri setinin birkaç aramasını iki denemede de yapamadı (çoğu zaman zaman aşımı). Diğer aramaların sonuçları kullanılır; sık görülürse `HF_TOKEN` tanımlayın |
 | `ayrıldı (2 kez doğrulanamadı)` | doğrulaması iki kez çöken bir kaynak kenara ayrıldı (`summary.md`: "doğrulanamayan") |
 | `diskte yer azaldı` | yer açın ve yeniden çalıştırın |

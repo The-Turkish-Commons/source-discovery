@@ -47,7 +47,9 @@ All notable changes to this project are documented here. The format follows
   not searchable is skipped with a warning. When the Dataset Viewer says to slow down
   (429), the same page is asked again after a wait (`rate_limit_pause`, or the wait its
   answer names, doubled while it keeps saying so), within `max_rate_limit_wait`: the rate
-  limit is the client's, so going on with another dataset would only be refused too.
+  limit is the client's, so going on with another dataset would only be refused too. A
+  token the viewer refuses where none is needed (mistyped, expired, revoked) is dropped for
+  the run with a warning, instead of every dataset being skipped as not searchable.
   Searches that fail are tried once more at the end of the run, after a pause
   (`retry_pause`), those set aside first, with new requests (never from the run's cache). What is still not
   done is named in a warning when the dataset never answered while others did, or when at

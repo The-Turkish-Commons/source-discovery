@@ -68,7 +68,7 @@ Searches the rows of datasets (Hugging Face Dataset Viewer) and emits the websit
 | `retry_pause` | float | `60.0` | Seconds to wait before the searches that failed are tried once more, at the end of the run. |
 | `rate_limit_pause` | float | `120.0` | Seconds to wait when the Dataset Viewer answers 429 (too many requests) before the same page is asked again, or the wait its answer names; doubled while it keeps saying so, up to 15 minutes. |
 | `max_rate_limit_wait` | float | `3600.0` | Seconds of such waits in a run at most; then a search answered 429 counts as failed. |
-| `token_env` | str \| null | `"HF_TOKEN"` | Environment variable holding an optional Hugging Face token: gated datasets, and a higher rate limit. |
+| `token_env` | str \| null | `"HF_TOKEN"` | Environment variable holding an optional Hugging Face token (read access is enough): gated datasets, and a higher rate limit. A token the viewer refuses is dropped for the run, with a warning. |
 
 ### `doaj`
 
