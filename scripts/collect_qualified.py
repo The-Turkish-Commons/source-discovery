@@ -737,9 +737,13 @@ class Collector:
         skipped = [name for name in wave if name not in todo]
         if skipped:
             self.log(f"  daha önce tamamlanan keşif atlandı: {', '.join(skipped)} (yeniden yapmak için --rediscover)")
+        if not todo:
+            return
+        # A discoverer that failed at the last start too (a site unreachable from this machine) is
+        # tried once, not waited for: it is tried again at the next start.
+        failing_before = set(self._section(self._state(), "failing"))
+        given_up: list[str] = []
         for attempt in range(1, 4):
-            if not todo:
-                return
             outcome = self.step("keşif", lambda names=tuple(todo): self.engine.discover(names))
             info = outcome.stats.get("discover") or {}
             errors = [str(error) for error in info.get("errors") or []]
@@ -748,23 +752,39 @@ class Collector:
                 self.log(f"    ! {error[:200]}")
             failed = [name for name in todo if any(error.startswith(f"{name}: ") for error in errors)]
             self.mark_discovered([name for name in todo if name not in failed])
-            if not failed:
-                return
-            if attempt == 3:
-                self.log(
-                    f"  hâlâ hata veren keşifçiler (betik yeniden çalıştırılınca yeniden denenir): {', '.join(failed)}"
-                )
-                return
-            self.log(f"  {', '.join(failed)}: {60 * attempt} saniye sonra yeniden deneniyor")
+            for name in failed:
+                if name in failing_before:
+                    given_up.append(name)
+                    self.log(
+                        f"  {name}: önceki başlatmada da hata verdi, beklemeden geçiliyor (bir sonraki "
+                        f"başlatmada yeniden denenir; kapatmak için --set discovery.discoverers.{name}.enabled=false)"
+                    )
+            todo = [name for name in failed if name not in failing_before]
+            if not todo or attempt == 3:
+                break
+            self.log(f"  {', '.join(todo)}: {60 * attempt} saniye sonra yeniden deneniyor")
             self.sleep(60 * attempt)
-            todo = failed
+        still = [*given_up, *todo]
+        if still:
+            self.mark_failing(still)
+            self.log(f"  hâlâ hata veren keşifçiler (betik yeniden çalıştırılınca yeniden denenir): {', '.join(still)}")
 
     def mark_discovered(self, names: Sequence[str]) -> None:
         keys = {name: self.settings.discoverer_keys[name] for name in names if self.settings.discoverer_keys.get(name)}
-        if keys:
-            state = self._state()
+        state = self._state()
+        failing = self._section(state, "failing")
+        cleared = [name for name in names if name in failing]
+        if keys or cleared:
             self._section(state, "discovered").update(keys)
+            for name in cleared:
+                del failing[name]
             self._save_state(state)
+
+    def mark_failing(self, names: Sequence[str]) -> None:
+        """Remember the discoverers that still fail at the end of a start (``failing``: when they last did)."""
+        state = self._state()
+        self._section(state, "failing").update({name: isoformat(utcnow()) for name in names})
+        self._save_state(state)
 
     def park_failed(self, failures: Sequence[str]) -> None:
         """Set aside the sources that failed to verify a second time (see the module docstring).

@@ -143,6 +143,91 @@ discovery:
       params:
         endpoints: ["https://dergipark.org.tr/api/public/oai/"]
         mode: repository
+    # Sites whose pages state an open licence, found in the rows of Turkish web corpora: each row
+    # keeps the address of its page. 58 phrases with which Turkish (and English) pages state a
+    # licence that the licence and usage_rights criteria can accept (CC BY, CC BY-SA, CC0, public
+    # domain): NC and ND licences are left out, as the sites using them would only be excluded.
+    # A row is an old copy made by someone else: the sites are verified on the sites themselves.
+    # The Dataset Viewer searches only the first rows of a large split (about 5 GB): FineWeb-2's
+    # test split, a sample of all its crawls, reaches further back than the start of its train split.
+    - id: corpus_search_tr
+      plugin: dataset_search
+      params:
+        datasets:
+          - {dataset: moganai/mogan-turkish-web, config: default, split: train}   # Common Crawl 2025–2026
+          - {dataset: HuggingFaceFW/fineweb-2, config: tur_Latn, split: test}
+          - {dataset: HuggingFaceFW/fineweb-2, config: tur_Latn, split: train}
+          - {dataset: HPLT/HPLT2.0_cleaned, config: tur_Latn, split: train, url_column: u}
+        queries:
+          # Creative Commons, in the words of its Turkish licence names and of Vikipedi
+          - "Creative Commons Atıf 4.0 Uluslararası Lisansı"
+          - "Creative Commons Atıf 4.0 Uluslararası"
+          - "Creative Commons Atıf 3.0"
+          - "Creative Commons Atıf Lisansı"
+          - "Creative Commons Atıf-AynıLisanslaPaylaş"
+          - "Atıf-AynıLisanslaPaylaş 4.0 Uluslararası"
+          - "Creative Commons Atıf-BenzerPaylaşım"
+          - "Atıf-BenzerPaylaşım Lisansı"
+          - "Creative Commons Atıf-Benzer Paylaşım"
+          - "Creative Commons lisansı ile lisanslanmıştır"
+          - "Creative Commons lisansıyla lisanslanmıştır"
+          - "Creative Commons lisansı altında yayınlanmaktadır"
+          - "Creative Commons lisansı altında yayımlanmaktadır"
+          - "Creative Commons lisansı altındadır"
+          - "Creative Commons ile lisanslanmıştır"
+          - "Bu eser Creative Commons"
+          - "Bu çalışma Creative Commons"
+          - "Bu site Creative Commons"
+          - "sitedeki içerikler Creative Commons"
+          - "içerikleri Creative Commons"
+          - "CC BY 4.0 lisansı"
+          - "CC BY-SA 4.0 lisansı"
+          - "CC BY lisansı"
+          - "CC BY-SA lisansı"
+          # public domain and free reuse
+          - "CC0 1.0 Evrensel"
+          - "Evrensel Kamu Malı Adanması"
+          - "CC0 kamu malı"
+          - "telif süresi dolmuş"
+          - "eser kamu malıdır"
+          - "telif hakkı bulunmamaktadır"
+          - "telif hakkı yoktur"
+          - "özgürce kopyalanabilir"
+          - "serbestçe kopyalanabilir"
+          - "içerikler serbestçe kullanılabilir"
+          - "izin almadan kullanabilirsiniz"
+          - "izin alınmaksızın kullanılabilir"
+          - "kaynak gösterilmek kaydıyla serbestçe"
+          - "kaynak gösterilerek serbestçe kullanılabilir"
+          - "kaynak göstermek şartıyla kullanılabilir"
+          - "açık lisans ile yayınlanmaktadır"
+          - "açık lisanslı"
+          - "özgür lisans"
+          - "GNU Özgür Belgeleme Lisansı"
+          - "açık veri lisansı"
+          - "açık erişim lisansı"
+          # the same in English
+          - "licensed under a Creative Commons Attribution 4.0 International License"
+          - "Creative Commons Attribution 4.0 International"
+          - "Creative Commons Attribution-ShareAlike 4.0"
+          - "Creative Commons Attribution-ShareAlike"
+          - "This work is licensed under a Creative Commons"
+          - "licensed under CC BY 4.0"
+          - "licensed under CC BY-SA"
+          - "Creative Commons Zero"
+          - "CC0 1.0 Universal"
+          - "public domain dedication"
+          - "released into the public domain"
+          - "GNU Free Documentation License"
+          - "content on this site is licensed under a Creative Commons"
+        rows_per_query: 200
+        max_results: 1000
+        # Platforms where pages of many authors share one host, document dumps and mirrors.
+        exclude_hosts: [tumblr.com, medium.com, wattpad.com, scribd.com, issuu.com, slideshare.net,
+                        academia.edu, docplayer.biz.tr, docplayer.net, dokumen.pub, yumpu.com, pinterest.com,
+                        reddit.com, quora.com, linkedin.com, github.com, eksisozluk.com, sites.google.com,
+                        docs.google.com, googleusercontent.com, translate.goog, wikiwand.com, wikizero.com,
+                        wiki2.org, archive.org]
     - id: outlinks
       plugin: outlinks
       params:

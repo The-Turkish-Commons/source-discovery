@@ -23,6 +23,7 @@ BUILTIN_PLUGINS: dict[str, dict[str, str]] = {
         "searxng": f"{_P}.discoverers.searxng:SearxngDiscoverer",
         "json_api": f"{_P}.discoverers.json_api:JsonApiDiscoverer",
         "outlinks": f"{_P}.discoverers.outlinks:OutlinksDiscoverer",
+        "dataset_search": f"{_P}.discoverers.dataset_search:DatasetSearchDiscoverer",
     },
     "probe": {
         "page": f"{_P}.probes.page:PageProbe",

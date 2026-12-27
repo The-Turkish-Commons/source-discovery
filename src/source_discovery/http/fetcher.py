@@ -284,6 +284,10 @@ class Fetcher:
         self._cache_bytes = 0
         self.stats: dict[str, int] = {"requests": 0, "errors": 0, "cache_hits": 0, "robots_blocked": 0}
 
+    async def pause(self, seconds: float) -> None:
+        """Wait *seconds* by the run's clock (the one the rate limiter waits by: none in tests)."""
+        await self._sleep(seconds)
+
     # -- lifecycle ------------------------------------------------------------
     async def __aenter__(self) -> Fetcher:
         self._ensure_client()
@@ -468,8 +472,13 @@ class Fetcher:
         max_bytes: int | None = None,
         purpose: str = "verify",
         use_cache: bool = True,
+        timeout: float | None = None,
     ) -> FetchResult:
-        """Fetch *url*. *purpose* is ``verify`` (robots.txt obeyed) or ``api``."""
+        """Fetch *url*. *purpose* is ``verify`` (robots.txt obeyed) or ``api``.
+
+        *timeout*: seconds to wait for this answer, in place of ``http.timeout`` (an API known
+        to be slow); connecting still takes at most ``http.connect_timeout``.
+        """
         try:
             target = str(httpx.URL(url, params=params)) if params else url
             target = normalize_url(target, strip_tracking=False)
@@ -484,6 +493,7 @@ class Fetcher:
             check_robots=self._respect_robots(purpose),
             headers=headers,
             use_cache=use_cache and self.config.cache,
+            timeout=timeout,
         )
 
     async def fetch_json(
@@ -516,6 +526,7 @@ class Fetcher:
         check_robots: bool,
         headers: Mapping[str, str] | None = None,
         use_cache: bool = True,
+        timeout: float | None = None,
     ) -> FetchResult:
         # Headers that change the response are part of the key; a range is never cached.
         varying = tuple(sorted((k.lower(), v) for k, v in (headers or {}).items() if k.lower() in _VARYING_HEADERS))
@@ -570,7 +581,7 @@ class Fetcher:
                             method=method,
                         )
                     break
-            result = await self._request_with_retries(current, current_method, max_bytes, headers, cookies)
+            result = await self._request_with_retries(current, current_method, max_bytes, headers, cookies, timeout)
             network += result.elapsed
             result.url = url
             if result.error is None and result.status in _REDIRECTS:
@@ -624,12 +635,13 @@ class Fetcher:
         max_bytes: int,
         headers: Mapping[str, str] | None,
         cookies: httpx.Cookies | None = None,
+        timeout: float | None = None,
     ) -> FetchResult:
         host = _host(url)
         attempt = 0
         while True:
             async with self.limiter.slot(host):
-                result = await self._request_once(url, method, max_bytes, headers, cookies)
+                result = await self._request_once(url, method, max_bytes, headers, cookies, timeout)
             retryable = result.error_kind in ("timeout", "connect", "protocol") or (
                 result.error is None and result.status in _RETRY_STATUSES
             )
@@ -653,9 +665,10 @@ class Fetcher:
         max_bytes: int,
         headers: Mapping[str, str] | None,
         cookies: httpx.Cookies | None = None,
+        timeout: float | None = None,
     ) -> FetchResult:
         started = time.monotonic()
-        result = await self._exchange(url, method, max_bytes, headers, cookies)
+        result = await self._exchange(url, method, max_bytes, headers, cookies, timeout)
         result.elapsed = time.monotonic() - started
         return result
 
@@ -666,6 +679,7 @@ class Fetcher:
         max_bytes: int,
         headers: Mapping[str, str] | None,
         cookies: httpx.Cookies | None,
+        timeout: float | None = None,
     ) -> FetchResult:
         client = self._ensure_client()
         self.stats["requests"] += 1
@@ -676,7 +690,12 @@ class Fetcher:
             if probe.headers.get("cookie"):
                 request_headers["Cookie"] = probe.headers["cookie"]
         try:
-            async with client.stream(method, url, headers=request_headers) as response:
+            wait = (
+                httpx.Timeout(timeout, connect=self.config.connect_timeout)
+                if timeout is not None
+                else httpx.USE_CLIENT_DEFAULT
+            )
+            async with client.stream(method, url, headers=request_headers, timeout=wait) as response:
                 if cookies is not None:
                     cookies.extract_cookies(response)
                 chunks: list[bytes] = []

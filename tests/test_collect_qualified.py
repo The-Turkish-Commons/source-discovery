@@ -134,6 +134,7 @@ def write_profile(directory: Path, wave_a: Sequence[str], wave_b: Sequence[str])
         "commoncrawl_tr",
         "ibb_open_data",
         "dergipark_oai",
+        "corpus_search_tr",
         "outlinks",
     ]
     profile = {
@@ -695,6 +696,47 @@ def test_a_discoverer_still_failing_is_tried_again_on_the_next_run(rig: Callable
     assert r.engine.discovered == [("wave_a",)]
 
 
+def test_a_discoverer_that_failed_at_the_last_start_is_not_waited_for(rig: Callable[..., Rig]) -> None:
+    r = rig()
+    blocked = cq.Outcome(0, {"stats": {"discover": {"emitted": 0, "new": 0, "errors": ["wave_a: timeout"]}}})
+    partly = cq.Outcome(0, {"stats": {"discover": {"emitted": 3, "new": 3, "errors": ["wave_a: timeout"]}}})
+    first = Scripted(r.pipeline, discover=[blocked] * 3)
+    assert r.collector("--wave", "wave_a", "--target", "2", engine=first).run() == cq.EXIT_SHORT
+    assert r.sleeps == [60, 120]
+    # The next start: tried once, and the run goes on without waiting for it.
+    r.sleeps.clear()
+    second = Scripted(r.pipeline, discover=[blocked])
+    assert r.collector("--wave", "wave_a", "--wave", "wave_b", "--target", "2", engine=second).run() == cq.EXIT_OK
+    assert second.discovered == [("wave_a",), ("wave_b",)]
+    assert r.sleeps == []
+    assert r.logged("wave_a: önceki başlatmada da hata verdi, beklemeden geçiliyor")
+    assert r.logged("--set discovery.discoverers.wave_a.enabled=false")
+    # Once it works again, it is waited for as before when it fails.
+    r.sleeps.clear()
+    worked = cq.Outcome(0, {"stats": {"discover": {"emitted": 1, "new": 0}}})
+    more = ("--wave", "wave_a", "--target", "50", "--rediscover")
+    assert r.collector(*more, engine=Scripted(r.pipeline, discover=[worked])).run() == cq.EXIT_SHORT
+    assert "wave_a" not in json.loads((r.pipeline.workspace / "collect-state.json").read_text())["failing"]
+    assert r.collector(*more, engine=Scripted(r.pipeline, discover=[partly] * 3)).run() == cq.EXIT_SHORT
+    assert r.sleeps == [60, 120]
+
+
+def test_only_a_discoverer_that_failed_before_is_not_waited_for(rig: Callable[..., Rig]) -> None:
+    r = rig()
+    state = r.pipeline.workspace / "collect-state.json"
+    state.write_text(json.dumps({"failing": {"wave_a": "2026-12-01T00:00:00Z"}}), encoding="utf-8")
+    errors = ["wave_a: timed out", "wave_b: HTTP 503"]
+    both = cq.Outcome(0, {"stats": {"discover": {"emitted": 0, "new": 0, "errors": errors}}})
+    engine = Scripted(r.pipeline, discover=[both])
+    assert r.collector("--wave", "wave_a,wave_b", "--target", "2", engine=engine).run() == cq.EXIT_OK
+    assert engine.discovered == [("wave_a", "wave_b"), ("wave_b",)]  # wave_b is waited for, wave_a is not
+    assert r.sleeps == [60]
+    failing = json.loads(state.read_text(encoding="utf-8"))["failing"]
+    assert list(failing) == ["wave_a"]
+    assert failing["wave_a"] > "2026-12-01T00:00:00Z"  # when it last failed
+    assert r.logged("hâlâ hata veren keşifçiler (betik yeniden çalıştırılınca yeniden denenir): wave_a")
+
+
 def test_an_unexpected_error_is_reported_and_the_lists_written(rig: Callable[..., Rig]) -> None:
     r = rig()
 
@@ -713,7 +755,15 @@ def test_the_profile_gives_the_conditions_and_the_waves(tmp_path: Path) -> None:
     settings = cq.build_settings(args)
     assert settings.gates == GATES
     assert settings.waves == [
-        ["seeds", "ibb_open_data", "zenodo_turkish", "doaj_turkish", "hf_turkish", "hf_multilingual"],
+        [
+            "seeds",
+            "ibb_open_data",
+            "zenodo_turkish",
+            "doaj_turkish",
+            "hf_turkish",
+            "hf_multilingual",
+            "corpus_search_tr",
+        ],
         ["wikidata_public_bodies", "commoncrawl_tr"],
         ["outlinks"],
     ]
@@ -913,6 +963,23 @@ def test_the_real_commands_run_offline(rig: Callable[..., Rig], tmp_path: Path) 
     failed = cq.CliEngine(profile=str(tmp_path / "missing.yaml"), workspace=tmp_path / "cli-ws").verify(5)
     assert failed.returncode == cq.EXIT_USAGE  # a configuration error, which is not retried
     assert failed.run is None
+
+
+def test_the_real_rescore_judges_the_verified_sources_again(rig: Callable[..., Rig]) -> None:
+    # Verified here, on the simulated web; judged again by the command line, which fetches nothing.
+    r = rig()
+    assert r.collector("--target", "10").run() == cq.EXIT_SHORT
+    with r.catalog() as catalog:
+        verified = {s.id: s.last_verified for s in catalog.sources()}
+    engine = cq.CliEngine(profile=str(r.profile), workspace=r.pipeline.workspace, overrides=[STRICTER])
+    rescored = engine.rescore()
+    assert rescored.returncode == 0
+    assert rescored.stats["rescore"]["verified"] == 9
+    assert rescored.stats["prioritize"]
+    with r.catalog() as catalog:
+        qualified, review = cq.split_standing(catalog.best_priorities(), r.settings().gates)
+        assert {s.id: s.last_verified for s in catalog.sources()} == verified
+    assert (len(qualified), len(review)) == (0, 6)  # as with the engine in this process
 
 
 def fake_command(code: str) -> Callable[..., list[str]]:
