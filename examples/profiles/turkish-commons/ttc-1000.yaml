@@ -1,0 +1,75 @@
+# The Turkish Commons — bulk run: collect 1000 sources that meet every condition.
+#
+# It extends profile.yaml and changes NO condition: the gates, the 60 % Turkish
+# requirement, the licence and usage-rights rules, the opt-out signals and the politeness
+# settings (2 s per host, robots.txt) are those of profile.yaml. It only
+#
+#   * raises the limits, so that one run can discover and verify enough candidates (the
+#     daily profile keeps 1000 candidates and 200 verifications per run), and
+#   * names the order in which the discoverers are used (vars.collect_waves), so that a
+#     run stops as soon as enough sources meet the conditions.
+#
+# Run it with scripts/collect_qualified.py (see 1000-kaynak.md):
+#
+#   python scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-1000.yaml
+#
+# Nothing in this file is legal advice; sources marked "review" must be checked by a person.
+
+extends: profile.yaml
+
+profile:
+  name: turkish-commons-1000
+  description: >-
+    The Turkish Commons profile with the limits of a bulk run: finds sources that meet every
+    condition (available, robots.txt, no AI opt-out, open licence, AI training permitted, Turkish).
+  version: "1"
+  tags: [tr, turkish, corpus, ai-training, open-data, bulk]
+
+vars:
+  # The discoverers a run uses, in order. scripts/collect_qualified.py discovers one wave,
+  # verifies its candidates, and goes on to the next wave only while fewer sources than
+  # wanted meet the conditions.
+  #
+  #   1. records on open platforms and sites that state their licence: the likeliest to
+  #      meet the licence condition;
+  #   2. websites of public bodies: seldom under an open licence, but many of them;
+  #   3. links from the best sources found so far.
+  collect_waves:
+    - [seeds, ibb_open_data, zenodo_turkish, doaj_turkish, hf_turkish, hf_multilingual]
+    - [wikidata_public_bodies, commoncrawl_tr]
+    - [outlinks]
+
+http:
+  max_concurrency: 16   # requests in flight over all hosts; the delay per host stays 2 s
+
+discovery:
+  max_candidates: 30000   # new sources per discovery (profile.yaml: 1000)
+  concurrency: 3
+  discoverers:
+    # Every discoverer lists everything it has: the profile.yaml limits (1000, 150, 200, 500 …)
+    # are those of a daily run.
+    - id: hf_turkish
+      params: {max_results: 6000}
+    - id: hf_multilingual
+      params: {max_results: 2000}
+    - id: zenodo_turkish
+      params: {max_results: 2000}
+    - id: doaj_turkish
+      params: {max_results: 1000}
+    - id: ibb_open_data
+      params: {max_results: 2000}
+    - id: wikidata_public_bodies
+      params: {limit: 5000}
+    # A licence stated by the uploader of an Internet Archive item has a confidence of at most
+    # 0.45, below the 0.5 the licence criterion asks for: the item gets a warning at best and
+    # cannot meet the licence condition. Verifying thousands of them would only list review
+    # candidates. Enable it to have them in the review list:
+    #   --set discovery.discoverers.archive_turkish.enabled=true
+    - id: archive_turkish
+      enabled: false
+
+verification:
+  max_sources: 100   # sources verified per round (scripts/collect_qualified.py: --batch)
+  # Sources verified at once (profile.yaml: 4). On a machine with 1 GB of memory use the
+  # settings for a small machine of docs/deployment.md (2) and add swap; see 1000-kaynak.md.
+  concurrency: 8

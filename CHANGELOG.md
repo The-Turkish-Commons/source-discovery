@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+* `scripts/collect_qualified.py` runs a profile until a given number of sources meet every
+  one of its conditions (not excluded, every gate `pass`; `warn` and `unknown` do not
+  count), then lists them in CSV and JSON Lines with the sources that need review apart.
+  It discovers in waves (`vars.collect_waves`) and verifies in rounds, stopping as soon as
+  enough sources qualify. It can be stopped and started again at any time. A source that
+  keeps failing is set aside, a round that reached almost none of its sources (the
+  network or a platform is down) is undone and retried after a wait, and a failed
+  discoverer is retried on its own. It also waits while another run holds the workspace
+  and stops before the disk is full. The Turkish Commons example adds
+  `ttc-1000.yaml` (the same conditions with the limits of a bulk run) and a Turkish guide
+  to collecting 1000 sources on a server (`1000-kaynak.md`).
+
 ## [0.2.0] — 2026-12-25
 
 Archives, documents, JavaScript pages and scanned PDFs are read; multilingual sites and

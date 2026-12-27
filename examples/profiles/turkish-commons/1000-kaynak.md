@@ -1,0 +1,261 @@
+# Koşullara uyan 1000 kaynak toplamak (sunucuda çalıştırma kılavuzu)
+
+Bu kılavuz, The Turkish Commons profilinin **bütün koşullarına uyan** 1000 kaynağı bir
+sunucuda (VPS) nasıl toplayacağınızı anlatır. İki dosya kullanılır:
+
+* [`ttc-1000.yaml`](ttc-1000.yaml): [`profile.yaml`](profile.yaml) profilini genişletir.
+  Hiçbir koşulu değiştirmez. Yalnızca sınırları yükseltir (bir çalıştırmada daha çok aday
+  keşfedilir ve doğrulanır) ve keşifçilerin hangi sırayla kullanılacağını belirler.
+* [`collect_qualified.py`](../../../scripts/collect_qualified.py): `source-discovery`
+  komutlarını adım adım çalıştırır. Yeterli kaynak koşullara uyunca durur ve listeleri yazar.
+
+## "Koşullara uyan" ne demek
+
+Bir kaynak, önceliklendirici onu elememişse ve profildeki altı koşulun **hepsi** `pass`
+ise sayılır:
+
+| Koşul | Anlamı |
+|---|---|
+| `availability` | kaynağa ulaşılabiliyor |
+| `robots` | robots.txt taranmasına izin veriyor |
+| `ai_optout` | hiçbir makine-okunur yapay zekâ ret sinyali (AI opt-out) yok |
+| `license` | kabul edilen açık bir lisans bulundu |
+| `usage_rights` | kullanım koşulları yapay zekâ eğitimine izin veriyor |
+| `language` | örneklenen metnin en az %60'ı Türkçe |
+
+`warn` (insan incelemesi gerekir) ya da `unknown` (karar verilemedi) olan bir koşul
+**uymak sayılmaz**. Böyle kaynaklar hedefe sayılmaz, ayrı bir listede (`review.csv`)
+incelemeye aday olarak verilir. Bir koşulu `fail` olan kaynak hiçbir listede yer almaz.
+
+## Nasıl çalışır
+
+1. Bir *dalganın* keşifçilerini çalıştırır. Dalgalar, `ttc-1000.yaml` içindeki
+   `vars.collect_waves` sırasıyla şunlardır:
+   1. `seeds`, `ibb_open_data`, `zenodo_turkish`, `doaj_turkish`, `hf_turkish`,
+      `hf_multilingual`: açık platformlardaki kayıtlar ve lisansını belirten siteler
+      (koşullara uyma olasılığı en yüksek olanlar);
+   2. `wikidata_public_bodies`, `commoncrawl_tr`: kamu kurumlarının siteleri (açık
+      lisanslı olanı az, ama sayıları çok);
+   3. `outlinks`: o ana kadar bulunan en iyi kaynaklardan verilen bağlantılar.
+2. Adayları 100'erlik turlar hâlinde doğrular, sınıflandırır, önceliklendirir. Her turdan
+   sonra koşullara uyanları sayar.
+3. 1000'e ulaşınca durur. Ulaşamazsa bir sonraki dalgaya geçer.
+4. Listeleri yazar. Bunu Ctrl-C ya da `kill` ile durdurulduğunda da yapar.
+
+Her şey çalışma alanında saklanır. Betik istendiği an durdurulup aynı komutla yeniden
+başlatılabilir, kaldığı yerden devam eder. Uzun bir çalışmayı bozabilecek durumlara karşı
+şu önlemler vardır:
+
+* İki kez doğrulanamayan (zaman aşımı, çökme) bir kaynak kenara ayrılır. Her turda yeniden
+  denenip turları tıkamaz.
+* Bir turdaki kaynakların neredeyse hepsine geçici bir hatayla ulaşılamazsa (ağ ya da bir
+  platform çökmüşse) tur geri alınır. Kaynaklar bu yüzden "ulaşılamadı" diye harcanmaz.
+  Betik 5, 15, 30 ve 60 dakika bekleyip yeniden dener. Sorun sürerse durur. Yeniden
+  başlatınca kaldığı yerden devam eder.
+* Hata veren bir keşifçi tek başına iki kez daha denenir. Tamamlanmış bir keşif, yeniden
+  başlatmada tekrarlanmaz (ayarları ya da tohum dosyası değişmediyse).
+* Aynı çalışma alanını başka bir `source-discovery` çalıştırması kullanıyorsa onun bitmesi
+  beklenir. Diskte 2 GB'tan az yer kalırsa betik düzenli olarak durur.
+* SSH bağlantısı koparsa betik düzenli olarak durur. `nohup` ile başlatıldıysa çalışmayı
+  sürdürür.
+
+Betiğin testleri benzetilmiş bir web üzerinde çalışır. Gerçek web'de kaç kaynağın
+koşullara uyacağı önceden bilinemez: 1000'e ulaşmak olası, ama garanti değil.
+
+## Gerekenler
+
+* Linux bir sunucu (Ubuntu 22.04/24.04 ya da Debian 12), Python 3.10 ya da üstü.
+* Bellek: 2 GB önerilir. 1 GB'lık bir makinede aşağıdaki "Bellek" ayarlarını kullanın
+  ve swap ekleyin.
+* Disk: en az 10 GB boş yer. Her doğrulama kanıt olarak yaklaşık 0,1–0,3 MB yer tutar
+  (sayfalar sıkıştırılarak saklanır). 5000 doğrulama yaklaşık 1–2 GB eder.
+* Dışarıya HTTPS erişimi. API anahtarı gerekmez. `ZENODO_TOKEN` isteğe bağlıdır ve
+  Zenodo'nun hız sınırını yükseltir.
+
+## Kurulum
+
+```bash
+sudo apt update && sudo apt install -y git python3-venv tmux
+git clone -b claude/affectionate-mayer-9den5s https://github.com/The-Turkish-Commons/source-discovery.git
+cd source-discovery
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e ".[all]"
+
+export SD_CONTACT="https://projeniz.example/iletisim"   # sitelere User-Agent içinde gösterilir
+export ZENODO_TOKEN=...                                  # isteğe bağlı
+sdisc -p examples/profiles/turkish-commons/ttc-1000.yaml config validate
+```
+
+Bu dal ana dala (`main`) birleştirildiyse `-b claude/affectionate-mayer-9den5s` gerekmez.
+`.[all]` dil tanıma, PDF ve metin çıkarma paketlerini de kurar. Kaynakların doğru
+değerlendirilmesi için bunlar gereklidir.
+
+Sunucuda `source-discovery` zaten systemd ile çalışıyorsa toplayıcıya **ayrı bir çalışma
+alanı** verin (aşağıdaki `-w ~/ttc-1000`). Aynı çalışma alanında zamanlayıcı bir çalıştırma
+başlatırsa toplayıcı onun bitmesini bekler. Bu çalışır, ama süreyi uzatır.
+
+## Önce kısa bir deneme
+
+Kurulumun ve ağın çalıştığını birkaç dakikada görmek için yalnızca tohumları kullanın:
+
+```bash
+python scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-1000.yaml \
+  -w ~/ttc-deneme --wave seeds --target 5 --batch 10 --max-rounds 1
+```
+
+Günlükte `keşif: … aday` ve `tur 1 · doğrulanan …` satırları görünmeli, `~/ttc-deneme/collected/`
+altına listeler yazılmalı. Bu denemede çıkış kodunun 3 olması (hedefe ulaşılamadı)
+olağandır. Amaç verim değil, kurulumun çalıştığını görmektir.
+
+## Asıl çalışma
+
+`nohup` ile, SSH bağlantısı kopsa da çalışmayı sürdürecek biçimde:
+
+```bash
+cd ~/source-discovery && . .venv/bin/activate
+export SD_CONTACT="https://projeniz.example/iletisim"
+nohup python scripts/collect_qualified.py \
+  -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000 >> ~/ttc-1000.log 2>&1 &
+```
+
+Ya da `tmux` içinde: `tmux new -s ttc`, ardından aynı komutu `nohup` ve `&` olmadan
+yazın. `Ctrl-b d` ile ayrılın, `tmux attach -t ttc` ile geri dönün. tmux penceresini
+kapatmak çalışmayı düzenli olarak durdurur.
+
+### İzleme
+
+```bash
+tail -f ~/ttc-1000.log
+python scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000 --status
+```
+
+Her turdan sonra bir satır yazılır:
+
+```text
+[14:02:11] tur 7 · doğrulanan 684 · uygun 152/1000 (%15) · incelemeye aday 301 · bekleyen 4210 · hata 3 · bu turda +21 uygun
+```
+
+Uzun bir adım sürerken günlüğe on dakikada bir `çalışıyor (… dakika)` satırı düşer.
+`--status` ve `--export-only` ağa çıkmaz. Çalışma sürerken de kullanılabilirler.
+`--export-only`, o ana kadar bulunanlarla listeleri yeniden yazar.
+
+### Durdurma ve devam
+
+```bash
+kill $(pgrep -f collect_qualified.py)   # ya da ön plandaysa Ctrl-C
+```
+
+Betik, çalışan adıma durmasını söyler. Adım kanıtlarını kapatır (bu birkaç dakika
+sürebilir), sonra listeler yazılır. Devam etmek için aynı komutu yeniden çalıştırın.
+Daha önce tamamlanan keşifler atlanır (`--rediscover` hepsini yeniden yaptırır),
+doğrulanmış kaynaklar yeniden doğrulanmaz.
+
+## Çıktılar
+
+`~/ttc-1000/collected/` dizinine yazılır:
+
+| Dosya | İçerik |
+|---|---|
+| `qualified.csv` | koşulların hepsine uyan en iyi 1000 kaynak, puana göre |
+| `qualified.jsonl` | aynı kaynaklar, her koşulun durumu, iletisi ve dayandığı kanıt kimlikleriyle |
+| `qualified-extra.csv` | hedefin ötesinde koşullara uyan kaynaklar (varsa) |
+| `review.csv` | hiçbir koşulu `fail` olmayan ama en az biri `warn` ya da `unknown` olan kaynaklar (hedefe sayılmaz) |
+| `summary.md` | sayılar, koşul başına sonuçlar, keşifçi, lisans ve tür dağılımları |
+
+CSV sütunlarından bazıları:
+
+* `score`, `tier`: önceliklendiricinin puanı.
+* `license`, `license_family`, `license_confidence`.
+* `language_score`: örneklenen metindeki Türkçe payı.
+* `text_bytes`: metin miktarı.
+* `discovered_by`: kaynağı bulan keşifçi.
+* `last_error`: incelemeye adaylarda kararın neden verilemediği. Örneğin `transient: …`
+  ile başlayan bir değer, sitenin geçici olarak ulaşılamadığını gösterir. Böyle bir site
+  bir gün sonra yeniden denenir.
+* `<koşul>.status`: her kriterin sonucu.
+
+Bir kaynağın tam açıklaması ve kanıtları:
+
+```bash
+sdisc -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000 sources show <adres>
+sdisc -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000 evidence verify
+```
+
+## Çıkış kodları
+
+| Kod | Anlamı |
+|---|---|
+| 0 | hedefe ulaşıldı |
+| 3 | hedefe ulaşılmadan durdu: dalgalar bitti ya da bir sınır (`--max-rounds`, `--max-hours`, disk) doldu |
+| 1 | bir komut tekrar tekrar başarısız oldu ya da ağ uzun süre yok (günlükteki son satırlara bakın) |
+| 2 | kullanım ya da yapılandırma hatası |
+| 130 / 143 / 129 | Ctrl-C / SIGTERM / SIGHUP ile durduruldu |
+
+1 ya da 3 ile biten bir çalışma, sorun giderildikten sonra aynı komutla sürdürülebilir.
+
+## Süre, bellek, disk
+
+**Süre.** Hız, donanımla değil nezaket kurallarıyla sınırlıdır. Aynı siteye iki istek
+arasında 2 saniye beklenir. Hugging Face veri setlerinin hepsi aynı adreste
+(`huggingface.co`) bulunur. Bir veri seti bu adrese 1–4 istek yapar, bu da saatte
+yaklaşık 450–1800 veri seti eder. Farklı sitelere ise paralel gidilir. Tüm çalışmanın
+birkaç saatten bir-iki güne kadar sürmesini bekleyin. Süreyi sınırlamak için `--max-hours`
+kullanın. Bekleme süresini kısaltmak (`--set http.per_host_delay=1`) siteleri daha sık
+yoklar. Bunu yalnızca platformların kurallarına uyduğundan eminseniz yapın.
+
+**Bellek.** `ttc-1000.yaml` aynı anda 8 kaynak doğrular. Bu ayarla en yüksek bellek
+kullanımı 1 GB'a yaklaşabilir. Günlükte `SIGKILL` görürseniz bellek yetmemiştir. 1 GB'lık
+bir makinede [küçük makine ayarlarını](../../../docs/deployment.md#sizing) kullanın ve
+swap ekleyin:
+
+```bash
+python scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000 \
+  --set verification.concurrency=2 --set verification.extraction.concurrency=1 \
+  --set verification.extraction.memory_mb=512 --set http.cache_mb=16
+```
+
+**Disk.** Doğrulama başına yaklaşık 0,1–0,3 MB sayfa arşivi ve 40 KB kanıt kaydı tutulur.
+Keşfin okuduğu API yanıtları da kanıt olarak saklanır. Diskte 2 GB'tan az yer kalınca
+betik düzenli olarak durur (`--min-free-gb`). Yer açıp aynı komutla devam edin.
+
+## Hedefe ulaşılamazsa
+
+Günlük `hedefe ulaşılamadı` diye biter ve çıkış kodu 3 olur. `summary.md`, koşul başına
+sonuçlarla hangi koşulun en çok kaynağı elediğini gösterir. Şunları deneyebilirsiniz:
+
+* **Ertesi gün yeniden çalıştırmak.** Geçici bir hatayla ulaşılamayan kaynaklar
+  (`summary.md` içindeki "geçici bir hatayla ulaşılamayan" satırı) bir gün sonra yeniden
+  denenir. Hâlâ hata veren keşifçiler de yeniden çalıştırmada yeniden denenir.
+* **Tohum eklemek.** [`seeds.txt`](seeds.txt) dosyasına lisansını açıkça belirten Türkçe
+  siteler ekleyin. Dosya değiştiği için tohum keşfi yeniden yapılır.
+* **DergiPark'ı açmak.** İhtiyacınız olan dergilerin OAI-PMH uç noktalarını denetledikten
+  sonra: `--set discovery.discoverers.dergipark_oai.enabled=true`.
+* **İnceleme listesine bakmak.** `review.csv` içindeki kaynakların lisansını ya da kullanım
+  koşullarını bir kişi doğrulayabilir. Betik bunları hiçbir zaman hedefe saymaz.
+* `archive_turkish` keşifçisini açmak (`--set discovery.discoverers.archive_turkish.enabled=true`)
+  yalnızca inceleme listesini büyütür. Internet Archive'a yükleyenin beyan ettiği lisansa
+  bir kişi doğrulayana kadar güvenilmez, bu yüzden bu kayıtlar `license` koşulunu geçemez.
+
+Koşulları gevşetmek (ör. `--gate` ile daha az koşul vermek), "koşullara uyan" tanımını
+değiştirir. Hangi koşulların kullanıldığı her zaman `summary.md` dosyasının başında yazar.
+
+## Sorun giderme
+
+| Günlükte | Ne yapmalı |
+|---|---|
+| `bu çalışma alanında başka bir toplayıcı çalışıyor` | aynı çalışma alanında ikinci bir toplayıcı başlatılmış: `pgrep -f collect_qualified.py` |
+| `çalışma alanını başka bir source-discovery çalıştırması kullanıyor` | zamanlayıcı ya da elle başlatılmış bir çalıştırma bitene kadar beklenir. Ayrı bir çalışma alanı (`-w`) kullanın |
+| `komut SIGKILL ile sonlandırıldı` | bellek yetmedi: yukarıdaki "Bellek" ayarları |
+| `kaynaklara art arda … turdur ulaşılamıyor` | ağ ya da platformlar uzun süredir yanıt vermiyor: bağlantıyı denetleyip yeniden çalıştırın |
+| `hâlâ hata veren keşifçiler` | bir platformun API'si hata verdi. Yeniden çalıştırmada yalnızca o keşifçi denenir |
+| `ayrıldı (2 kez doğrulanamadı)` | doğrulaması iki kez çöken bir kaynak kenara ayrıldı (`summary.md`: "doğrulanamayan") |
+| `diskte yer azaldı` | yer açın ve yeniden çalıştırın |
+| `yapılandırma hatası` | iletideki seçeneği ya da profili düzeltin |
+
+## Uyarı
+
+Bulgular insan incelemesi için kanıttır, hukuki tavsiye değildir. Lisans, kullanım koşulu
+ve yapay zekâ ret sinyali tespiti sitelerin yayımladıklarına dayanan sezgisel
+yöntemlerdir. Resmî eserler (FSEK m.31), veritabanı hakları, KVKK ve her sitenin kendi
+koşulları ayrıca değerlendirilmelidir.
