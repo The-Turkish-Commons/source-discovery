@@ -76,18 +76,17 @@ koşullara uyacağı önceden bilinemez: 1000'e ulaşmak olası, ama garanti de�
 
 ```bash
 sudo apt update && sudo apt install -y git python3-venv tmux
-git clone -b claude/affectionate-mayer-9den5s https://github.com/The-Turkish-Commons/source-discovery.git
+git clone https://github.com/The-Turkish-Commons/source-discovery.git
 cd source-discovery
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -e ".[all]"
 
-export SD_CONTACT="https://projeniz.example/iletisim"   # sitelere User-Agent içinde gösterilir
-export ZENODO_TOKEN=...                                  # isteğe bağlı
+export SD_CONTACT="https://projeniz.example/iletisim"   # kendi adresiniz: sitelere User-Agent içinde gösterilir
+# export ZENODO_TOKEN="<anahtarınız>"                   # isteğe bağlı: Zenodo'nun hız sınırını yükseltir
 sdisc -p examples/profiles/turkish-commons/ttc-1000.yaml config validate
 ```
 
-Bu dal ana dala (`main`) birleştirildiyse `-b claude/affectionate-mayer-9den5s` gerekmez.
 `.[all]` dil tanıma, PDF ve metin çıkarma paketlerini de kurar. Kaynakların doğru
 değerlendirilmesi için bunlar gereklidir.
 
@@ -104,7 +103,7 @@ python scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-100
   -w ~/ttc-deneme --wave seeds --target 5 --batch 10 --max-rounds 1
 ```
 
-Günlükte `keşif: … aday` ve `tur 1 · doğrulanan …` satırları görünmeli, `~/ttc-deneme/collected/`
+Ekranda `keşif: … aday` ve `tur 1 · doğrulanan …` satırları görünmeli, `~/ttc-deneme/collected/`
 altına listeler yazılmalı. Bu denemede çıkış kodunun 3 olması (hedefe ulaşılamadı)
 olağandır. Amaç verim değil, kurulumun çalıştığını görmektir.
 
@@ -119,9 +118,17 @@ nohup python scripts/collect_qualified.py \
   -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000 >> ~/ttc-1000.log 2>&1 &
 ```
 
-Ya da `tmux` içinde: `tmux new -s ttc`, ardından aynı komutu `nohup` ve `&` olmadan
-yazın. `Ctrl-b d` ile ayrılın, `tmux attach -t ttc` ile geri dönün. tmux penceresini
-kapatmak çalışmayı düzenli olarak durdurur.
+Ya da `tmux` içinde, çıktıyı hem ekranda görüp hem günlüğe yazarak:
+
+```bash
+tmux new -s ttc
+cd ~/source-discovery && . .venv/bin/activate
+export SD_CONTACT="https://projeniz.example/iletisim"
+python scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-1000.yaml -w ~/ttc-1000 2>&1 | tee -ia ~/ttc-1000.log
+```
+
+`Ctrl-b d` ile ayrılın, `tmux attach -t ttc` ile geri dönün. tmux penceresini kapatmak
+çalışmayı düzenli olarak durdurur.
 
 ### İzleme
 
@@ -136,7 +143,8 @@ Her turdan sonra bir satır yazılır:
 [14:02:11] tur 7 · doğrulanan 684 · uygun 152/1000 (%15) · incelemeye aday 301 · bekleyen 4210 · hata 3 · bu turda +21 uygun
 ```
 
-Uzun bir adım sürerken günlüğe on dakikada bir `çalışıyor (… dakika)` satırı düşer.
+Uzun bir adım sürerken günlüğe on dakikada bir `çalışıyor (40. dakika): doğrulanan …, bekleyen …`
+biçiminde bir satır düşer.
 `--status` ve `--export-only` ağa çıkmaz. Çalışma sürerken de kullanılabilirler.
 `--export-only`, o ana kadar bulunanlarla listeleri yeniden yazar.
 
