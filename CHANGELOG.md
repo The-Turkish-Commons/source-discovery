@@ -20,6 +20,16 @@ All notable changes to this project are documented here. The format follows
   `ttc-1000.yaml` (the same conditions with the limits of a bulk run) and a Turkish guide
   to collecting 1000 sources on a server (`1000-kaynak.md`).
 
+### Fixed
+
+* The Hugging Face discoverer stopped at the first dataset card with a count that is not a
+  plain number (`num_examples: 1000+`): the datasets after it in the listing were never
+  discovered. A count with a plus sign or thousands separators (`1000+`, `1,000`) is now
+  read, a value that does not say a count (`10K`, `~1000`) is left out rather than guessed,
+  parts of a card that are not where they belong are skipped, and a record that still
+  cannot be read is skipped with a warning instead of ending the listing. A bulk run of the
+  Turkish Commons profile found it: `hf_turkish` stopped after 1,793 datasets.
+
 ## [0.2.0] — 2026-12-25
 
 Archives, documents, JavaScript pages and scanned PDFs are read; multilingual sites and

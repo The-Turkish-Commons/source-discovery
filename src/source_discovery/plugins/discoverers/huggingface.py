@@ -12,7 +12,7 @@ from source_discovery.core.errors import FetchError
 from source_discovery.core.models import Candidate, SourceKind
 from source_discovery.core.plugin import Params
 from source_discovery.discovery.base import Discoverer, DiscoveryContext
-from source_discovery.plugins.discoverers._util import as_list, log_hint
+from source_discovery.plugins.discoverers._util import as_count, as_list, log_hint
 
 _NEXT = re.compile(r'<([^>]+)>\s*;\s*rel="?next"?')
 DEFAULT_EXPAND = (
@@ -73,7 +73,12 @@ def tags_with(tags: list[str], prefix: str) -> list[str]:
 
 
 def card_sizes(card: dict[str, Any], limit: int) -> dict[str, list[int]]:
-    """``{config: [bytes, rows]}`` from the ``dataset_info`` of a dataset card."""
+    """``{config: [bytes, rows]}`` from the ``dataset_info`` of a dataset card.
+
+    Cards are written by hand: a count such as ``num_examples: 1000+`` is read as 1000, a value
+    that does not say a count (``10K``) as 0 (``as_count``), and a part that is not where it
+    belongs is skipped.
+    """
     info = card.get("dataset_info")
     entries = info if isinstance(info, list) else [info] if isinstance(info, dict) else []
     sizes: dict[str, list[int]] = {}
@@ -81,10 +86,10 @@ def card_sizes(card: dict[str, Any], limit: int) -> dict[str, list[int]]:
         if not isinstance(entry, dict):
             continue
         name = str(entry.get("config_name") or "default")
-        splits = [s for s in entry.get("splits") or [] if isinstance(s, dict)]
-        size = [sum(int(s.get("num_bytes") or 0) for s in splits), sum(int(s.get("num_examples") or 0) for s in splits)]
-        if not size[0] and isinstance(entry.get("dataset_size"), (int, float)):
-            size[0] = int(entry["dataset_size"])
+        splits = [s for s in as_list(entry.get("splits")) if isinstance(s, dict)]
+        size = [sum(as_count(s.get("num_bytes")) for s in splits), sum(as_count(s.get("num_examples")) for s in splits)]
+        if not size[0]:
+            size[0] = as_count(entry.get("dataset_size"))
         sizes[name] = size
         if len(sizes) >= limit:
             break
@@ -92,12 +97,13 @@ def card_sizes(card: dict[str, Any], limit: int) -> dict[str, list[int]]:
 
 
 def item_claims(item: dict[str, Any], max_configs: int = 500) -> dict[str, Any]:
-    tags = [t for t in item.get("tags") or [] if isinstance(t, str)]
-    card = item.get("cardData") or {}
+    tags = [t for t in as_list(item.get("tags")) if isinstance(t, str)]
+    card = item.get("cardData")
+    card = card if isinstance(card, dict) else {}
     licenses = tags_with(tags, "license") or as_list(card.get("license"))
     languages = tags_with(tags, "language") or as_list(card.get("language"))
     sizes = tags_with(tags, "size_categories")
-    configs = card_sizes(card, max_configs) if isinstance(card, dict) else {}
+    configs = card_sizes(card, max_configs)
     total_bytes = sum(size[0] for size in configs.values())
     total_rows = sum(size[1] for size in configs.values())
     return {
@@ -166,20 +172,30 @@ class HuggingFaceDiscoverer(Discoverer):
                     continue
                 if self.params.skip_gated and item.get("gated"):
                     continue
-                if not self._wanted(item):
+                try:
+                    if not self._wanted(item):
+                        continue
+                    claims = item_claims(item, self.params.max_config_sizes)
+                    card = item.get("cardData")
+                    name = card.get("pretty_name") if isinstance(card, dict) else None
+                    candidate = ctx.candidate(
+                        f"https://huggingface.co/{prefix}{item['id']}",
+                        kind=kind,
+                        title=str(item["id"]),
+                        description=name if isinstance(name, str) else None,
+                        metadata=claims,
+                        query=query,
+                        rank=seen + 1,
+                        priority_hint=log_hint(as_count(item.get("downloads")), 100_000),
+                    )
+                except (TypeError, ValueError, AttributeError, LookupError, ArithmeticError) as exc:
+                    # Cards are written by hand: one record that cannot be read costs that record, not the list.
+                    ctx.log.warning(
+                        "discoverer %s: skipped %s: %s: %s", ctx.discoverer_id, item["id"], type(exc).__name__, exc
+                    )
                     continue
                 seen += 1
-                claims = item_claims(item, self.params.max_config_sizes)
-                yield ctx.candidate(
-                    f"https://huggingface.co/{prefix}{item['id']}",
-                    kind=kind,
-                    title=item["id"],
-                    description=(item.get("cardData") or {}).get("pretty_name"),
-                    metadata=claims,
-                    query=query,
-                    rank=seen,
-                    priority_hint=log_hint(item.get("downloads"), 100_000),
-                )
+                yield candidate
                 if seen >= limit:
                     return
             link = result.header("link") or ""
@@ -187,7 +203,7 @@ class HuggingFaceDiscoverer(Discoverer):
             url, params = (match.group(1), None) if match else (None, None)
 
     def _wanted(self, item: dict[str, Any]) -> bool:
-        tags = [t for t in item.get("tags") or [] if isinstance(t, str)]
+        tags = [t for t in as_list(item.get("tags")) if isinstance(t, str)]
         count = len(tags_with(tags, "language"))
         if self.params.min_languages is not None and count < self.params.min_languages:
             return False
