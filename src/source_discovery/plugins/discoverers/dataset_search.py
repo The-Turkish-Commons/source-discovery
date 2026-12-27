@@ -21,9 +21,11 @@ whole corpus, such as FineWeb-2's ``test``, widens the reach.
 
 A dataset that is missing, gated or not searchable is skipped with a warning. When the Dataset
 Viewer says to slow down (429: its rate limit, lower without a token), the page is asked again
-after a wait (``rate_limit_pause``, or the wait it names), within ``max_rate_limit_wait``. The
-searches that fail are tried once more at the end, after ``retry_pause``, never answered from the
-run's cache. What is still not done then is named
+after a wait (``rate_limit_pause``, or the wait it names), within ``max_rate_limit_wait``. A token
+that is refused where none is needed (mistyped, expired) is dropped with a warning; when no
+dataset at all can be searched, that is an error (to be tried again, not done). The searches
+that fail are tried once more at the end, after ``retry_pause``, never answered from the run's
+cache. What is still not done then is named
 in a warning when the dataset never answered while others did (it has no search index, say) or
 when at most half of its searches are left (queries too heavy for it, say); it is an error, which
 has the discovery done again later, when the dataset stopped answering or nothing answered at all.
@@ -182,7 +184,8 @@ class DatasetSearchParams(Params):
     token_env: str | None = Field(
         default="HF_TOKEN",
         description=(
-            "Environment variable holding an optional Hugging Face token: gated datasets, and a higher rate limit."
+            "Environment variable holding an optional Hugging Face token (read access is enough): gated datasets, "
+            "and a higher rate limit. A token the viewer refuses is dropped for the run, with a warning."
         ),
     )
 
@@ -224,14 +227,16 @@ class _Run:
     partial: set[str] = field(default_factory=set)
     read: dict[str, int] = field(default_factory=dict)
     kept: dict[str, int] = field(default_factory=dict)
-    #: dataset splits that answered at least once, and those that cannot be searched
+    #: dataset splits that answered at least once, and those that cannot be searched (and why)
     answered: set[str] = field(default_factory=set)
-    unsearchable: set[str] = field(default_factory=set)
+    unsearchable: dict[str, str] = field(default_factory=dict)
     #: per dataset split, why its searches of the last pass failed
     failed: dict[str, list[str]] = field(default_factory=dict)
     #: the next wait for the Dataset Viewer's rate limit (0: the first one), and the seconds waited
     next_pause: float = 0.0
     waited: float = 0.0
+    #: the headers of the requests (the token's is dropped once it is refused)
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 class DatasetSearchDiscoverer(Discoverer):
@@ -245,12 +250,11 @@ class DatasetSearchDiscoverer(Discoverer):
     async def discover(self, ctx: DiscoveryContext) -> AsyncIterator[Candidate]:
         limit = min(self.params.max_results, ctx.limit)
         token = os.environ.get(self.params.token_env, "").strip() if self.params.token_env else ""
-        headers = {"Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
         queries = list(dict.fromkeys(q.strip() for q in self.params.queries if q.strip()))
         filters = list(dict.fromkeys(f.strip() for f in self.params.filters if f.strip()))
         searches = [(target, "search", query) for target in self.params.datasets for query in queries]
         searches += [(target, "filter", condition) for target in self.params.datasets for condition in filters]
-        run = _Run()
+        run = _Run(headers={"Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})})
         sites: dict[str, _Site] = {}
         pages: set[str] = set()
         planned = Counter(target.label for target, _, _ in searches)
@@ -271,7 +275,7 @@ class DatasetSearchDiscoverer(Discoverer):
                     untried.append((target, mode, text))
                     continue
                 try:
-                    async for url, excerpt in self._search(ctx, run, target, mode, text, headers):
+                    async for url, excerpt in self._search(ctx, run, target, mode, text):
                         if self.params.emit == "url":
                             page = url.split("#", 1)[0]
                             if page in pages or self._excluded(url):
@@ -289,7 +293,7 @@ class DatasetSearchDiscoverer(Discoverer):
                         else:
                             self._record(ctx, sites, url, target, text, excerpt, label in run.partial)
                 except _Unsearchable as exc:
-                    run.unsearchable.add(label)
+                    run.unsearchable[label] = str(exc)
                     ctx.log.warning("discoverer %s: %s cannot be searched, skipped: %s", ctx.discoverer_id, label, exc)
                     continue
                 except _Refused as exc:
@@ -317,6 +321,16 @@ class DatasetSearchDiscoverer(Discoverer):
             )
             await ctx.sleep(self.params.retry_pause)
         self._report_failures(ctx, run, todo, planned)
+        if planned and set(planned) <= set(run.unsearchable):
+            # Nothing was searched (the address of the viewer, the token …): an error, so that the
+            # search is tried again, not taken for done with nothing found.
+            reasons = dict.fromkeys(run.unsearchable[label] for label in planned)
+            why = (
+                next(iter(reasons))
+                if len(reasons) == 1
+                else "; ".join(f"{label}: {run.unsearchable[label]}" for label in planned)
+            )
+            ctx.errors.append(f"no dataset can be searched: {why}")
         for label in sorted(run.read):
             ctx.log.info(
                 "discoverer %s: %s: %d rows read, %d kept%s",
@@ -452,7 +466,6 @@ class DatasetSearchDiscoverer(Discoverer):
         target: DatasetTarget,
         mode: str,
         text: str,
-        headers: dict[str, str],
     ) -> AsyncIterator[tuple[str, str | None]]:
         """``(page address, passage)`` of the rows a search returns that match it."""
         endpoint = f"{self.params.endpoint.rstrip('/')}/{mode}"
@@ -470,7 +483,7 @@ class DatasetSearchDiscoverer(Discoverer):
                 ("offset", offset),
                 ("length", length),
             ]
-            result = await self._ask(ctx, run, endpoint, params, headers)
+            result = await self._ask(ctx, run, endpoint, params)
             where = f" (rows from {offset})" if offset else ""
             if result.ok:
                 run.answered.add(target.label)
@@ -516,24 +529,28 @@ class DatasetSearchDiscoverer(Discoverer):
             if pattern is not None and not kept:
                 return  # rows come best first: the next page would match even fewer of the words
 
-    async def _ask(
-        self, ctx: DiscoveryContext, run: _Run, endpoint: str, params: list[tuple[str, Any]], headers: dict[str, str]
-    ) -> FetchResult:
+    async def _ask(self, ctx: DiscoveryContext, run: _Run, endpoint: str, params: list[tuple[str, Any]]) -> FetchResult:
         """The Dataset Viewer's answer, asked again after a wait while it says to slow down (429).
 
         The rate limit is the client's, not a dataset's: going on with another dataset of the
         same service would only be refused too. A page is never answered from the run's cache,
-        so that a search asked again is a new try.
+        so that a search asked again is a new try. A token that is refused (401) where none is
+        needed (mistyped, expired, revoked) is dropped for the rest of the run.
         """
         while True:
-            result = await ctx.get(
-                endpoint,
-                params=params,
-                headers=headers,
-                max_bytes=MAX_RESPONSE_BYTES,
-                timeout=self.params.timeout,
-                use_cache=False,
-            )
+            result = await self._get(ctx, endpoint, params, run.headers)
+            if result.status == 401 and "Authorization" in run.headers:
+                anonymous = {name: value for name, value in run.headers.items() if name != "Authorization"}
+                retry = await self._get(ctx, endpoint, params, anonymous)
+                if retry.status != 401:  # the dataset is open: what was refused is the token
+                    ctx.log.warning(
+                        "discoverer %s: the token in %s was refused (%s); searching without it: renew the token",
+                        ctx.discoverer_id,
+                        self.params.token_env,
+                        failure(result),
+                    )
+                    run.headers = anonymous
+                result = retry  # else the dataset needs a token this one does not open: it cannot be searched
             if result.status != 429:
                 if result.ok:
                     run.next_pause = 0.0
@@ -557,6 +574,18 @@ class DatasetSearchDiscoverer(Discoverer):
             run.waited += pause
             run.next_pause = min(2 * pause, MAX_RATE_LIMIT_PAUSE)
             await ctx.sleep(pause)
+
+    async def _get(
+        self, ctx: DiscoveryContext, endpoint: str, params: list[tuple[str, Any]], headers: dict[str, str]
+    ) -> FetchResult:
+        return await ctx.get(
+            endpoint,
+            params=params,
+            headers=headers,
+            max_bytes=MAX_RESPONSE_BYTES,
+            timeout=self.params.timeout,
+            use_cache=False,
+        )
 
     @staticmethod
     def _columns(

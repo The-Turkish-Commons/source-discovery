@@ -47,7 +47,11 @@ All notable changes to this project are documented here. The format follows
   not searchable is skipped with a warning. When the Dataset Viewer says to slow down
   (429), the same page is asked again after a wait (`rate_limit_pause`, or the wait its
   answer names, doubled while it keeps saying so), within `max_rate_limit_wait`: the rate
-  limit is the client's, so going on with another dataset would only be refused too.
+  limit is the client's, so going on with another dataset would only be refused too. A
+  token the viewer refuses where none is needed (mistyped, expired, revoked) is dropped for
+  the run with a warning, instead of every dataset being skipped as not searchable. A
+  search that can search no dataset at all is an error, so that it is tried again rather
+  than taken for done with nothing found.
   Searches that fail are tried once more at the end of the run, after a pause
   (`retry_pause`), those set aside first, with new requests (never from the run's cache). What is still not
   done is named in a warning when the dataset never answered while others did, or when at
@@ -71,6 +75,9 @@ All notable changes to this project are documented here. The format follows
 * `scripts/collect_qualified.py` logs what each discoverer of a wave found (candidates, new
   ones, an error, the candidate budget reached), and runs discovery with `-v`, so that the
   discoverers' own reports, such as how far a corpus search is, reach its log.
+* `scripts/collect_qualified.py --rediscover` takes the discoverers to run again
+  (`--rediscover corpus_search_tr`); alone, it still runs them all. A name that is in no
+  wave is a configuration error, not a rediscovery that quietly does nothing.
 * `scripts/collect_qualified.py` no longer waits for a discoverer that failed at its last
   start too (a site unreachable from the machine, such as a portal that blocks its
   address): it is tried once, the run goes on, and the log says how to switch it off. It

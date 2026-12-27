@@ -410,6 +410,15 @@ def test_a_completed_discovery_is_run_again_only_when_asked_or_changed(rig: Call
     # Other settings (here a larger budget) are a new discovery.
     assert r.collector("--target", "10", "--set", "discovery.max_candidates=500").run() == cq.EXIT_SHORT
     assert r.engine.discovered[4:] == [("wave_a",), ("wave_b",)]
+    # Named, only those are done again; a name that is in no wave is a mistake, not a quiet no-op.
+    assert r.collector("--target", "10", "--set", "discovery.max_candidates=500", "--rediscover", "wave_b").run() == (
+        cq.EXIT_SHORT
+    )
+    assert r.engine.discovered[6:] == [("wave_b",)]
+    with pytest.raises(
+        ConfigError, match=r"dalgalarda olmayan keşifçi\(ler\): wave_c \(dalgalardakiler: wave_a, wave_b\)"
+    ):
+        r.settings("--rediscover", "wave_c")
 
 
 # -- conditions that change ----------------------------------------------------------------------------
