@@ -47,6 +47,27 @@ Queries the Common Crawl CDX index and emits hosts (or URLs).
 | `min_pages_per_host` | int | `3` |  |
 | `emit` | str | `"host"` |  |
 
+### `dataset_search`
+
+Searches the rows of datasets (Hugging Face Dataset Viewer) and emits the websites of the matching pages.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `datasets` | list[DatasetTarget] | **required** | The dataset splits searched. |
+| `queries` | list[str] | `[]` | Full-text searches (Dataset Viewer /search), each run in every dataset. |
+| `filters` | list[str] | `[]` | SQL conditions (Dataset Viewer /filter), e.g. "url" LIKE '%.edu.tr/%'. |
+| `rows_per_query` | int | `200` | Rows read at most per search and dataset. |
+| `page_size` | int | `100` |  |
+| `confirm` | bool | `true` | Keep a row of a full-text search only when its text contains the phrase (letter case, accents and punctuation aside): the search also returns rows with only some of its words. |
+| `min_pages` | int | `1` | Matching pages a site needs to be emitted. |
+| `max_results` | int | `1000` |  |
+| `exclude_hosts` | list[str] | `[]` | Hosts not emitted (suffix patterns, as in discovery.exclude_hosts): platforms where the pages of many authors share one host, which would otherwise rank first. |
+| `emit` | "host" \| "url" | `"host"` | host: the websites of the matching pages; url: the pages themselves. |
+| `endpoint` | str | `"https://datasets-server.huggingface.co"` |  |
+| `timeout` | float | `60.0` | Seconds to wait for one answer (in place of http.timeout): a search in a large dataset is slow. |
+| `retry_pause` | float | `60.0` | Seconds to wait before the searches that failed are tried once more, at the end of the run. |
+| `token_env` | str \| null | `"HF_TOKEN"` | Environment variable holding an optional Hugging Face token (gated datasets). |
+
 ### `doaj`
 
 Searches DOAJ journals and emits their home pages.

@@ -36,6 +36,7 @@ def test_every_builtin_plugin_instantiates_with_defaults(tmp_path: Path) -> None
         ("discoverer", "searxng"),
         ("discoverer", "ckan"),
         ("discoverer", "internet_archive"),
+        ("discoverer", "dataset_search"),
         ("criterion", "rule"),
     }
     for kind_name, plugins in BUILTIN_PLUGINS.items():

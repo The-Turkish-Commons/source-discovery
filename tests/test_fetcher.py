@@ -73,6 +73,22 @@ def test_retries_give_up() -> None:
     assert web.paths_requested("a.example").count("/") == 3  # first try + 2 retries
 
 
+def test_a_request_can_wait_longer_than_the_others() -> None:
+    web = MockWeb()
+    web.add("api.example", "/slow", text("{}", "application/json"))
+    fetcher = make(web, timeout=20, connect_timeout=5)
+
+    async def both() -> None:
+        async with fetcher:
+            await fetcher.fetch("https://api.example/slow", purpose="api", timeout=90)
+            await fetcher.fetch("https://api.example/slow?again=1", purpose="api")
+
+    run(both())
+    slow, usual = (r.extensions["timeout"] for r in web.requests)
+    assert (slow["read"], slow["connect"]) == (90, 5)
+    assert (usual["read"], usual["connect"]) == (20, 5)
+
+
 def test_client_errors_are_not_retried() -> None:
     web = MockWeb()
     robots_ok(web, "a.example")

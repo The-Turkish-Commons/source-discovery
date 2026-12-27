@@ -83,6 +83,7 @@ oai_pmh = "source_discovery.plugins.discoverers.oai_pmh:OaiPmhDiscoverer"
 searxng = "source_discovery.plugins.discoverers.searxng:SearxngDiscoverer"
 json_api = "source_discovery.plugins.discoverers.json_api:JsonApiDiscoverer"
 outlinks = "source_discovery.plugins.discoverers.outlinks:OutlinksDiscoverer"
+dataset_search = "source_discovery.plugins.discoverers.dataset_search:DatasetSearchDiscoverer"
 
 [project.entry-points."source_discovery.probes"]
 page = "source_discovery.plugins.probes.page:PageProbe"

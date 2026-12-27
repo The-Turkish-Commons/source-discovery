@@ -45,13 +45,40 @@ paketlenmesini, üst veriyi. İçindeki metinleri kapsamaz:
 Böyle bir kaynağın `license` koşulu `warn` olur: 1000'e sayılmaz, `review.csv`'de gerekçesiyle
 yer alır.
 
+### Derlemlerde arama
+
+FineWeb-2, HPLT ve benzeri web derlemleri, içerdikleri her sayfanın adresini de saklar.
+`corpus_search_tr`, bu derlemlerin satırlarında Hugging Face Dataset Viewer ile arama
+yapar ve eşleşen sayfaların sitelerini aday olarak ekler. En çok eşleşen sayfası olan
+siteler önce doğrulanır. Aranan 58 ifade, sayfaların koşulların kabul ettiği bir lisansı
+(CC BY, CC BY-SA, CC0, kamu malı) belirtirken kullandığı ifadelerdir: *Creative Commons
+Atıf 4.0 Uluslararası Lisansı*, *kaynak gösterilmek kaydıyla serbestçe*, *licensed under
+CC BY 4.0* … NC ve ND lisansları aranmaz, çünkü bu siteler zaten elenirdi.
+
+* Tam metin araması, ifadenin yalnızca bazı sözcüklerini içeren satırları da döndürür. Bir
+  satır, metninde ifadenin kendisi geçiyorsa sayılır (büyük-küçük harf, Türkçe karakterler
+  ve noktalama farkı gözetilmez).
+* Satırdaki ifade lisans kanıtı **sayılmaz**. Satır, başkasının yıllar önce aldığı bir
+  kopyadır, bir sayfadaki tek bir cümle de bütün siteyi lisanslamaz. Bulunan siteler her
+  aday gibi kendi sayfalarında doğrulanır. Adayın kaydında hangi ifadenin, hangi derlemde,
+  kaç sayfada bulunduğu ve bir alıntı yer alır.
+* Dataset Viewer büyük bir derlemin yalnızca ilk satırlarında (yaklaşık ilk 5 GB) arama
+  yapar. FineWeb-2'nin `train` bölümünün başı en eski taramalardır (2013–2014). Bütün
+  taramalardan örneklenen küçük `test` bölümü ve 2025–2026 taramalarından oluşan
+  mogan-turkish-web bu yüzden ayrıca aranır.
+* Aranamayan bir veri seti (kaldırılmış, erişimi kısıtlı, aramaya kapalı) uyarıyla atlanır.
+  Hata veren aramalar çalışmanın sonunda, bir dakika beklendikten sonra bir kez daha
+  denenir. Diğerleri yanıt verirken hiç yanıt vermeyen bir veri seti de uyarıyla atlanır.
+  Başka hatalarda keşifçi hata vermiş sayılır ve sonra yeniden denenir.
+
 ## Nasıl çalışır
 
 1. Bir *dalganın* keşifçilerini çalıştırır. Dalgalar, `ttc-1000.yaml` içindeki
    `vars.collect_waves` sırasıyla şunlardır:
    1. `seeds`, `ibb_open_data`, `zenodo_turkish`, `doaj_turkish`, `hf_turkish`,
-      `hf_multilingual`: açık platformlardaki kayıtlar ve lisansını belirten siteler
-      (koşullara uyma olasılığı en yüksek olanlar);
+      `hf_multilingual`, `corpus_search_tr`: açık platformlardaki kayıtlar ve lisansını
+      belirten siteler (koşullara uyma olasılığı en yüksek olanlar; yukarıdaki
+      "Derlemlerde arama" bölümü);
    2. `wikidata_public_bodies`, `commoncrawl_tr`: kamu kurumlarının siteleri (açık
       lisanslı olanı az, ama sayıları çok);
    3. `outlinks`: o ana kadar bulunan en iyi kaynaklardan verilen bağlantılar.
@@ -70,8 +97,10 @@ başlatılabilir, kaldığı yerden devam eder. Uzun bir çalışmayı bozabilec
   platform çökmüşse) tur geri alınır. Kaynaklar bu yüzden "ulaşılamadı" diye harcanmaz.
   Betik 5, 15, 30 ve 60 dakika bekleyip yeniden dener. Sorun sürerse durur. Yeniden
   başlatınca kaldığı yerden devam eder.
-* Hata veren bir keşifçi tek başına iki kez daha denenir. Tamamlanmış bir keşif, yeniden
-  başlatmada tekrarlanmaz (ayarları ya da tohum dosyası değişmediyse).
+* Hata veren bir keşifçi tek başına iki kez daha denenir. Önceki başlatmada da hata
+  vermişse (ör. sunucudan erişilemeyen bir site) beklenmeden bir kez denenir ve çalışma
+  sürer. Günlükte nasıl kapatılacağı yazar. Tamamlanmış bir keşif, yeniden başlatmada
+  tekrarlanmaz (ayarları ya da tohum dosyası değişmediyse).
 * Aynı çalışma alanını başka bir `source-discovery` çalıştırması kullanıyorsa onun bitmesi
   beklenir. Diskte 2 GB'tan az yer kalırsa betik düzenli olarak durur.
 * SSH bağlantısı koparsa betik düzenli olarak durur. `nohup` ile başlatıldıysa çalışmayı
@@ -102,6 +131,7 @@ pip install -e ".[all]"
 
 export SD_CONTACT="https://projeniz.example/iletisim"   # kendi adresiniz: sitelere User-Agent içinde gösterilir
 # export ZENODO_TOKEN="<anahtarınız>"                   # isteğe bağlı: Zenodo'nun hız sınırını yükseltir
+# export HF_TOKEN="<anahtarınız>"                       # isteğe bağlı: Hugging Face'in hız sınırını yükseltir
 sdisc -p examples/profiles/turkish-commons/ttc-1000.yaml config validate
 ```
 
@@ -257,6 +287,11 @@ birkaç saatten bir-iki güne kadar sürmesini bekleyin. Süreyi sınırlamak i�
 kullanın. Bekleme süresini kısaltmak (`--set http.per_host_delay=1`) siteleri daha sık
 yoklar. Bunu yalnızca platformların kurallarına uyduğundan eminseniz yapın.
 
+Derlemlerde arama (`corpus_search_tr`) Dataset Viewer'a (`datasets-server.huggingface.co`)
+en çok 58 × 4 × 4 = 928 istek yapar; arka arkaya gelen istekler arasında 2 saniye beklenir.
+Bir sorgu, son okuduğu 100 satırda eşleşme kalmayınca durduğu için genellikle çok daha
+azı yeterlidir. Birinci dalganın başında 15–40 dakika sürmesini bekleyin.
+
 **Bellek.** `ttc-1000.yaml` aynı anda 8 kaynak doğrular. Bu ayarla en yüksek bellek
 kullanımı 1 GB'a yaklaşabilir. Günlükte `SIGKILL` görürseniz bellek yetmemiştir. 1 GB'lık
 bir makinede [küçük makine ayarlarını](../../../docs/deployment.md#sizing) kullanın ve
@@ -302,6 +337,8 @@ değiştirir. Hangi koşulların kullanıldığı her zaman `summary.md` dosyas�
 | `komut SIGKILL ile sonlandırıldı` | bellek yetmedi: yukarıdaki "Bellek" ayarları |
 | `kaynaklara art arda … turdur ulaşılamıyor` | ağ ya da platformlar uzun süredir yanıt vermiyor: bağlantıyı denetleyip yeniden çalıştırın |
 | `hâlâ hata veren keşifçiler` | bir platformun API'si hata verdi. Yeniden çalıştırmada yalnızca o keşifçi denenir |
+| `önceki başlatmada da hata verdi, beklemeden geçiliyor` | keşifçinin sitesine bu sunucudan ulaşılamıyor olabilir (ör. `data.ibb.gov.tr`). İletideki `--set discovery.discoverers.<ad>.enabled=false` ile kapatabilirsiniz |
+| `cannot be searched, skipped` | derlem araması bir veri setini atladı: veri seti kaldırılmış, erişimi kısıtlı (`HF_TOKEN` gerekir) ya da Dataset Viewer'da aranamıyor. Diğerleri aranmaya devam eder |
 | `ayrıldı (2 kez doğrulanamadı)` | doğrulaması iki kez çöken bir kaynak kenara ayrıldı (`summary.md`: "doğrulanamayan") |
 | `diskte yer azaldı` | yer açın ve yeniden çalıştırın |
 | `yapılandırma hatası` | iletideki seçeneği ya da profili düzeltin |

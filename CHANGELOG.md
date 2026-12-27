@@ -36,9 +36,33 @@ All notable changes to this project are documented here. The format follows
   it names or source-discovery itself changed since its last start, so that the count
   follows the conditions in force. Its lists say why each candidate for review is one
   (`review_reasons`: the message of every gate it does not pass).
+* A `dataset_search` discoverer searches the rows of datasets through the Hugging Face
+  Dataset Viewer (`/search`, full text; `/filter`, SQL conditions) and emits the websites
+  of the matching rows, those with the most matching pages first: in a web corpus every
+  row keeps the address of its page. A full-text search also returns rows with only some
+  of its words, so a row is kept only when its text contains the phrase itself (letter
+  case, accents and punctuation aside). The candidates carry the phrases, the number of
+  matching pages, examples and an excerpt, never a licence: a row is an old copy made by
+  someone else, and the site is verified on the site. A dataset that is missing, gated or
+  not searchable is skipped with a warning. Searches that fail are tried once more at the
+  end of the run, after a pause (`retry_pause`); a dataset that still never answered while
+  others did is skipped with a warning too, and other failures are errors, which have the
+  discovery done again later. The Turkish Commons profile adds
+  `corpus_search_tr`, 58 phrases with which Turkish and English pages state a licence its
+  conditions can accept (CC BY, CC BY-SA, CC0, public domain), searched in
+  mogan-turkish-web, FineWeb-2 (`tur_Latn`, train and test) and HPLT 2.0 (`tur_Latn`), in
+  the first wave of `ttc-1000.yaml`.
+* A discoverer can name the request a candidate came from (`DiscoveryContext.candidate`
+  with `api_url` and `artifact`) when it gathers what it emits over many requests, and a
+  request can wait longer than `http.timeout` (`DiscoveryContext.get(..., timeout=…)`,
+  `Fetcher.fetch(..., timeout=…)`).
 
 ### Changed
 
+* `scripts/collect_qualified.py` no longer waits for a discoverer that failed at its last
+  start too (a site unreachable from the machine, such as a portal that blocks its
+  address): it is tried once, the run goes on, and the log says how to switch it off. It
+  is tried again at the next start, and waited for as before once it has worked.
 * A source under ODbL or ODC-By, or one that says its licence covers only the
   compilation, gets `warn` from the licence criterion instead of `pass`. Where the
   contents are facts rather than works (open data tables), set the criterion's

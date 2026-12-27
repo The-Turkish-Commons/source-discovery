@@ -30,12 +30,12 @@ vars:
   # verifies its candidates, and goes on to the next wave only while fewer sources than
   # wanted meet the conditions.
   #
-  #   1. records on open platforms and sites that state their licence: the likeliest to
-  #      meet the licence condition;
+  #   1. records on open platforms and sites that state their licence (also sites whose pages
+  #      in Turkish web corpora state one): the likeliest to meet the licence condition;
   #   2. websites of public bodies: seldom under an open licence, but many of them;
   #   3. links from the best sources found so far.
   collect_waves:
-    - [seeds, ibb_open_data, zenodo_turkish, doaj_turkish, hf_turkish, hf_multilingual]
+    - [seeds, ibb_open_data, zenodo_turkish, doaj_turkish, hf_turkish, hf_multilingual, corpus_search_tr]
     - [wikidata_public_bodies, commoncrawl_tr]
     - [outlinks]
 
@@ -58,6 +58,9 @@ discovery:
       params: {max_results: 1000}
     - id: ibb_open_data
       params: {max_results: 2000}
+    # Deeper in each search: the next 100 rows are read while the last ones still held matches.
+    - id: corpus_search_tr
+      params: {max_results: 3000, rows_per_query: 400}
     - id: wikidata_public_bodies
       params: {limit: 5000}
     # A licence stated by the uploader of an Internet Archive item has a confidence of at most
