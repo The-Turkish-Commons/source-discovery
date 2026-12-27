@@ -68,8 +68,15 @@ CC BY 4.0* … NC ve ND lisansları aranmaz, çünkü bu siteler zaten elenirdi.
   mogan-turkish-web bu yüzden ayrıca aranır.
 * Aranamayan bir veri seti (kaldırılmış, erişimi kısıtlı, aramaya kapalı) uyarıyla atlanır.
   Hata veren aramalar çalışmanın sonunda, bir dakika beklendikten sonra bir kez daha
-  denenir. Diğerleri yanıt verirken hiç yanıt vermeyen bir veri seti de uyarıyla atlanır.
-  Başka hatalarda keşifçi hata vermiş sayılır ve sonra yeniden denenir.
+  denenir. Bundan sonra da yapılamayan aramalar şu durumlarda uyarıyla atlanır: veri seti
+  diğerleri yanıt verirken hiç yanıt vermemişse ya da aramalarının en çok yarısı kalmışsa
+  (ör. onun için fazla ağır bir sorgu). Keşifçi yalnızca bir veri seti yanıt vermeyi
+  bıraktıysa ya da hiçbir veri seti yanıt vermediyse hata vermiş sayılır ve sonra yeniden
+  denenir.
+* Arama sürerken günlükte her onda birde bir ilerleme satırı görünür (`corpus_search_tr: 58
+  of 232 searches done, …`). Sonunda her derlem için okunan ve tutulan satır sayısı ve en
+  çok sayfası eşleşen siteler yazılır. Toplayıcı her keşifçinin kaç aday bulduğunu da
+  ayrıca yazar.
 
 ## Nasıl çalışır
 
@@ -339,6 +346,7 @@ değiştirir. Hangi koşulların kullanıldığı her zaman `summary.md` dosyas�
 | `hâlâ hata veren keşifçiler` | bir platformun API'si hata verdi. Yeniden çalıştırmada yalnızca o keşifçi denenir |
 | `önceki başlatmada da hata verdi, beklemeden geçiliyor` | keşifçinin sitesine bu sunucudan ulaşılamıyor olabilir (ör. `data.ibb.gov.tr`). İletideki `--set discovery.discoverers.<ad>.enabled=false` ile kapatabilirsiniz |
 | `cannot be searched, skipped` | derlem araması bir veri setini atladı: veri seti kaldırılmış, erişimi kısıtlı (`HF_TOKEN` gerekir) ya da Dataset Viewer'da aranamıyor. Diğerleri aranmaya devam eder |
+| `searches not done after two tries, skipped` | derlem araması bir veri setinin birkaç aramasını iki denemede de yapamadı (çoğu zaman zaman aşımı). Diğer aramaların sonuçları kullanılır; sık görülürse `HF_TOKEN` tanımlayın |
 | `ayrıldı (2 kez doğrulanamadı)` | doğrulaması iki kez çöken bir kaynak kenara ayrıldı (`summary.md`: "doğrulanamayan") |
 | `diskte yer azaldı` | yer açın ve yeniden çalıştırın |
 | `yapılandırma hatası` | iletideki seçeneği ya da profili düzeltin |
