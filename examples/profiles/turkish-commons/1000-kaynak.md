@@ -67,8 +67,13 @@ CC BY 4.0* … NC ve ND lisansları aranmaz, çünkü bu siteler zaten elenirdi.
   taramalardan örneklenen küçük `test` bölümü ve 2025–2026 taramalarından oluşan
   mogan-turkish-web bu yüzden ayrıca aranır.
 * Aranamayan bir veri seti (kaldırılmış, erişimi kısıtlı, aramaya kapalı) uyarıyla atlanır.
-  Hata veren aramalar çalışmanın sonunda, bir dakika beklendikten sonra bir kez daha
-  denenir. Bundan sonra da yapılamayan aramalar şu durumlarda uyarıyla atlanır: veri seti
+* Hugging Face, kısa sürede çok istek gelince "yavaşla" der (HTTP 429). Arama bu durumda
+  bekler (iki dakika ya da yanıtın söylediği süre; yanıt yinelenirse en çok 15 dakikaya
+  kadar uzar) ve aynı sayfayı yeniden sorar. Bir çalışmada en çok bir saat böyle beklenir.
+  Bu sınır anahtarsız istekler için daha düşüktür: `HF_TOKEN` tanımlamak hem bekleme
+  gereğini azaltır hem de aramayı hızlandırır.
+* Hata veren aramalar çalışmanın sonunda, bir dakika beklendikten sonra bir kez daha
+  denenir. Bu ikinci deneme yeni bir istektir: ilk denemenin hatası yeniden kullanılmaz. Bundan sonra da yapılamayan aramalar şu durumlarda uyarıyla atlanır: veri seti
   diğerleri yanıt verirken hiç yanıt vermemişse ya da aramalarının en çok yarısı kalmışsa
   (ör. onun için fazla ağır bir sorgu). Keşifçi yalnızca bir veri seti yanıt vermeyi
   bıraktıysa ya da hiçbir veri seti yanıt vermediyse hata vermiş sayılır ve sonra yeniden
@@ -297,7 +302,9 @@ yoklar. Bunu yalnızca platformların kurallarına uyduğundan eminseniz yapın.
 Derlemlerde arama (`corpus_search_tr`) Dataset Viewer'a (`datasets-server.huggingface.co`)
 en çok 58 × 4 × 4 = 928 istek yapar; arka arkaya gelen istekler arasında 2 saniye beklenir.
 Bir sorgu, son okuduğu 100 satırda eşleşme kalmayınca durduğu için genellikle çok daha
-azı yeterlidir. Birinci dalganın başında 15–40 dakika sürmesini bekleyin.
+azı yeterlidir. Birinci dalganın başında 15–40 dakika sürmesini bekleyin. Hugging Face
+"yavaşla" derse (günlükte `asks to slow down`) bu süreye bekleme süreleri eklenir (en
+çok bir saat).
 
 **Bellek.** `ttc-1000.yaml` aynı anda 8 kaynak doğrular. Bu ayarla en yüksek bellek
 kullanımı 1 GB'a yaklaşabilir. Günlükte `SIGKILL` görürseniz bellek yetmemiştir. 1 GB'lık
@@ -346,6 +353,7 @@ değiştirir. Hangi koşulların kullanıldığı her zaman `summary.md` dosyas�
 | `hâlâ hata veren keşifçiler` | bir platformun API'si hata verdi. Yeniden çalıştırmada yalnızca o keşifçi denenir |
 | `önceki başlatmada da hata verdi, beklemeden geçiliyor` | keşifçinin sitesine bu sunucudan ulaşılamıyor olabilir (ör. `data.ibb.gov.tr`). İletideki `--set discovery.discoverers.<ad>.enabled=false` ile kapatabilirsiniz |
 | `cannot be searched, skipped` | derlem araması bir veri setini atladı: veri seti kaldırılmış, erişimi kısıtlı (`HF_TOKEN` gerekir) ya da Dataset Viewer'da aranamıyor. Diğerleri aranmaya devam eder |
+| `the Dataset Viewer asks to slow down` | Hugging Face'in hız sınırına gelindi: arama bekler ve aynı sayfayı yeniden sorar. Sık görülürse `HF_TOKEN` tanımlayın (huggingface.co'da ücretsiz bir hesapla: Settings → Access Tokens, `read` yetkisi yeter) |
 | `searches not done after two tries, skipped` | derlem araması bir veri setinin birkaç aramasını iki denemede de yapamadı (çoğu zaman zaman aşımı). Diğer aramaların sonuçları kullanılır; sık görülürse `HF_TOKEN` tanımlayın |
 | `ayrıldı (2 kez doğrulanamadı)` | doğrulaması iki kez çöken bir kaynak kenara ayrıldı (`summary.md`: "doğrulanamayan") |
 | `diskte yer azaldı` | yer açın ve yeniden çalıştırın |

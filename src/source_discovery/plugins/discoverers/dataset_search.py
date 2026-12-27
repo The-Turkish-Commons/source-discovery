@@ -19,8 +19,11 @@ The Dataset Viewer searches the whole of a small dataset but only the first rows
 (roughly its first 5 GB), which its answers say (``partial``). A small split sampled from the
 whole corpus, such as FineWeb-2's ``test``, widens the reach.
 
-A dataset that is missing, gated or not searchable is skipped with a warning. The searches that
-fail are tried once more at the end, after ``retry_pause``. What is still not done then is named
+A dataset that is missing, gated or not searchable is skipped with a warning. When the Dataset
+Viewer says to slow down (429: its rate limit, lower without a token), the page is asked again
+after a wait (``rate_limit_pause``, or the wait it names), within ``max_rate_limit_wait``. The
+searches that fail are tried once more at the end, after ``retry_pause``, never answered from the
+run's cache. What is still not done then is named
 in a warning when the dataset never answered while others did (it has no search index, say) or
 when at most half of its searches are left (queries too heavy for it, say); it is an error, which
 has the discovery done again later, when the dataset stopped answering or nothing answered at all.
@@ -42,6 +45,7 @@ from source_discovery.core.models import Candidate, SourceKind
 from source_discovery.core.plugin import Params
 from source_discovery.core.urls import host_matches, host_of, is_http_url, site_root
 from source_discovery.discovery.base import Discoverer, DiscoveryContext, failure
+from source_discovery.http.fetcher import FetchResult, advertised_wait
 from source_discovery.plugins.discoverers._util import get_path, log_hint
 
 #: Columns that hold the address of a page, in the order they are looked for.
@@ -54,6 +58,8 @@ UNSEARCHABLE = frozenset({401, 403, 404, 501})
 #: a full-text search, whatever its words, is refused only when the split cannot be searched.
 REFUSED = frozenset({400, 422})
 MAX_RESPONSE_BYTES = 50_000_000
+#: the longest wait in one go when the Dataset Viewer asks to slow down
+MAX_RATE_LIMIT_PAUSE = 900.0
 MAX_EXAMPLES = 3
 MAX_QUERIES_LISTED = 10
 EXCERPT_CHARS = 120
@@ -160,8 +166,24 @@ class DatasetSearchParams(Params):
         ge=0,
         description="Seconds to wait before the searches that failed are tried once more, at the end of the run.",
     )
+    rate_limit_pause: float = Field(
+        default=120.0,
+        ge=0,
+        description=(
+            "Seconds to wait when the Dataset Viewer answers 429 (too many requests) before the same page is asked "
+            "again, or the wait its answer names; doubled while it keeps saying so, up to 15 minutes."
+        ),
+    )
+    max_rate_limit_wait: float = Field(
+        default=3600.0,
+        ge=0,
+        description="Seconds of such waits in a run at most; then a search answered 429 counts as failed.",
+    )
     token_env: str | None = Field(
-        default="HF_TOKEN", description="Environment variable holding an optional Hugging Face token (gated datasets)."
+        default="HF_TOKEN",
+        description=(
+            "Environment variable holding an optional Hugging Face token: gated datasets, and a higher rate limit."
+        ),
     )
 
     @model_validator(mode="after")
@@ -207,6 +229,9 @@ class _Run:
     unsearchable: set[str] = field(default_factory=set)
     #: per dataset split, why its searches of the last pass failed
     failed: dict[str, list[str]] = field(default_factory=dict)
+    #: the next wait for the Dataset Viewer's rate limit (0: the first one), and the seconds waited
+    next_pause: float = 0.0
+    waited: float = 0.0
 
 
 class DatasetSearchDiscoverer(Discoverer):
@@ -268,7 +293,7 @@ class DatasetSearchDiscoverer(Discoverer):
                     ctx.log.warning("discoverer %s: %s cannot be searched, skipped: %s", ctx.discoverer_id, label, exc)
                     continue
                 except _Refused as exc:
-                    ctx.log.warning("discoverer %s: search refused, skipped: %s", ctx.discoverer_id, exc)
+                    ctx.log.warning("discoverer %s: %s: search refused, skipped: %s", ctx.discoverer_id, label, exc)
                     continue
                 except FetchError as exc:
                     ctx.log.warning("discoverer %s: %s: %s: %s", ctx.discoverer_id, label, text, exc)
@@ -445,22 +470,21 @@ class DatasetSearchDiscoverer(Discoverer):
                 ("offset", offset),
                 ("length", length),
             ]
-            result = await ctx.get(
-                endpoint, params=params, headers=headers, max_bytes=MAX_RESPONSE_BYTES, timeout=self.params.timeout
-            )
+            result = await self._ask(ctx, run, endpoint, params, headers)
+            where = f" (rows from {offset})" if offset else ""
             if result.ok:
                 run.answered.add(target.label)
             else:
-                reason = f"{result.final_url}: {failure(result)}"
+                reason = failure(result) + where
                 if result.status in UNSEARCHABLE or (result.status in REFUSED and mode == "search"):
                     raise _Unsearchable(reason)
                 if result.status in REFUSED:
-                    raise _Refused(reason)
+                    raise _Refused(f"{text}: {reason}")
                 raise FetchError(reason)
             try:
                 data = result.json()
             except (ValueError, UnicodeDecodeError) as exc:
-                raise FetchError(f"{result.final_url}: invalid JSON: {exc}") from exc
+                raise FetchError(f"invalid JSON{where}: {exc}") from exc
             rows = data.get("rows") if isinstance(data, dict) else None
             if not isinstance(rows, list) or not rows:
                 return
@@ -491,6 +515,48 @@ class DatasetSearchDiscoverer(Discoverer):
                 return  # the last page
             if pattern is not None and not kept:
                 return  # rows come best first: the next page would match even fewer of the words
+
+    async def _ask(
+        self, ctx: DiscoveryContext, run: _Run, endpoint: str, params: list[tuple[str, Any]], headers: dict[str, str]
+    ) -> FetchResult:
+        """The Dataset Viewer's answer, asked again after a wait while it says to slow down (429).
+
+        The rate limit is the client's, not a dataset's: going on with another dataset of the
+        same service would only be refused too. A page is never answered from the run's cache,
+        so that a search asked again is a new try.
+        """
+        while True:
+            result = await ctx.get(
+                endpoint,
+                params=params,
+                headers=headers,
+                max_bytes=MAX_RESPONSE_BYTES,
+                timeout=self.params.timeout,
+                use_cache=False,
+            )
+            if result.status != 429:
+                if result.ok:
+                    run.next_pause = 0.0
+                return result
+            if self.params.rate_limit_pause <= 0:
+                return result  # no waiting asked for: the search counts as failed
+            # The wait the answer names; when it names none, or said so again right after a
+            # wait (it was wrong), a longer one each time.
+            pause = advertised_wait(result)
+            if pause is None or run.next_pause:
+                pause = max(pause or 0.0, run.next_pause or self.params.rate_limit_pause)
+            pause = min(max(pause, 1.0), MAX_RATE_LIMIT_PAUSE)
+            if run.waited + pause > self.params.max_rate_limit_wait:
+                return result  # out of patience: the search counts as failed
+            ctx.log.warning(
+                "discoverer %s: the Dataset Viewer asks to slow down (%s); asked again in %g s",
+                ctx.discoverer_id,
+                failure(result),
+                pause,
+            )
+            run.waited += pause
+            run.next_pause = min(2 * pause, MAX_RATE_LIMIT_PAUSE)
+            await ctx.sleep(pause)
 
     @staticmethod
     def _columns(

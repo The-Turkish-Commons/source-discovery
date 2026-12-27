@@ -105,10 +105,18 @@ class DiscoveryContext:
         purpose: str = "api",
         max_bytes: int | None = None,
         timeout: float | None = None,
+        use_cache: bool = True,
     ) -> FetchResult:
+        """*url*'s answer; ``use_cache=False`` asks again whatever the run was answered before."""
         self.requests += 1
         result = await self.fetcher.fetch(
-            url, params=params, headers=headers, purpose=purpose, max_bytes=max_bytes, timeout=timeout
+            url,
+            params=params,
+            headers=headers,
+            purpose=purpose,
+            max_bytes=max_bytes,
+            timeout=timeout,
+            use_cache=use_cache,
         )
         if result.ok:
             self._archive(result)
