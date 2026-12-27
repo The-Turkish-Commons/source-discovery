@@ -54,6 +54,12 @@ access, freshness), plus:
 * **licences** ([`licenses.yaml`](licenses.yaml)): the İBB open data licence, Turkish
   attribution statements, *tüm hakları saklıdır*, and official works (*resmi eser*) as a
   licence that always needs review;
+* **web corpora**: a licence that covers a compilation and not the texts in it does not
+  make the texts usable. Corpora built from crawled web pages (C4, mC4, FineWeb,
+  MADLAD-400 under ODC-By, a database licence; OSCAR, HPLT under CC0 for "the packaging")
+  get a licence warning (`on_contents_not_covered: warn`), as do those known by name and
+  their copies (`web_crawl_corpus`): they are kept for review, never counted as openly
+  licensed;
 * **terms of use**: Turkish legal page names (*kullanım koşulları*, *yasal uyarı*,
   *telif*, *KVKK* …) are followed; Turkish restriction phrases (*yasaktır*, *izinsiz* …)
   are part of the built-in terms probe;
@@ -146,7 +152,9 @@ Türkçe lisans ifadeleri (Türkçe karakterler olmadan yazılmış olanlar dâh
 Lisansı, KVKK açısından T.C. kimlik numarası, Türk cep telefonu ve TR IBAN tespiti ile FSEK
 m.31 kapsamındaki resmî eserler için hukuki inceleme işareti eklenmiştir (mevzuat ve Resmî
 Gazete sitelerindeki "Tüm hakları saklıdır" ibaresi bu kaynakları elemez, incelemeye
-gönderir). Veri setleri ve
+gönderir). Web taramasından derlenen veri setleri (FineWeb, C4, OSCAR, HPLT …) açık lisanslı
+sayılmaz: lisansları derlemeyi kapsar, içindeki sayfaların metinlerini değil. Bu kaynaklar
+incelemeye gönderilir. Veri setleri ve
 arşiv kayıtları platformun sayfasıyla değil kendi içerikleriyle değerlendirilir: bir kitap
 metniyle, çok dilli bir veri seti Türkçe bölümünün boyutuyla. Internet Archive'a
 yükleyenlerin beyan ettiği lisanslar doğrulanması gereken uyarı olarak işaretlenir. Keşif için yalnızca ücretsiz ve anahtarsız kaynaklar

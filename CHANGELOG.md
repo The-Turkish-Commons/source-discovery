@@ -19,6 +19,30 @@ All notable changes to this project are documented here. The format follows
   and stops before the disk is full. The Turkish Commons example adds
   `ttc-1000.yaml` (the same conditions with the limits of a bulk run) and a Turkish guide
   to collecting 1000 sources on a server (`1000-kaynak.md`).
+* Licences that cover a compilation and not the works in it are recognised. The licence
+  knowledge base marks ODbL and ODC-By `covers_contents: false`: by their section 2.4 they
+  do "not cover any rights … in individual Contents contained in the Database". The
+  licence probe keeps statements such as "we do not own any of the text" or "subject to
+  Common Crawl's terms of use", each with an excerpt (`contents_not_covered`; patterns in
+  its `contents_not_covered_phrases`), and the licence criterion gives
+  `on_contents_not_covered` for both (`warn` by default). Web corpora built from crawled
+  pages (C4, FineWeb, MADLAD-400 under ODC-By; OSCAR and HPLT under CC0) are no longer
+  taken for openly licensed texts. The knowledge base is read when the criterion runs, so
+  `rescore` applies it to evidence gathered before. The Turkish Commons profile also knows
+  such corpora and their copies by name (`web_crawl_corpus`): they are kept for review
+  and do not count among the sources that meet its conditions.
+* `scripts/collect_qualified.py` judges the sources verified before again from their
+  stored evidence (`rescore`: no page is fetched again) when the profile, the data files
+  it names or source-discovery itself changed since its last start, so that the count
+  follows the conditions in force. Its lists say why each candidate for review is one
+  (`review_reasons`: the message of every gate it does not pass).
+
+### Changed
+
+* A source under ODbL or ODC-By, or one that says its licence covers only the
+  compilation, gets `warn` from the licence criterion instead of `pass`. Where the
+  contents are facts rather than works (open data tables), set the criterion's
+  `on_contents_not_covered: pass`.
 
 ### Fixed
 

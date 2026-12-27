@@ -187,6 +187,11 @@ verification:
         zero_tolerance: [payment_card, iban, tr_iban, tckn]
     - id: license
       params:
+        # A licence that covers a compilation but not the texts in it does not make the texts
+        # usable: database licences (ODC-By: C4, mC4, FineWeb, MADLAD-400) and corpora whose
+        # cards say their makers do not own the texts (OSCAR, HPLT: CC0 for the packaging).
+        # They are kept for review and do not count among the sources that meet the conditions.
+        on_contents_not_covered: warn
         exceptions:
           # Laws, regulations, circulars and court decisions may be reproduced freely (FSEK
           # art. 31) even where the publishing site says "Tüm hakları saklıdır": review them
@@ -201,6 +206,17 @@ verification:
             message: >-
               Official works (FSEK art. 31): the texts themselves may be free to reproduce, whatever
               the site's rights notice says; legal review required.
+          # Corpora built from crawled web pages, and copies of them, known by name: the cards of
+          # copies often leave out what the original says about the rights of the texts, and
+          # sources verified before the engine read such statements carry none in their evidence.
+          - name: web_crawl_corpus
+            when: >-
+              matches(source.uri, '(fineweb|hplt|culturax|madlad|refinedweb|redpajama|slimpajama|common[-_]?crawl|nemotron[-_]?cc|cc[-_]?100(?![0-9])|web[-_]?(corpus|crawl|text)|(?<![a-z0-9])(m?c4|oscar|dclm|zyda|txt360)(?![a-z0-9]))')
+            status: warn
+            applies_to: [pass]
+            message: >-
+              Built from crawled web pages (Common Crawl and the like): its licence covers the
+              compilation, not the pages, whose texts stay their authors'. Review the rights of the texts.
     - id: usage_rights
       params:
         exceptions:

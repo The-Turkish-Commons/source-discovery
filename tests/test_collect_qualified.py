@@ -24,6 +24,7 @@ import httpx
 import pytest
 import yaml
 
+from source_discovery.config.loader import load_profile
 from source_discovery.core.errors import ConfigError
 from source_discovery.pipeline import Pipeline
 from source_discovery.storage.catalog import Catalog
@@ -162,6 +163,7 @@ class InProcessEngine:
         self.discovered: list[tuple[str, ...]] = []
         self.verified: list[int] = []
         self.reported: list[int] = []
+        self.rescored = 0
 
     def discover(self, wave: Sequence[str]) -> Any:
         self.discovered.append(tuple(wave))
@@ -174,6 +176,10 @@ class InProcessEngine:
     def report(self, top: int) -> Any:
         self.reported.append(top)
         return self.execute(["report"], top=top, force_report=True)
+
+    def rescore(self) -> Any:
+        self.rescored += 1
+        return self.execute(["rescore", "classify", "prioritize"])
 
     def execute(self, stages: list[str], **options: Any) -> Any:
         result = asyncio.run(self.pipeline.run(stages, **options))
@@ -261,6 +267,10 @@ def test_only_sources_meeting_every_condition_count(rig: Callable[..., Rig]) -> 
     status = {row["host"]: row for row in read_csv(r.out / "review.csv")}
     assert status["yarisi.example.tr"]["language.status"] == "warn"
     assert status["belirsiz.example.tr"]["license.status"] == "unknown"
+    # Each says why it is only a candidate, in the words of the gates it does not pass.
+    assert status["belirsiz.example.tr"]["review_reasons"].startswith("license: no licence statement found")
+    assert status["yarisi.example.tr"]["review_reasons"].startswith("language: ")
+    assert {row["review_reasons"] for row in read_csv(r.out / "qualified.csv")} == {""}
     # A prioritiser that keeps such sources and only lowers their score would list them as found.
     catalog = r.pipeline.catalog
     kept = {catalog.get_source(p.source_id).host for p in catalog.best_priorities()}
@@ -399,6 +409,96 @@ def test_a_completed_discovery_is_run_again_only_when_asked_or_changed(rig: Call
     # Other settings (here a larger budget) are a new discovery.
     assert r.collector("--target", "10", "--set", "discovery.max_candidates=500").run() == cq.EXIT_SHORT
     assert r.engine.discovered[4:] == [("wave_a",), ("wave_b",)]
+
+
+# -- conditions that change ----------------------------------------------------------------------------
+# CC BY-SA, the licence of the passing sites, is no longer enough.
+STRICTER = "verification.criteria.license.params.allowed_families=[public_domain, permissive]"
+
+
+def stricter_engine(r: Rig, make_pipeline: Callable[..., Pipeline]) -> InProcessEngine:
+    """What ``--set STRICTER`` passes to every command of the real engine."""
+    return InProcessEngine(make_pipeline(str(r.profile), [STRICTER], seeds=False, workspace=r.pipeline.workspace))
+
+
+def test_a_change_of_conditions_judges_what_was_verified_again(
+    rig: Callable[..., Rig], make_pipeline: Callable[..., Pipeline]
+) -> None:
+    r = rig()
+    assert r.collector("--target", "10").run() == cq.EXIT_SHORT
+    assert r.engine.rescored == 0  # nothing had been verified when it started
+    assert sorted(r.hosts("qualified.csv")) == sorted([*PASSING_A, *PASSING_B])
+    assert r.collector("--target", "10").run() == cq.EXIT_SHORT
+    assert r.engine.rescored == 0  # the same conditions: nothing to judge again
+    assert not r.logged("yeniden değerlendir")
+
+    # What was verified is judged again from its stored evidence, and no page is fetched again.
+    stricter = stricter_engine(r, make_pipeline)
+    with r.catalog() as catalog:
+        verified = {s.id: s.last_verified for s in catalog.sources()}
+    assert r.collector("--target", "10", "--set", STRICTER, engine=stricter).run() == cq.EXIT_SHORT
+    assert stricter.rescored == 1
+    assert r.logged("doğrulanmış 9 kaynak saklı kanıtlarıyla yeniden değerlendiriliyor (sayfalar yeniden indirilmez)")
+    assert r.logged("yeniden değerlendirildi: uygun 4 → 0, incelemeye aday 2 → 6")
+    assert r.hosts("qualified.csv") == []
+    assert sorted(r.hosts("review.csv")) == sorted([*PASSING_A, *PASSING_B, *REVIEW])
+    assert stricter.verified == []
+    with r.catalog() as catalog:
+        assert {s.id: s.last_verified for s in catalog.sources()} == verified
+    assert r.collector("--target", "10", "--set", STRICTER, engine=stricter).run() == cq.EXIT_SHORT
+    assert stricter.rescored == 1  # judged once
+
+
+def test_a_failed_rejudging_is_done_again_at_the_next_start(
+    rig: Callable[..., Rig], make_pipeline: Callable[..., Pipeline]
+) -> None:
+    r = rig()
+    assert r.collector("--target", "10").run() == cq.EXIT_SHORT
+
+    class Failing(InProcessEngine):
+        def rescore(self) -> Any:
+            self.rescored += 1
+            return cq.Outcome(1)
+
+    failing = Failing(r.pipeline)
+    assert r.collector("--target", "10", "--set", STRICTER, engine=failing).run() == cq.EXIT_FAILED
+    assert failing.rescored == 3
+    assert failing.verified == []  # nothing is counted under conditions that were not applied
+    assert r.logged("yeniden değerlendirme 3 denemede de başarısız oldu")
+    stricter = stricter_engine(r, make_pipeline)
+    assert r.collector("--target", "10", "--set", STRICTER, engine=stricter).run() == cq.EXIT_SHORT
+    assert stricter.rescored == 1
+    assert r.hosts("qualified.csv") == []
+
+
+def test_what_judges_the_sources_has_a_key(tmp_path: Path) -> None:
+    (tmp_path / "licenses.yaml").write_text("licenses: []\n", encoding="utf-8")
+    profile = tmp_path / "profile.yaml"
+    content = {
+        "extends": str(COMMONS / "ttc-1000.yaml"),
+        "profile": {"name": "k"},
+        "data": {"licenses": ["licenses.yaml"]},
+    }
+    profile.write_text(yaml.safe_dump(content), encoding="utf-8")
+    package = tmp_path / "engine"
+    (package / "__pycache__").mkdir(parents=True)
+    (package / "criteria.py").write_text("A = 1\n", encoding="utf-8")
+
+    def key(*overrides: str) -> str:
+        return str(cq.judging_key(load_profile(str(profile), overrides=list(overrides)), package))
+
+    first = key()
+    assert key() == first
+    (package / "__pycache__" / "criteria.cpython-313.pyc").write_bytes(b"compiled")
+    (package / "notes.txt").write_text("not code", encoding="utf-8")
+    assert key() == first  # what does not judge
+    (tmp_path / "licenses.yaml").write_text("licenses: [{id: LicenseRef-X, name: X}]\n", encoding="utf-8")
+    second = key()
+    assert second != first  # a data file of the profile
+    (package / "criteria.py").write_text("A = 2\n", encoding="utf-8")
+    third = key()
+    assert third != second  # the engine: a git pull
+    assert key("verification.criteria.language.params.min_share=0.9") != third  # the profile
 
 
 def test_sigterm_stops_in_order(rig: Callable[..., Rig]) -> None:
@@ -807,6 +907,9 @@ def test_the_real_commands_run_offline(rig: Callable[..., Rig], tmp_path: Path) 
     assert cq.count_by_status(tmp_path / "cli-ws" / "catalog.sqlite") == {"new": 7}
 
     assert engine.report(5).returncode == 0
+    rescored = engine.rescore()
+    assert rescored.returncode == 0
+    assert rescored.stats["rescore"]["verified"] == 0  # nothing verified yet: nothing to judge again
     failed = cq.CliEngine(profile=str(tmp_path / "missing.yaml"), workspace=tmp_path / "cli-ws").verify(5)
     assert failed.returncode == cq.EXIT_USAGE  # a configuration error, which is not retried
     assert failed.run is None
