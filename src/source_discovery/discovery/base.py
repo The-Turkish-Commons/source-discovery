@@ -100,9 +100,12 @@ class DiscoveryContext:
         headers: Mapping[str, str] | None = None,
         purpose: str = "api",
         max_bytes: int | None = None,
+        timeout: float | None = None,
     ) -> FetchResult:
         self.requests += 1
-        result = await self.fetcher.fetch(url, params=params, headers=headers, purpose=purpose, max_bytes=max_bytes)
+        result = await self.fetcher.fetch(
+            url, params=params, headers=headers, purpose=purpose, max_bytes=max_bytes, timeout=timeout
+        )
         if result.ok:
             self._archive(result)
         return result
@@ -137,14 +140,21 @@ class DiscoveryContext:
         return result.text()
 
     def provenance(
-        self, *, query: str | None = None, api_url: str | None = None, rank: int | None = None
+        self,
+        *,
+        query: str | None = None,
+        api_url: str | None = None,
+        rank: int | None = None,
+        artifact: str | None = None,
     ) -> Provenance:
+        """Where a candidate came from: by default the last API response, which a discoverer that
+        gathers what it emits over many requests names itself (*api_url*, *artifact*)."""
         return Provenance(
             discoverer=self.discoverer_id,
             plugin=self.plugin_name,
             query=query,
             api_url=api_url or self.last_url,
-            artifact=self.last_artifact,
+            artifact=artifact or self.last_artifact,
             rank=rank,
             run_id=self.run_id,
         )
@@ -160,6 +170,8 @@ class DiscoveryContext:
         query: str | None = None,
         rank: int | None = None,
         priority_hint: float = 0.0,
+        api_url: str | None = None,
+        artifact: str | None = None,
     ) -> Candidate:
         return Candidate(
             uri=uri,
@@ -167,7 +179,7 @@ class DiscoveryContext:
             title=(title or None) and str(title)[:500],
             description=(description or None) and str(description)[:2000],
             metadata={k: v for k, v in (metadata or {}).items() if v not in (None, "", [], {})},
-            provenance=self.provenance(query=query, rank=rank),
+            provenance=self.provenance(query=query, rank=rank, api_url=api_url, artifact=artifact),
             priority_hint=priority_hint,
         )
 

@@ -32,10 +32,17 @@ for a profile of your own.
 | `wikidata_public_bodies` | official websites of Turkish government agencies, universities, libraries and museums (Wikidata) |
 | `commoncrawl_tr` | hosts under `gov.tr`, `edu.tr`, `bel.tr`, `org.tr`, `k12.tr`, `av.tr` with Turkish pages in the latest Common Crawl index |
 | `ibb_open_data` | datasets of the Istanbul Metropolitan Municipality CKAN portal |
+| `corpus_search_tr` | websites whose pages state an open licence, found in the rows of Turkish web corpora (Hugging Face Dataset Viewer): 58 phrases such as *Creative Commons Atıf 4.0 Uluslararası Lisansı* or *kaynak gösterilmek kaydıyla serbestçe*, searched in mogan-turkish-web, FineWeb-2 and HPLT 2.0 (set `HF_TOKEN` for higher rate limits; optional) |
 | `outlinks` | links from sources that scored at least 70, restricted to `.tr` hosts |
 | `dergipark_oai` | OAI-PMH harvesting (disabled; check the endpoints you need first) |
 
 Social networks are excluded.
+
+A page of a web corpus is an old copy made by someone else, and one sentence on a page
+does not license a site: `corpus_search_tr` records the phrase it found and where, but no
+licence. The sites it finds are verified like any other, on the sites themselves. The
+Dataset Viewer searches only the first rows of a large corpus (about 5 GB): FineWeb-2's
+`test` split, a sample of all its crawls, reaches further back.
 
 **Verification** — everything from `ai-training` (robots.txt, every machine-readable AI
 opt-out signal, licence, usage rights for AI training, quality, volume, privacy,

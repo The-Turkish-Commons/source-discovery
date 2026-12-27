@@ -87,6 +87,7 @@ address or polite rate limits):
 | CKAN portals | Action API v3 (`/api/3/action/package_search`) | Open-data portals (e.g. municipal portals) |
 | Zenodo | REST (`/api/records`) | Openly licensed datasets |
 | Hugging Face Hub | REST (`/api/datasets?filter=language:xx`) | Datasets with licence/language tags |
+| Hugging Face Dataset Viewer | REST (`datasets-server.huggingface.co`: `/search` full text, `/filter` SQL conditions, over the rows of a dataset; only the first ~5 GB of a large split, `partial`) | Websites whose pages, kept in a web corpus with their addresses (FineWeb, HPLT), contain a phrase such as a licence statement |
 | DOAJ | REST search API | Open-access journals with explicit licence flags |
 | Internet Archive | `advancedsearch.php` (`licenseurl`, `language` fields) | Items with Creative Commons licences |
 | OAI-PMH | `?verb=Identify/ListRecords` | Institutional repositories and journal platforms |
