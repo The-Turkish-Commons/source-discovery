@@ -110,6 +110,38 @@ def test_redirects_are_followed_and_checked() -> None:
     assert web.paths_requested("b.example")[0] == "/robots.txt"  # robots of the new host first
 
 
+def test_a_malformed_redirect_is_followed_as_a_browser_follows_it() -> None:
+    # "https:TR/x" has no "//": httpx raised InvalidURL preparing a redirect it was not asked to
+    # follow, and the fetch failed. A browser takes it as a path on the same site.
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/", lambda r: httpx.Response(302, headers={"location": "https:TR/default.aspx"}))
+    web.add("a.example", "/TR/default.aspx", text("burada"))
+    result = run(fetch(make(web), "https://a.example/"))
+    assert result.ok
+    assert result.final_url == "https://a.example/TR/default.aspx"
+    assert result.redirects == ["https://a.example/TR/default.aspx"]
+
+
+def test_a_redirect_that_is_not_followed_keeps_its_location() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    web.add("a.example", "/", lambda r: httpx.Response(302, headers={"location": "http:", "x-trace": "1"}))
+    result = run(fetch(make(web), "https://a.example/"))
+    assert result.status == 302
+    assert result.error == "invalid redirect: empty host"
+    assert result.header("location") == "http:"
+    assert [name for name, _ in result.raw_headers][:2] == ["location", "x-trace"]  # in the order sent
+
+
+def test_a_url_httpx_will_not_send_is_an_error_not_an_exception() -> None:
+    web = MockWeb()
+    robots_ok(web, "a.example")
+    result = run(fetch(make(web), "https://a.example/" + "a" * 70_000))  # httpx sends at most 64 KiB
+    assert result.error_kind == "invalid_url"
+    assert result.error == "invalid URL: URL too long"
+
+
 def test_redirect_to_private_address_is_blocked() -> None:
     web = MockWeb()
     robots_ok(web, "a.example")
