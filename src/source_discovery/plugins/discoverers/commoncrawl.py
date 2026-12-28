@@ -1,4 +1,16 @@
-"""Common Crawl discoverer: finds hosts in the free Common Crawl URL index (CDX API).
+"""Common Crawl discoverer: finds hosts in the free Common Crawl URL index.
+
+By default (``source: files``) the index files themselves are read from ``data_server``: the
+collection's ``cluster.idx`` lists every block of some 3,000 captures of its ``cdx-*.gz`` files, in
+the order of their keys (the SURT form of the URL, ``tr,gov,112)/``). It is searched by range
+requests for the blocks of a pattern's keys, and each block is read by a range request and
+decompressed here: no index server is asked, only the file server, which is fast and seldom
+fails. The index server (``source: index``, below) answered late in 2026 one request in two with
+504, and three of them in a row made a whole pattern unread. With ``files`` a pattern is ``*.domain``
+(the host and every host under it), ``domain`` or ``domain/*``.
+
+The rest of this note is about the index server (``source: index``), its CDX API.
+
 
 The index of a pattern such as ``*.gov.tr`` is read a page at a time: ``showNumPages`` says how
 many pages it has, and ``page=N`` reads one, a block of some thousands of captures. The index
@@ -29,10 +41,12 @@ from __future__ import annotations
 
 import json
 import re
+import zlib
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
-from typing import Any, ClassVar
+from dataclasses import dataclass
+from typing import Any, ClassVar, Literal
 
 from pydantic import Field, field_validator
 
@@ -114,6 +128,162 @@ def spread(total: int, wanted: int) -> list[int]:
     return order
 
 
+#: Bytes of cluster.idx read at a time while it is searched.
+CLUSTER_WINDOW = 65_536
+
+
+def surt_range(pattern: str) -> tuple[str, str] | None:
+    """The range ``[start, end)`` of the SURT keys of the captures *pattern* names, or None.
+
+    ``*.gov.tr``: the host gov.tr and every host under it (keys ``tr,gov)…`` and ``tr,gov,…``);
+    ``example.org`` or ``example.org/*``: that host alone (``org,example)/…``).
+    """
+    text = pattern.strip().lower()
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    wildcard = text.startswith("*.")
+    host = text[2:] if wildcard else text
+    if host.endswith("/*"):
+        host = host[:-2]
+    elif host.endswith("/"):
+        host = host[:-1]
+    if wildcard and "/" in host:
+        return None
+    if not host or "/" in host or "*" in host:
+        return None
+    if host.startswith("www."):  # the keys leave it out
+        host = host[4:]
+    labels = [label for label in host.split(".") if label]
+    if not labels:
+        return None
+    surt = ",".join(reversed(labels))
+    if wildcard:
+        return f"{surt})", f"{surt}-"  # ')' and ',' sort between, '-' right after ','
+    return f"{surt})/", f"{surt})0"  # '0' right after '/'
+
+
+@dataclass
+class _Block:
+    """One block of an index file: some 3,000 captures, compressed on their own."""
+
+    key: str  # the key of its first capture
+    file: str
+    offset: int
+    length: int
+
+
+@dataclass
+class _Answer:
+    """A page (block) asked for: its lines, or why it failed."""
+
+    lines: list[str] | None
+    why: str = ""
+    transient: bool = False
+    again: bool = False  # to be asked again later, not counted as a failure
+
+
+class _ClusterIndex:
+    """``cluster.idx``, searched by ranges: a line per block, ``key\tfile\toffset\tlength\tid``."""
+
+    def __init__(self, discoverer: CommonCrawlDiscoverer, ctx: DiscoveryContext, url: str) -> None:
+        self.discoverer = discoverer
+        self.ctx = ctx
+        self.url = url
+        self.size: int | None = None
+        self._windows: dict[int, bytes] = {}
+
+    async def _read(self, offset: int, length: int) -> bytes:
+        self.ctx.requests += 1
+        result = await self.ctx.fetcher.fetch(
+            self.url,
+            headers={"Range": f"bytes={offset}-{offset + length - 1}"},
+            purpose="api",
+            max_bytes=length + 1024,
+            use_cache=False,
+            timeout=self.discoverer.params.timeout,
+        )
+        if not result.ok:
+            raise FetchError(self.discoverer._why(result))
+        if self.size is None:
+            total = (result.header("content-range") or "").rsplit("/", 1)[-1].strip()
+            if result.status == 200:
+                self.size = len(result.content)
+            elif total.isdigit():
+                self.size = int(total)
+            else:
+                raise FetchError("no size in the answer (Content-Range)")
+        return result.content if result.status == 206 else result.content[offset : offset + length]
+
+    async def _window(self, index: int) -> bytes:
+        if index not in self._windows:
+            self._windows[index] = await self._read(index * CLUSTER_WINDOW, CLUSTER_WINDOW)
+        return self._windows[index]
+
+    async def _first_key_after(self, offset: int) -> str | None:
+        """The key of the first line that starts at or after *offset* (None: past the end)."""
+        index = offset // CLUSTER_WINDOW
+        data = (await self._window(index))[offset - index * CLUSTER_WINDOW :]
+        if offset:
+            cut = data.find(b"\n")
+            while cut < 0:  # a line longer than what was read
+                index += 1
+                more = await self._window(index)
+                if not more:
+                    return None
+                data += more
+                cut = data.find(b"\n")
+            data = data[cut + 1 :]
+        while b"\n" not in data and self.size is not None and (index + 1) * CLUSTER_WINDOW < self.size:
+            index += 1
+            data += await self._window(index)
+        line = data.split(b"\n", 1)[0]
+        if not line:
+            return None
+        return line.decode("utf-8", errors="replace").split(" ", 1)[0].split("\t", 1)[0]
+
+    async def blocks(self, start: str, end: str) -> list[_Block]:
+        """The blocks whose captures may have keys in ``[start, end)``: the block that holds the
+        first key at or after *start* (the one before the first line with such a key) and those
+        that start before *end*."""
+        await self._window(0)
+        assert self.size is not None
+        low, high = 0, self.size
+        while high - low > CLUSTER_WINDOW:
+            middle = (low + high) // 2
+            key = await self._first_key_after(middle)
+            if key is None or key >= start:
+                high = middle
+            else:
+                low = middle
+        # From low on, lines in order: the last one before start, then those up to end.
+        blocks: list[_Block] = []
+        previous: _Block | None = None
+        index = low // CLUSTER_WINDOW
+        data = (await self._window(index))[low - index * CLUSTER_WINDOW :]
+        if low:
+            data = data[data.find(b"\n") + 1 :] if b"\n" in data else b""
+        while True:
+            while b"\n" not in data and (index + 1) * CLUSTER_WINDOW < self.size:
+                index += 1
+                data += await self._window(index)
+            if not data:
+                break
+            raw, _, data = data.partition(b"\n")
+            fields = raw.decode("utf-8", errors="replace").split("\t")
+            if len(fields) < 4 or not fields[2].isdigit() or not fields[3].isdigit():
+                continue
+            block = _Block(fields[0].split(" ", 1)[0], fields[1], int(fields[2]), int(fields[3]))
+            if block.key < start:
+                previous = block
+                continue
+            if block.key >= end:
+                break
+            blocks.append(block)
+        if previous is not None:
+            blocks.insert(0, previous)
+        return blocks
+
+
 class _Reading:
     """Where the reading of one pattern's pages stands."""
 
@@ -130,6 +300,12 @@ class CommonCrawlParams(Params):
     patterns: list[str] = Field(default_factory=list, description="URL patterns, e.g. '*.gov.tr' or 'example.org/*'.")
     collection: str = Field(default="latest", description="Index id such as CC-MAIN-2025-08, or 'latest'.")
     index_server: str = "https://index.commoncrawl.org"
+    source: Literal["files", "index"] = Field(
+        default="files",
+        description="'files': read the blocks of the index files themselves (data_server), found by their "
+        "cluster.idx; 'index': ask the index server (index_server), which is often overloaded.",
+    )
+    data_server: str = Field(default="https://data.commoncrawl.org", description="Where the index files are.")
     language: str | None = Field(default=None, description="Keep captures whose detected languages include this.")
     filters: list[str] = Field(
         default_factory=lambda: ["=status:200", "~mime:html"],
@@ -172,6 +348,11 @@ class CommonCrawlDiscoverer(Discoverer):
 
     name: ClassVar[str] = "commoncrawl"
     _down: bool = False  # the reading of the last pattern stopped: its pages kept failing
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._clusters: dict[str, _ClusterIndex] = {}
+
     version: ClassVar[str] = "1.2.0"
     Params = CommonCrawlParams
     params: CommonCrawlParams
@@ -186,7 +367,6 @@ class CommonCrawlDiscoverer(Discoverer):
 
     async def discover(self, ctx: DiscoveryContext) -> AsyncIterator[Candidate]:
         collection = await self.collection_id(ctx)
-        endpoint = f"{self.params.index_server.rstrip('/')}/{collection}-index"
         language3 = to_iso639_3(self.params.language) if self.params.language else None
         hosts: dict[str, dict[str, Any]] = {}
         emitted = 0
@@ -198,7 +378,7 @@ class CommonCrawlDiscoverer(Discoverer):
             if ctx.unavailable(patterns[index:]):
                 break
             self._down = False
-            async with aclosing(self._records(ctx, endpoint, pattern)) as records:
+            async with aclosing(self._records(ctx, collection, pattern)) as records:
                 async for record in records:
                     url = record["url"]
                     languages = [code.strip() for code in str(record.get("languages") or "").split(",") if code]
@@ -267,21 +447,50 @@ class CommonCrawlDiscoverer(Discoverer):
             )
 
     async def _records(
-        self, ctx: DiscoveryContext, endpoint: str, pattern: str
+        self, ctx: DiscoveryContext, collection: str, pattern: str
     ) -> AsyncGenerator[dict[str, Any], None]:
         """The captures of *pattern* that pass the filters, on up to ``max_pages`` of its index
-        pages spread over all of them.
+        pages (blocks) spread over all of them, read from the index files or the index server."""
+        if self.params.source == "files":
+            found = await self._blocks(ctx, collection, pattern)
+            if found is None:  # the failure is reported
+                return
+            blocks, span = found
+
+            async def fetch(page: int, retrying: bool) -> _Answer:
+                return await self._fetch_block(ctx, collection, blocks[page], span)
+
+            total = len(blocks)
+        else:
+            endpoint = f"{self.params.index_server.rstrip('/')}/{collection}-index"
+            count = await self._page_count(ctx, endpoint, pattern)
+            if count is None:
+                return
+
+            async def fetch(page: int, retrying: bool) -> _Answer:
+                return await self._fetch_page(ctx, endpoint, pattern, page, retrying)
+
+            total = count
+        if not total:
+            ctx.log.info("discoverer %s: %s: no capture in the index", ctx.discoverer_id, pattern)
+            return
+        async with aclosing(self._read_pages(ctx, pattern, total, fetch)) as records:
+            async for record in records:
+                yield record
+
+    async def _read_pages(
+        self,
+        ctx: DiscoveryContext,
+        pattern: str,
+        pages: int,
+        fetch: Callable[[int, bool], Awaitable[_Answer]],
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """The captures that pass the filters on up to ``max_pages`` of *pattern*'s *pages*.
 
         A page that fails is asked again once, after the others. When more than half of the pages
         were not read, that is an error, which has the discovery done again later; otherwise the
         pages not read are named in a warning.
         """
-        pages = await self._page_count(ctx, endpoint, pattern)
-        if pages is None:  # the failure is reported
-            return
-        if not pages:
-            ctx.log.info("discoverer %s: %s: no capture in the index", ctx.discoverer_id, pattern)
-            return
         chosen = spread(pages, self.params.max_pages)
         filters = self.params.capture_filters()
         budget = self.params.records_per_pattern
@@ -302,33 +511,23 @@ class CommonCrawlDiscoverer(Discoverer):
             for page in list(round_pages):
                 if state.down or state.kept >= budget:
                     break
-                params: list[tuple[str, Any]] = [("url", pattern), ("output", "json"), ("page", page)]
-                # Asked again after a failure, the answer must not come from the run's cache.
-                result = await ctx.get(
-                    endpoint,
-                    params=params,
-                    max_bytes=MAX_RESPONSE_BYTES,
-                    timeout=self.params.timeout,
-                    use_cache=not retrying,
-                )
-                if result.status == 404 and not retrying:
-                    # Asked for without filters, a page of the index always holds captures: a 404
-                    # is the index failing (it answers so when it gives up, after some 30 s).
+                answer = await fetch(page, retrying)
+                if answer.again and not retrying:
                     again.append(page)
                     ctx.log.info(
-                        "discoverer %s: %s: page %d of %d: no captures (HTTP 404), asked again later",
+                        "discoverer %s: %s: page %d of %d: %s, asked again later",
                         ctx.discoverer_id,
                         pattern,
                         page + 1,
                         pages,
+                        answer.why,
                     )
                     continue
-                if not result.ok and result.status != 404:  # asked again, 404: a page without captures
-                    state.why = self._why(result)
+                if answer.lines is None:
+                    state.why = answer.why
                     state.in_a_row += 1
                     state.down = state.in_a_row >= MAX_PAGE_FAILURES_IN_A_ROW
-                    transient = result.error_kind is not None or result.status in RETRY_STATUSES
-                    if transient and not retrying:
+                    if answer.transient and not retrying:
                         again.append(page)
                         note = ", asked again later"
                     else:
@@ -345,7 +544,7 @@ class CommonCrawlDiscoverer(Discoverer):
                     continue
                 state.in_a_row = 0
                 state.answered += 1
-                for line in result.text().splitlines() if result.ok else ():
+                for line in answer.lines:
                     try:
                         record = json.loads(line)
                     except ValueError:
@@ -386,6 +585,84 @@ class CommonCrawlDiscoverer(Discoverer):
             ctx.log.warning("discoverer %s: %s, skipped", ctx.discoverer_id, message)
         else:
             ctx.errors.append(message)
+
+    async def _fetch_page(
+        self, ctx: DiscoveryContext, endpoint: str, pattern: str, page: int, retrying: bool
+    ) -> _Answer:
+        """One page asked of the index server."""
+        params: list[tuple[str, Any]] = [("url", pattern), ("output", "json"), ("page", page)]
+        # Asked again after a failure, the answer must not come from the run's cache.
+        result = await ctx.get(
+            endpoint,
+            params=params,
+            max_bytes=MAX_RESPONSE_BYTES,
+            timeout=self.params.timeout,
+            use_cache=not retrying,
+        )
+        if result.status == 404:
+            # Asked for without filters, a page of the index always holds captures: a first 404
+            # is the index failing (it answers so when it gives up, after some 30 s).
+            return _Answer([]) if retrying else _Answer(None, why="no captures (HTTP 404)", again=True)
+        if not result.ok:
+            transient = result.error_kind is not None or result.status in RETRY_STATUSES
+            return _Answer(None, why=self._why(result), transient=transient)
+        return _Answer(result.text().splitlines())
+
+    # -- the index files ----------------------------------------------------------------------------
+    def _files_base(self, collection: str) -> str:
+        return f"{self.params.data_server.rstrip('/')}/cc-index/collections/{collection}/indexes"
+
+    async def _blocks(
+        self, ctx: DiscoveryContext, collection: str, pattern: str
+    ) -> tuple[list[_Block], tuple[str, str]] | None:
+        """The blocks of the index files that may hold *pattern*'s captures, found in the
+        collection's ``cluster.idx`` (one line per block, in the order of the keys), and the range
+        of keys they are kept for; None when that is not known (reported)."""
+        span = surt_range(pattern)
+        if span is None:
+            ctx.failed(pattern, "pattern not understood (use *.domain, domain or domain/*); or set source: index")
+            return None
+        start, end = span
+        cluster = self._clusters.get(collection)
+        if cluster is None:
+            cluster = self._clusters[collection] = _ClusterIndex(
+                self, ctx, f"{self._files_base(collection)}/cluster.idx"
+            )
+        try:
+            blocks = await cluster.blocks(start, end)
+        except FetchError as exc:
+            ctx.failed(pattern, f"cluster.idx: {exc}")
+            return None
+        ctx.succeeded()
+        return blocks, span
+
+    async def _fetch_block(
+        self, ctx: DiscoveryContext, collection: str, block: _Block, span: tuple[str, str]
+    ) -> _Answer:
+        """The captures of one block of an index file in *span* (JSON, one a line)."""
+        url = f"{self._files_base(collection)}/{block.file}"
+        result = await ctx.get(
+            url,
+            headers={"Range": f"bytes={block.offset}-{block.offset + block.length - 1}"},
+            max_bytes=block.length + 1024,
+            timeout=self.params.timeout,
+            use_cache=False,
+        )
+        if not result.ok:
+            transient = result.error_kind is not None or result.status in RETRY_STATUSES
+            return _Answer(None, why=self._why(result), transient=transient)
+        try:
+            text = zlib.decompress(result.content, 16 + zlib.MAX_WBITS).decode("utf-8", errors="replace")
+        except zlib.error as exc:
+            return _Answer(None, why=f"damaged block of {block.file}: {exc}", transient=True)
+        start, end = span
+        lines: list[str] = []
+        for line in text.splitlines():
+            key, _, rest = line.partition(" ")
+            if start <= key < end:
+                _, _, data = rest.partition(" ")  # the timestamp, then the JSON
+                lines.append(data)
+        return _Answer(lines)
 
     async def _page_count(self, ctx: DiscoveryContext, endpoint: str, pattern: str) -> int | None:
         """How many index pages *pattern* has (0: no capture), or None when that is not known (reported)."""

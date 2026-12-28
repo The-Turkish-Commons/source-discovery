@@ -311,12 +311,14 @@ yoklar. Bunu yalnızca platformların kurallarına uyduğundan eminseniz yapın.
 Derlemlerde arama (`corpus_scan_tr`) üç derlemden en çok 3'er GB dosya indirip okur.
 Küçük bir sunucuda bu birinci dalganın başında 30–60 dakika sürer.
 
-İkinci dalgadaki Common Crawl dizini (`commoncrawl_tr`) sayfa sayfa okunur: dizin sunucusu
-bir yanıtı 25–30 saniyede verir, sık sık da 504 döndürür. 504 alan sayfa diğerlerinden sonra,
-30 saniye beklenip bir kez daha sorulur. Altı alan adı kalıbının her birinin dizininden,
-dizine yayılmış en çok 15 sayfa okunur. Bu keşif bir-iki saat sürebilir. Günlükte her kalıp
-için bir satır görünür (`*.gov.tr: 15 of 15 index pages read (spread over 105), 45000
-captures, 39000 kept`). Okunamayan sayfa yarıdan azsa keşif tamamlanmış sayılır.
+İkinci dalgadaki Common Crawl dizini (`commoncrawl_tr`), dizin sunucusuna sorulmadan dizinin
+kendi dosyalarından (`data.commoncrawl.org`) okunur: dizinde her alan adı kalıbının hangi
+bloklarda olduğu `cluster.idx` dosyasından bulunur, bloklar (her biri yaklaşık 3000 kayıt) parça
+parça indirilip açılır. Her kalıbın dizinine yayılmış en çok 15 blok okunur. Altı kalıp birkaç
+dakika sürer. Günlükte her kalıp için bir satır görünür (`*.gov.tr: 15 of 15 index pages read
+(spread over 105), 44023 captures, 36086 kept`). Okunamayan blok yarıdan azsa keşif tamamlanmış
+sayılır. Dizin sunucusunu kullanmak için (2026 sonunda çoğu isteğe 504 veriyordu):
+`--set discovery.discoverers.commoncrawl_tr.params.source=index`.
 
 **Bellek.** `ttc-1000.yaml` aynı anda 8 kaynak doğrular. Bu ayarla en yüksek bellek
 kullanımı 1 GB'a yaklaşabilir. Günlükte `SIGKILL` görürseniz bellek yetmemiştir. 1 GB'lık

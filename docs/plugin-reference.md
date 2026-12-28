@@ -40,6 +40,8 @@ Queries the Common Crawl CDX index and emits hosts (or URLs).
 | `patterns` | list[str] | `[]` | URL patterns, e.g. '*.gov.tr' or 'example.org/*'. |
 | `collection` | str | `"latest"` | Index id such as CC-MAIN-2025-08, or 'latest'. |
 | `index_server` | str | `"https://index.commoncrawl.org"` |  |
+| `source` | "files" \| "index" | `"files"` | 'files': read the blocks of the index files themselves (data_server), found by their cluster.idx; 'index': ask the index server (index_server), which is often overloaded. |
+| `data_server` | str | `"https://data.commoncrawl.org"` | Where the index files are. |
 | `language` | str \| null | `null` | Keep captures whose detected languages include this. |
 | `filters` | list[str] | `["=status:200", "~mime:html"]` | Captures kept, in the CDX filter syntax [!][=\|~]field:value; applied to the captures read, not sent to the index. |
 | `records_per_pattern` | int | `5000` | Most captures kept per pattern. |
