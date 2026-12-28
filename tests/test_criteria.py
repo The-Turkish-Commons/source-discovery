@@ -117,6 +117,21 @@ class TestLicense:
         outcome = evaluate("license", license={"primary": entry, "candidates": [entry]})
         assert outcome.status == Status.WARN
 
+    def test_a_licence_named_only_in_the_main_text_is_a_review_case(self) -> None:
+        # A licence in a page's running text is often a quoted work's, a photo's or the source data's.
+        entry = license_entry("CC-BY-4.0", method="main_text", confidence=0.55)
+        data = {"primary": entry, "candidates": [entry]}
+        outcome = evaluate("license", license=data)
+        assert outcome.status == Status.WARN
+        assert outcome.details["review_method"] == "main_text"
+        assert "main_text" in outcome.message
+        # The same licence in the page's markup or the platform's metadata passes.
+        for method in ("rel_license", "footer", "license_page", "declared"):
+            other = license_entry("CC-BY-4.0", method=method, confidence=0.8)
+            assert evaluate("license", license={"primary": other, "candidates": [other]}).status == Status.PASS
+        # A profile can go back to the old rule.
+        assert evaluate("license", {"review_methods": []}, license=data).status == Status.PASS
+
     def test_declared_licence_can_be_ignored(self) -> None:
         entry = license_entry("CC-BY-4.0", method="declared", confidence=0.85)
         outcome = evaluate("license", {"use_declared": False}, license={"primary": entry, "candidates": [entry]})

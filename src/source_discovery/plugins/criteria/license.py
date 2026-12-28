@@ -48,6 +48,15 @@ class LicenseParams(Params):
             "pass where the contents are facts rather than works (open data tables)."
         ),
     )
+    review_methods: list[str] = Field(
+        default_factory=lambda: ["main_text"],
+        description=(
+            "Where a licence found only there is not taken for the source's own: a licence named in the "
+            "main text of a page is as often that of a quoted work, a photo or the data a dataset was made "
+            "from. Such a licence gives on_review (rel=license, JSON-LD, a footer, a licence page or the "
+            "platform's metadata are not affected). Read from the stored evidence, so rescore applies it."
+        ),
+    )
     use_declared: bool = True
     score: Literal["openness", "binary"] = "openness"
     exceptions: list[CriterionException] = Field(
@@ -64,7 +73,7 @@ class LicenseCriterion(Criterion):
     """Checks the primary licence against allowed/denied families and ids."""
 
     name: ClassVar[str] = "license"
-    version: ClassVar[str] = "1.1.0"
+    version: ClassVar[str] = "1.2.0"
     requires: ClassVar[tuple[str, ...]] = ("license",)
     Params = LicenseParams
     params: LicenseParams
@@ -196,6 +205,16 @@ class LicenseCriterion(Criterion):
                 details=details,
                 evidence=cite,
                 message=message,
+            )
+        if primary.get("method") in self.params.review_methods:
+            details["review_method"] = primary.get("method")
+            return self.result(
+                self.params.on_review,
+                score=score,
+                confidence=confidence,
+                details=details,
+                evidence=cite,
+                message=f"{label} found only via {primary.get('method')}: it may be another work's licence",
             )
         if primary.get("review"):
             return self.result(
