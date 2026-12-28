@@ -15,6 +15,7 @@ for a profile of your own.
 | [`licenses.yaml`](licenses.yaml) | Turkish licence knowledge merged into the built-in licence base |
 | [`seeds.txt`](seeds.txt) | hand-picked starting points (`url \| kind \| title`) |
 | [`ttc-1000.yaml`](ttc-1000.yaml) | the same conditions with the limits of a bulk run, for collecting 1000 sources that meet all of them |
+| [`ttc-policy.yaml`](ttc-policy.yaml) | a bulk run under TTC's own content policy: counts only per-document sources under CC0, CC BY or CC BY-SA that TTC can take (open Turkish publications on Zenodo, journals in DOAJ); datasets and websites go to review |
 | [`1000-kaynak.md`](1000-kaynak.md) | how to collect them on a server with [`scripts/collect_qualified.py`](../../../scripts/collect_qualified.py) (in Turkish) |
 
 ## What it does
