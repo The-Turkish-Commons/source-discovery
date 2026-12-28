@@ -117,6 +117,16 @@ discovery:
         # Zenodo carries SEO spam ("official domain" notices, course price lists) as
         # datasets of a few kilobytes; they are of no use for a corpus anyway.
         min_size_bytes: 102400
+    # Open-access publications in Turkish on Zenodo (articles, papers, theses, books): each
+    # record is one source, its licence read from the record's own metadata like the datasets'.
+    # 15,140 such records on 2026-12-28; in a trial 7 of the first 10 met every condition.
+    - id: zenodo_turkish_pub
+      plugin: zenodo
+      params:
+        query: "language:tur"
+        resource_type: publication
+        max_results: 200
+        min_size_bytes: 102400
     # Journals that publish in Turkish (journals from Türkiye that publish only in
     # English are not useful for a Turkish corpus).
     # Only journals under licences usage_rights accepts: 431 of the 488 journals that

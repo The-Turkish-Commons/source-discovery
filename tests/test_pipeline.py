@@ -32,6 +32,7 @@ EXTERNAL_DISCOVERERS = [
     "hf_turkish_tur",
     "hf_multilingual_tur",
     "zenodo_turkish",
+    "zenodo_turkish_pub",
     "doaj_turkish",
     "archive_turkish",
     "wikidata_public_bodies",
