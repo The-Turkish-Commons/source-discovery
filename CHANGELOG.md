@@ -112,6 +112,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* The bulk Turkish Commons profile (`ttc-1000.yaml`) no longer asks the Istanbul
+  Metropolitan Municipality's portal: `data.ibb.gov.tr` did not answer from the server of
+  the bulk run (no connection within 60 s), and each start waited for it and counted it as
+  a failed discoverer. `ibb_open_data` stays in `profile.yaml`; enable it in a bulk run
+  with `--set discovery.discoverers.ibb_open_data.enabled=true`.
+
 * `scripts/collect_qualified.py --status` counted against 1000 sources even when the run
   had been started with another `--target`. The collector now keeps the `--target` of its
   last start in the workspace, and `--status` and `--export-only` count against it unless
