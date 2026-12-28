@@ -29,6 +29,8 @@ from tests.mockweb import TEXT_EN, MockWeb, html_page, paragraphs, text
 EXTERNAL_DISCOVERERS = [
     "hf_turkish",
     "hf_multilingual",
+    "hf_turkish_tur",
+    "hf_multilingual_tur",
     "zenodo_turkish",
     "doaj_turkish",
     "archive_turkish",
