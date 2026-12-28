@@ -1,0 +1,116 @@
+# The Turkish Commons — bulk run under TTC's own content policy.
+#
+# ttc-1000.yaml counts a source that meets the conditions of profile.yaml: an open licence,
+# AI training permitted, Turkish. TTC itself takes less (its docs/content-policy.md): only CC0,
+# CC BY and CC BY-SA, given by the rights holder, per document; never the texts of a corpus on
+# the corpus's licence; web domains only after the project owner's review. Of the 1,500 sources
+# that ttc-1000.yaml collected on 2026-12-28, some 75 fitted.
+#
+# This profile counts only what TTC can take as it is:
+#
+#   * the licence must be CC0 1.0, CC BY or CC BY-SA 2.0 to 4.0 (other open licences, such as
+#     MIT, Apache-2.0, the GFDL or a public-domain mark, go to review: TTC does not take them
+#     now, or judges them by hand);
+#   * a dataset goes to review: TTC takes its texts only where they are the uploader's own;
+#   * a website goes to review: a web domain enters TTC only after the project owner's domain
+#     review (a journal found in DOAJ is taken per article, as TTC's journals are);
+#   * sources TTC already takes, and journals hosted on DergiPark (no requests to DergiPark
+#     for corpus work), go to review.
+#
+# It discovers differently from ttc-1000.yaml: open-access Turkish publications on Zenodo
+# under those licences only (some 13,000 records on 2026-12-28), and Turkish journals in DOAJ.
+# Use a workspace of its own:
+#
+#   python3 scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-policy.yaml \
+#     -w ~/ttc-policy --target 1000
+#
+# Nothing in this file is legal advice; TTC's maintainers decide what enters a release.
+
+extends: ttc-1000.yaml
+
+profile:
+  name: turkish-commons-ttc-policy
+  description: >-
+    The Turkish Commons bulk profile under TTC's content policy: per-document sources under
+    CC0, CC BY or CC BY-SA that TTC can take without a further decision.
+  version: "1"
+  tags: [tr, turkish, corpus, ai-training, open-access, ttc-policy]
+
+vars:
+  collect_waves:
+    - [zenodo_ttc_publications, doaj_turkish]
+
+discovery:
+  discoverers:
+    # Everything else of ttc-1000.yaml stays off: its finds are mostly datasets (reviewed here)
+    # and websites (the owner's domain review), which this profile does not count.
+    - {id: seeds, enabled: false}
+    - {id: hf_turkish, enabled: false}
+    - {id: hf_multilingual, enabled: false}
+    - {id: hf_turkish_tur, enabled: false}
+    - {id: hf_multilingual_tur, enabled: false}
+    - {id: zenodo_turkish, enabled: false}
+    - {id: zenodo_turkish_pub, enabled: false}
+    - {id: wikidata_public_bodies, enabled: false}
+    - {id: commoncrawl_tr, enabled: false}
+    - {id: corpus_scan_tr, enabled: false}
+    - {id: outlinks, enabled: false}
+    # Open-access publications in Turkish (articles, papers, theses, books) under the licences
+    # TTC takes: 12,830 under CC BY 4.0, 362 under CC BY-SA 4.0 and 176 under CC0 on 2026-12-28.
+    # Each record is one source; its licence comes from the record's own metadata.
+    - id: zenodo_ttc_publications
+      plugin: zenodo
+      params:
+        query: >-
+          language:tur AND (metadata.rights.id:cc-by-4.0 OR metadata.rights.id:cc-by-sa-4.0
+          OR metadata.rights.id:cc0-1.0 OR metadata.rights.id:cc-by-3.0
+          OR metadata.rights.id:cc-by-sa-3.0)
+        resource_type: publication
+        sort: mostviewed
+        max_results: 4000
+        min_size_bytes: 102400
+
+verification:
+  criteria:
+    - id: license
+      params:
+        allowed_families: []
+        allowed: [CC0-1.0, CC-BY-2.0, CC-BY-2.5, CC-BY-3.0, CC-BY-4.0,
+                  CC-BY-SA-2.0, CC-BY-SA-2.5, CC-BY-SA-3.0, CC-BY-SA-4.0]
+        on_other: warn
+        exceptions+:
+          - name: ttc_dataset_texts
+            when: "source.kind == 'dataset'"
+            status: warn
+            applies_to: [pass]
+            message: >-
+              A dataset: TTC takes its texts only where they are the uploader's own (the licence
+              of a collection does not cover copied texts). Review what the texts are.
+          - name: ttc_web_domain_review
+            when: "source.kind == 'website' and not contains(source.discoverers, 'doaj_turkish')"
+            status: warn
+            applies_to: [pass]
+            message: >-
+              A website: a web domain enters TTC only after the project owner's domain review
+              (docs/content-policy.md, Domain review).
+          - name: ttc_no_dergipark
+            when: "host_in(source.host, ['dergipark.org.tr'])"
+            status: warn
+            applies_to: [pass]
+            message: TTC sends no requests to DergiPark for corpus work.
+          - name: ttc_already_a_source
+            when: >-
+              host_in(source.host, ['wikipedia.org', 'wikisource.org', 'wikibooks.org',
+              'wiktionary.org', 'wikivoyage.org', 'wikimedia.org', 'openstreetmap.org',
+              'tatoeba.org', 'mevzuat.gov.tr', 'fedoraproject.org', 'zemindergi.com',
+              'balkansj.com', 'buranadergisi.com', 'dedekorkutdergisi.com.tr',
+              'dilkulturcalismalari.com', 'e-tamga.com', 'idildergisi.com', 'ijesos.com',
+              'journals.gen.tr', 'nesirdergisi.com', 'nortisjournal.com',
+              'sosyalgelisimdergisi.com', 'sportifbakis.com', 'tarihtetkikleri.com',
+              'tdeidergisi.com', 'tea-der.com', 'turkad.org', 'turkeridergisi.com',
+              'ulakbilge.com', 'ulakdil.com', 'ated.info.tr', 'jomra.org', 'sublimeporte.org',
+              'tdtodergisi.com', 'acikveri.kadikoy.bel.tr', 'acikveri.konya.bel.tr',
+              'veri.tuzla.bel.tr'])
+            status: warn
+            applies_to: [pass]
+            message: TTC already takes this source.

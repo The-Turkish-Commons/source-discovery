@@ -378,6 +378,37 @@ değiştirir. Hangi koşulların kullanıldığı her zaman `summary.md` dosyas�
 | `diskte yer azaldı` | yer açın ve yeniden çalıştırın |
 | `yapılandırma hatası` | iletideki seçeneği ya da profili düzeltin |
 
+## TTC politikasına göre çalıştırma
+
+`ttc-1000.yaml` profilin koşullarına uyan her kaynağı sayar: açık lisans, yapay zekâ
+eğitimine izin, Türkçe. TTC'nin kendi içerik politikası (TTC deposunda
+`docs/content-policy.md`) daha dardır. 2026-12-28'de toplanan 1.500 kaynaktan yaklaşık 75'i
+TTC'ye uydu, çünkü çoğu MIT ya da Apache lisanslı veya başka metinleri kopyalayan Hugging Face
+veri setleriydi.
+
+[`ttc-policy.yaml`](ttc-policy.yaml) yalnızca TTC'nin başka bir karar gerekmeden
+alabileceği kaynakları sayar:
+
+* Lisans CC0 1.0, CC BY ya da CC BY-SA (2.0–4.0) olmalı. MIT, Apache, GFDL ya da yalnızca
+  kamu malı işareti incelemeye düşer.
+* Veri setleri incelemeye düşer: TTC bir derlemin metinlerini ancak yükleyenin kendi metniyse
+  alır.
+* Web siteleri incelemeye düşer: bir alan adı TTC'ye ancak proje sahibinin alan adı
+  incelemesinden sonra girer. DOAJ'da bulunan dergiler, TTC'nin dergileri gibi makale makale
+  alındığı için sayılır.
+* TTC'nin zaten aldığı kaynaklar ve DergiPark'taki dergiler incelemeye düşer.
+
+Keşif de farklıdır: Zenodo'da yalnızca bu lisanslardaki açık erişimli Türkçe yayınlar
+(2026-12-28'de yaklaşık 13.000 kayıt) ve DOAJ'daki Türkçe dergiler aranır. Kendi çalışma
+alanıyla çalıştırın:
+
+```bash
+nohup python3 scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-policy.yaml \
+  -w ~/ttc-policy --target 1000 >> ~/ttc-policy.log 2>&1 &
+```
+
+Zenodo kayıtları aynı sunucudan tek tek doğrulandığı için 1000 kaynak birkaç saat sürer.
+
 ## Uyarı
 
 Bulgular insan incelemesi için kanıttır, hukuki tavsiye değildir. Lisans, kullanım koşulu
