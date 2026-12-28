@@ -726,6 +726,7 @@ def test_zenodo_record_of_documents(make_pipeline: Callable[..., Pipeline], web:
     )
 
 
+@pytest.mark.skipif(not pdf_supported(), reason="pypdf is not installed")
 def test_a_document_that_states_stricter_terms_than_its_record(
     make_pipeline: Callable[..., Pipeline], web: MockWeb
 ) -> None:
