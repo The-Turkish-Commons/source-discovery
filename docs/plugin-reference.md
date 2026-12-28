@@ -566,6 +566,7 @@ Checks the primary licence against allowed/denied families and ids.
 | `on_conflict` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` |  |
 | `on_other` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | Licence found but neither allowed nor denied. |
 | `on_contents_not_covered` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | Outcome when an acceptable licence covers a compilation and not the works in it: a database licence (covers_contents: false in the knowledge base: ODbL, ODC-By), or a statement found beside it ('we do not own any of the text', 'subject to Common Crawl's terms of use'). pass where the contents are facts rather than works (open data tables). |
+| `review_methods` | list[str] | `["main_text"]` | Where a licence found only there is not taken for the source's own: a licence named in the main text of a page is as often that of a quoted work, a photo or the data a dataset was made from. Such a licence gives on_review (rel=license, JSON-LD, a footer, a licence page or the platform's metadata are not affected). Read from the stored evidence, so rescore applies it. |
 | `use_declared` | bool | `true` |  |
 | `score` | "openness" \| "binary" | `"openness"` |  |
 | `exceptions` | list[CriterionException] | `[]` | Outcomes that replace the criterion's own when a condition holds, e.g. official works (FSEK art. 31) behind an 'all rights reserved' footer: {name, when, status: warn, applies_to: [fail, unknown], message}. |
