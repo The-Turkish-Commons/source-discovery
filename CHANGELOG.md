@@ -89,6 +89,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+* The `license` criterion (1.2.0) no longer passes a licence found only in the main text
+  of a page: a licence named in running text is as often that of a quoted work, a photo or
+  the data a dataset was made from as the source's own. It gives `on_review` (a warning)
+  instead; a licence in `rel=license`, JSON-LD, a meta tag, the footer, a linked licence
+  page or the platform's metadata is not affected. New parameter `review_methods`
+  (default `["main_text"]`; `[]` restores the old rule). It reads the stored evidence, so
+  `collect_qualified.py` rescores a running collection on restart: in the Turkish Commons
+  collection of 2026-12-28 this moves 27 of 1,445 qualified sources to review.
+
 * `scripts/collect_qualified.py` logs what each discoverer of a wave found (candidates, new
   ones, an error, the candidate budget reached), and runs discovery with `-v`, so that the
   discoverers' own reports, such as how far a corpus search is, reach its log.
