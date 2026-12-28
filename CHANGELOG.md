@@ -97,6 +97,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* The Common Crawl discoverer found nothing: it read the index pages of `*.gov.tr` and
+  counted 0 captures. Asked for a page with `filter` parameters, the index answers "No
+  Captures found" (404) even for pages full of captures that pass them (CC-MAIN-2026-51,
+  page 3: 2,217 HTML pages answered 200 of 3,000), and the discoverer took each 404 for an
+  empty page. A page is now asked for as the index documents it (`url`, `output=json`,
+  `page`) and the `filters` are applied to the captures read; a filter the discoverer
+  cannot apply is refused when the profile is loaded. A page that fails (504, 502, the
+  index server's own 400, no answer, or a 404, which a page asked for without filters
+  never holds) is asked again once, after the others and a pause (`retry_wait`, 30 s).
+  Three pages failed in a row stop the reading of a pattern; the failures of one pattern
+  no longer keep the next ones from being read (only two patterns in a row whose pages
+  kept failing do). The log says how many captures were read and how many were kept.
+
 * The run's response cache kept a refusal of the moment (429 too many requests, 408 …): a
   later request for the same URL in the run got the refusal again without being sent, so
   that trying again was no try at all. Such answers are no longer kept.
