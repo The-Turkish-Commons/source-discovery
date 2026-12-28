@@ -93,7 +93,7 @@ All notable changes to this project are documented here. The format follows
   Turkish (15,140 on 2026-12-28: articles, papers, theses, books), each record one source
   whose licence comes from the record's own metadata, as for Zenodo datasets. `ttc-1000.yaml`
   lists the most recent 1000 in its first wave. In a trial, 7 of the first 10 verified met
-  every condition (the others carry NC licences).
+  every condition (two carry NC licences, one has an English sample).
 
 * The Turkish Commons profile adds `hf_turkish_tur` and `hf_multilingual_tur`: the two
   Hugging Face searches again for datasets tagged with the three-letter code `language:tur`
