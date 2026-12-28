@@ -42,10 +42,11 @@ Queries the Common Crawl CDX index and emits hosts (or URLs).
 | `index_server` | str | `"https://index.commoncrawl.org"` |  |
 | `language` | str \| null | `null` | Keep captures whose detected languages include this. |
 | `filters` | list[str] | `["=status:200", "~mime:html"]` |  |
-| `records_per_pattern` | int | `5000` |  |
-| `max_pages` | int | `1` |  |
+| `records_per_pattern` | int | `5000` | Most captures read per pattern. |
+| `max_pages` | int | `10` | Most index pages read per pattern (a page holds some 3,000 captures), spread over all of them. |
 | `min_pages_per_host` | int | `3` |  |
 | `emit` | str | `"host"` |  |
+| `timeout` | float | `60.0` | Seconds to wait for one answer (in place of http.timeout): the index server is slow and its gateway gives up after 30 s, which should be seen rather than taken for no answer. |
 
 ### `dataset_search`
 

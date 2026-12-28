@@ -59,26 +59,32 @@ def test_missing_seed_file_is_reported(make_pipeline: Callable[..., Pipeline]) -
     assert stats["errors"]
 
 
-def test_commoncrawl(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+def cc_collection(web: MockWeb) -> None:
     web.add("index.commoncrawl.org", "/collinfo.json", json_response([{"id": "CC-MAIN-2026-40"}]))
+
+
+def cc_lines(host: str, count: int, language: str = "tur") -> str:
+    record = {"status": "200", "mime": "text/html", "languages": language, "timestamp": "20261001000000"}
+    return "\n".join(json.dumps({**record, "url": f"https://{host}/p{i}"}) for i in range(count))
+
+
+def cc_pages(count: int) -> httpx.Response:
+    return httpx.Response(200, json={"pages": count, "pageSize": 1, "blocks": count})
+
+
+def cc_gateway_timeout() -> httpx.Response:
+    return httpx.Response(504, text="<title>504 Gateway Time-out</title>", headers={"content-type": "text/html"})
+
+
+def test_commoncrawl(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
+    cc_collection(web)
     captured: list[httpx.Request] = []
 
     def cdx(request: httpx.Request) -> httpx.Response:
         captured.append(request)
-        rows = [("a.example.tr", "tur", 5), ("b.example.tr", "eng", 4), ("c.example.tr", "tur", 2)]
-        lines = [
-            json.dumps(
-                {
-                    "url": f"https://{host}/p{i}",
-                    "status": "200",
-                    "mime": "text/html",
-                    "languages": lang,
-                    "timestamp": "20261001000000",
-                }
-            )
-            for host, lang, count in rows
-            for i in range(count)
-        ]
+        if request.url.params.get("showNumPages") == "true":
+            return cc_pages(1)
+        lines = [cc_lines("a.example.tr", 5), cc_lines("b.example.tr", 4, "eng"), cc_lines("c.example.tr", 2)]
         return httpx.Response(200, text="\n".join(lines) + "\nnot json\n")
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
@@ -88,38 +94,190 @@ def test_commoncrawl(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> No
     claims = source.metadata["claims"]["under_test"]
     assert claims["cc_pages"] == 5
     assert claims["cc_language_share"] == 1.0
-    params = captured[0].url.params
-    assert params["url"] == "*.example.tr"
+    count, page = captured
+    assert count.url.params["url"] == "*.example.tr"
+    params = page.url.params
+    assert (params["url"], params["page"], params["limit"]) == ("*.example.tr", "0", "5000")
     assert params.get_list("filter") == ["=status:200", "~mime:html"]
+    assert page.extensions["timeout"]["read"] == 60.0  # not http.timeout: the index server is slow
     provenance = pipeline.catalog.discoveries(source.id)[0]
     assert provenance.artifact  # the raw API response was archived
 
 
+def test_commoncrawl_reads_pages_spread_over_the_whole_index(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    # The index is in the order of host names: its first pages hold only the hosts named a…, b…
+    cc_collection(web)
+    pages: list[str] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("showNumPages") == "true":
+            return cc_pages(100)
+        page = request.url.params["page"]
+        pages.append(page)
+        return httpx.Response(200, text=cc_lines(f"h{page}.example.tr", 3))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    params = {"patterns": ["*.example.tr"], "language": "tr", "max_pages": 4}
+    pipeline, _stats = discover(make_pipeline, "commoncrawl", params)
+    assert pages == ["50", "25", "75", "0"]  # the middle first: any first part of the reading is spread too
+    sources = by_uri(pipeline)
+    assert set(sources) == {f"https://h{page}.example.tr/" for page in pages}
+    provenance = pipeline.catalog.discoveries(sources["https://h25.example.tr/"].id)[0]
+    assert "page=25" in (provenance.api_url or "")  # the index page the host was seen on
+
+
+def test_commoncrawl_an_empty_page_does_not_end_the_reading(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    cc_collection(web)
+    pages: list[str] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("showNumPages") == "true":
+            return cc_pages(3)
+        page = request.url.params["page"]
+        pages.append(page)
+        if page == "1":  # none of its captures passes the filters
+            return httpx.Response(404, json={"message": "No Captures found for: example.tr"})
+        return httpx.Response(200, text=cc_lines(f"h{page}.example.tr", 3))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.example.tr"], "language": "tr"})
+    assert pages == ["1", "0", "2"]
+    assert set(by_uri(pipeline)) == {"https://h0.example.tr/", "https://h2.example.tr/"}
+    assert not stats["errors"]
+
+
+def test_commoncrawl_reads_a_pattern_up_to_its_record_budget(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    cc_collection(web)
+    asked: list[tuple[str, str]] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("showNumPages") == "true":
+            return cc_pages(10)
+        page, limit = request.url.params["page"], request.url.params["limit"]
+        asked.append((page, limit))
+        return httpx.Response(200, text=cc_lines(f"h{page}.example.tr", min(5, int(limit))))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    params = {"patterns": ["*.example.tr"], "language": "tr", "records_per_pattern": 8}
+    pipeline, _stats = discover(make_pipeline, "commoncrawl", params)
+    assert asked == [("5", "8"), ("2", "3")]
+    assert set(by_uri(pipeline)) == {"https://h5.example.tr/", "https://h2.example.tr/"}
+
+
 def test_commoncrawl_goes_on_when_a_pattern_fails(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
-    web.add("index.commoncrawl.org", "/collinfo.json", json_response([{"id": "CC-MAIN-2026-40"}]))
+    cc_collection(web)
     asked: list[str] = []
 
     def cdx(request: httpx.Request) -> httpx.Response:
-        pattern = request.url.params["url"]
-        asked.append(pattern)
-        if pattern != "*.ok.tr":  # the index server is overloaded
-            return httpx.Response(
-                504, text="<title>504 Gateway Time-out</title>", headers={"content-type": "text/html"}
-            )
-        record = {"status": "200", "mime": "text/html", "languages": "tur", "timestamp": "20261001000000"}
-        lines = [json.dumps({**record, "url": f"https://a.ok.tr/p{i}"}) for i in range(5)]
-        return httpx.Response(200, text="\n".join(lines))
+        if request.url.params.get("showNumPages") == "true":
+            pattern = request.url.params["url"]
+            asked.append(pattern)
+            return cc_pages(1) if pattern == "*.ok.tr" else cc_gateway_timeout()  # the index server is overloaded
+        return httpx.Response(200, text=cc_lines("a.ok.tr", 5))
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     params = {"patterns": ["*.down.tr", "*.ok.tr", "*.x.tr", "*.y.tr", "*.z.tr"], "language": "tr"}
     pipeline, stats = discover(make_pipeline, "commoncrawl", params)
     assert list(by_uri(pipeline)) == ["https://a.ok.tr/"]  # found although the first pattern failed
     assert asked == ["*.down.tr", "*.ok.tr", "*.x.tr", "*.y.tr"]  # two failures in a row: the rest is not asked
-    first, *_, last = stats["errors"]
-    assert first.startswith("under_test: *.down.tr: https://index.commoncrawl.org/")
-    assert first.endswith("HTTP 504")
-    assert last == "under_test: not queried after two failures in a row: *.z.tr"
-    assert len(stats["errors"]) == 4
+    assert stats["errors"] == [
+        "under_test: *.down.tr: number of index pages: HTTP 504",
+        "under_test: *.x.tr: number of index pages: HTTP 504",
+        "under_test: *.y.tr: number of index pages: HTTP 504",
+        "under_test: not queried after two failures in a row: *.z.tr",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failing", "errors"),
+    [
+        # Spread over 5 pages, they are read in the order 2, 1, 4, 0, 3.
+        ({"1"}, []),  # one page not read: a warning, the discovery is done
+        ({"2", "4", "3"}, ["under_test: *.x.tr: 3 of 5 index pages not read (HTTP 504)"]),  # more than half
+    ],
+)
+def test_commoncrawl_skips_a_page_that_fails(
+    make_pipeline: Callable[..., Pipeline],
+    web: MockWeb,
+    caplog: pytest.LogCaptureFixture,
+    failing: set[str],
+    errors: list[str],
+) -> None:
+    cc_collection(web)
+    asked: list[str] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("showNumPages") == "true":
+            return cc_pages(5)
+        page = request.url.params["page"]
+        asked.append(page)
+        return cc_gateway_timeout() if page in failing else httpx.Response(200, text=cc_lines(f"h{page}.x.tr", 3))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    with caplog.at_level(logging.INFO):
+        pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
+    assert asked == ["2", "1", "4", "0", "3"]  # never two failures in a row: every page is asked
+    assert set(by_uri(pipeline)) == {f"https://h{page}.x.tr/" for page in set(asked) - failing}
+    assert stats["errors"] == errors
+    for page in failing:  # each named in a warning, pages counted from 1
+        assert f"under_test: *.x.tr: page {int(page) + 1} of 5: HTTP 504" in caplog.text
+    assert f"*.x.tr: {5 - len(failing)} of 5 index pages read, {3 * (5 - len(failing))} captures" in caplog.text
+    if not errors:
+        assert "*.x.tr: 1 of 5 index pages not read (HTTP 504), skipped" in caplog.text
+
+
+def test_commoncrawl_two_pages_failed_in_a_row_end_the_discovery(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, caplog: pytest.LogCaptureFixture
+) -> None:
+    cc_collection(web)
+    asked: list[tuple[str, str]] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if params.get("showNumPages") == "true":
+            return cc_pages(4)
+        asked.append((params["url"], params["page"]))
+        if params["page"] == "2":
+            raise httpx.ReadTimeout("no answer", request=request)
+        if params["page"] == "1":
+            return cc_gateway_timeout()
+        return httpx.Response(200, text=cc_lines(f"h{params['page']}.a.tr", 3))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    with caplog.at_level(logging.WARNING):
+        pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.a.tr", "*.b.tr"], "language": "tr"})
+    assert asked == [("*.a.tr", "2"), ("*.a.tr", "1")]
+    assert "*.a.tr: page 3 of 4: no answer in 60 s" in caplog.text
+    assert "*.a.tr: page 2 of 4: HTTP 504" in caplog.text
+    assert stats["errors"] == [  # an error: the discovery is to be done again
+        "under_test: *.a.tr: 4 of 4 index pages not read (HTTP 504)",
+        "under_test: not queried after two failures in a row: *.b.tr",
+    ]
+    assert not by_uri(pipeline)
+
+
+@pytest.mark.parametrize("answer", [cc_pages(0), httpx.Response(404, json={"message": "No Captures found for: x.tr"})])
+def test_commoncrawl_a_pattern_without_captures_is_no_error(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, answer: httpx.Response
+) -> None:
+    cc_collection(web)
+    asked: list[str] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url.params))
+        return answer
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
+    assert len(asked) == 1  # no page is asked
+    assert not stats["errors"]
+    assert not by_uri(pipeline)
 
 
 def test_wikidata(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
