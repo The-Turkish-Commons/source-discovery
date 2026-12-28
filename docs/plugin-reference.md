@@ -41,12 +41,13 @@ Queries the Common Crawl CDX index and emits hosts (or URLs).
 | `collection` | str | `"latest"` | Index id such as CC-MAIN-2025-08, or 'latest'. |
 | `index_server` | str | `"https://index.commoncrawl.org"` |  |
 | `language` | str \| null | `null` | Keep captures whose detected languages include this. |
-| `filters` | list[str] | `["=status:200", "~mime:html"]` |  |
-| `records_per_pattern` | int | `5000` | Most captures read per pattern. |
-| `max_pages` | int | `10` | Most index pages read per pattern (a page holds some 3,000 captures), spread over all of them. |
+| `filters` | list[str] | `["=status:200", "~mime:html"]` | Captures kept, in the CDX filter syntax [!][=\|~]field:value; applied to the captures read, not sent to the index. |
+| `records_per_pattern` | int | `5000` | Most captures kept per pattern. |
+| `max_pages` | int | `10` | Most index pages read per pattern (a page holds thousands of captures), spread over all of them. |
 | `min_pages_per_host` | int | `3` |  |
 | `emit` | str | `"host"` |  |
 | `timeout` | float | `60.0` | Seconds to wait for one answer (in place of http.timeout): the index server is slow and its gateway gives up after 30 s, which should be seen rather than taken for no answer. |
+| `retry_wait` | float | `30.0` | Seconds to wait before the pages that failed are asked again, once, after the others. |
 
 ### `dataset_search`
 
