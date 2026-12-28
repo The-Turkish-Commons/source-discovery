@@ -116,6 +116,9 @@ All notable changes to this project are documented here. The format follows
   had been started with another `--target`. The collector now keeps the `--target` of its
   last start in the workspace, and `--status` and `--export-only` count against it unless
   given one of their own.
+* `dataset_scan` said nothing while it read the files of a large split (half an hour or
+  more for 3 GB on a small server): it now logs a line for each file read, with the
+  megabytes read of the budget, the rows, the matching rows and the sites so far.
 
 * The Common Crawl discoverer found nothing: it read the index pages of `*.gov.tr` and
   counted 0 captures. Asked for a page with `filter` parameters, the index answers "No

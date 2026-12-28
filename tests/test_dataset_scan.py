@@ -148,6 +148,7 @@ def test_dataset_scan_passes_over_a_file_too_large_and_one_that_fails(
     assert "0001.parquet passed over" in caplog.text
     assert "0002.parquet not read: HTTP 500" in caplog.text
     assert "1 of 3 files read" in caplog.text
+    assert "file 1 read (" in caplog.text  # a line for each file read
 
 
 def test_dataset_scan_finds_the_columns_by_themselves(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
