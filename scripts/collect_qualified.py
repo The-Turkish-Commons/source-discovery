@@ -83,6 +83,8 @@ EXIT_INTERRUPTED = 130
 EXIT_TERMINATED = 143
 
 STATE_FILE = "collect-state.json"
+#: Sources wanted when --target is given neither now nor at an earlier start in the workspace.
+DEFAULT_TARGET = 1000
 LOCK_FILE = "collect.lock"
 #: Waits (seconds) when a round could reach almost none of its sources; then the run stops.
 OUTAGE_PAUSES = (300, 900, 1800, 3600)
@@ -971,6 +973,10 @@ class Collector:
         return EXIT_OK
 
     def run(self) -> int:
+        state = self._state()
+        if state.get("target") != self.settings.target:
+            state["target"] = self.settings.target  # --status and --export-only count against it later
+            self._save_state(state)
         code = self.guarded(self.collect)
         written = self.export()
         if written is None and code in (EXIT_OK, EXIT_SHORT):
@@ -990,7 +996,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("-p", "--profile", default=os.environ.get("SD_PROFILE"), help="profil adı veya yolu")
     parser.add_argument("-w", "--workspace", default=os.environ.get("SD_WORKSPACE"), help="çalışma alanı dizini")
     parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
-    parser.add_argument("--target", type=int, default=1000, help="koşullara uyması istenen kaynak sayısı (1000)")
+    parser.add_argument(
+        "--target",
+        type=int,
+        default=None,
+        help=f"koşullara uyması istenen kaynak sayısı (verilmezse bu çalışma alanında son verilen, o da yoksa "
+        f"{DEFAULT_TARGET})",
+    )
     parser.add_argument("--out", help="listelerin yazılacağı dizin (<çalışma alanı>/collected)")
     parser.add_argument("--wave", action="append", metavar="A,B", help="bir dalganın keşifçileri (tekrarlanabilir)")
     parser.add_argument("--gate", action="append", metavar="CRITERION", help="uyulacak koşul (varsayılan: gate'ler)")
@@ -1110,6 +1122,16 @@ def judging_key(loaded: Any, package: Path | None = None) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def saved_target(workspace: Path) -> int | None:
+    """The --target of the last start in *workspace*, so that --status counts against it too."""
+    try:
+        data = json.loads((workspace / STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    target = data.get("target") if isinstance(data, dict) else None
+    return target if isinstance(target, int) and not isinstance(target, bool) and target > 0 else None
+
+
 def build_settings(args: argparse.Namespace) -> Settings:
     loaded = load_profile(args.profile, overrides=args.overrides)
     profile = loaded.profile
@@ -1134,7 +1156,7 @@ def build_settings(args: argparse.Namespace) -> Settings:
         workspace=workspace,
         out_dir=Path(args.out).expanduser().resolve() if args.out else workspace / "collected",
         gates=gates,
-        target=args.target,
+        target=args.target or saved_target(workspace) or DEFAULT_TARGET,
         waves=waves,
         batch=args.batch or profile.verification.max_sources,
         profile_name=profile.name,
