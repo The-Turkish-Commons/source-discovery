@@ -74,9 +74,9 @@ discovery:
       params: {max_bytes: 3000000000, max_results: 5000}
     - id: wikidata_public_bodies
       params: {limit: 5000}
-    # The Common Crawl index is read a page at a time (some 3,000 captures, some 25-30 s an answer,
-    # and often a 504 that has the page asked again): 15 pages spread over the index of each
-    # pattern, an hour or two for the six patterns.
+    # The Common Crawl index is read from its files on data.commoncrawl.org, a block of some 3,000
+    # captures at a time: 15 blocks spread over the index of each pattern, some 4 minutes for the
+    # six patterns (2026-12-28: 90 of 90 blocks read, 2,083 sites).
     - id: commoncrawl_tr
       params: {max_pages: 15, records_per_pattern: 45000}
     # A licence stated by the uploader of an Internet Archive item has a confidence of at most
