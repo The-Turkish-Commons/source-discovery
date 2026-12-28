@@ -49,6 +49,24 @@ Queries the Common Crawl CDX index and emits hosts (or URLs).
 | `timeout` | float | `60.0` | Seconds to wait for one answer (in place of http.timeout): the index server is slow and its gateway gives up after 30 s, which should be seen rather than taken for no answer. |
 | `retry_wait` | float | `30.0` | Seconds to wait before the pages that failed are asked again, once, after the others. |
 
+### `dataset_scan`
+
+Reads Parquet files of datasets and emits the websites of the rows that contain given phrases.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `datasets` | list[ScanTarget] | **required** | The dataset splits read. |
+| `queries` | list[str] | **required** | Phrases looked for in the text of each row. |
+| `max_bytes` | int | `1000000000` | Bytes of Parquet files read per split at most, spread over its files. |
+| `max_file_bytes` | int | `600000000` | A file larger than this is passed over (it would take too long). |
+| `min_pages` | int | `1` | Matching pages a site needs to be emitted. |
+| `max_results` | int | `1000` |  |
+| `exclude_hosts` | list[str] | `[]` | Hosts whose pages are left out (platforms where many authors share one host), e.g. 'tumblr.com'. |
+| `hub` | str | `"https://huggingface.co"` | The Hugging Face Hub. |
+| `timeout` | float | `120.0` | Seconds to wait for one answer (one range of a file). |
+| `token_env` | str \| null | `"HF_TOKEN"` | Environment variable holding an optional Hugging Face token (gated datasets). |
+| `tmp_dir` | str \| null | `null` | Where files are downloaded while read (the system's). |
+
 ### `dataset_search`
 
 Searches the rows of datasets (Hugging Face Dataset Viewer) and emits the websites of the matching pages.

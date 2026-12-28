@@ -135,6 +135,7 @@ def write_profile(directory: Path, wave_a: Sequence[str], wave_b: Sequence[str])
         "ibb_open_data",
         "dergipark_oai",
         "corpus_search_tr",
+        "corpus_scan_tr",
         "outlinks",
     ]
     profile = {
@@ -777,7 +778,7 @@ def test_the_profile_gives_the_conditions_and_the_waves(tmp_path: Path) -> None:
             "doaj_turkish",
             "hf_turkish",
             "hf_multilingual",
-            "corpus_search_tr",
+            "corpus_scan_tr",
         ],
         ["wikidata_public_bodies", "commoncrawl_tr"],
         ["outlinks"],

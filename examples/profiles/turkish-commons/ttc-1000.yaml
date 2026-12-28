@@ -35,7 +35,7 @@ vars:
   #   2. websites of public bodies: seldom under an open licence, but many of them;
   #   3. links from the best sources found so far.
   collect_waves:
-    - [seeds, ibb_open_data, zenodo_turkish, doaj_turkish, hf_turkish, hf_multilingual, corpus_search_tr]
+    - [seeds, ibb_open_data, zenodo_turkish, doaj_turkish, hf_turkish, hf_multilingual, corpus_scan_tr]
     - [wikidata_public_bodies, commoncrawl_tr]
     - [outlinks]
 
@@ -59,12 +59,18 @@ discovery:
     - id: ibb_open_data
       params: {max_results: 2000}
     # Deeper in each search: the next 100 rows are read while the last ones still held matches.
+    # (Disabled in profile.yaml: the Dataset Viewer's search answers "index loading"; see there.)
     - id: corpus_search_tr
       params: {max_results: 3000, rows_per_query: 400}
+    # More of each corpus: 3 GB per split, some 45 minutes for the three on a small server
+    # (download and reading; some 70 matching rows per GB of mogan-turkish-web).
+    - id: corpus_scan_tr
+      params: {max_bytes: 3000000000, max_results: 5000}
     - id: wikidata_public_bodies
       params: {limit: 5000}
-    # The Common Crawl index is read a page at a time (some 3,000 captures, some 25 s an answer):
-    # 15 pages spread over the index of each pattern, at most some 45 minutes for the six patterns.
+    # The Common Crawl index is read a page at a time (some 3,000 captures, some 25-30 s an answer,
+    # and often a 504 that has the page asked again): 15 pages spread over the index of each
+    # pattern, an hour or two for the six patterns.
     - id: commoncrawl_tr
       params: {max_pages: 15, records_per_pattern: 45000}
     # A licence stated by the uploader of an Internet Archive item has a confidence of at most
