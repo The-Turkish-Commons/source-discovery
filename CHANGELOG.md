@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+* The Turkish Commons profile adds `ttc-policy.yaml`, a bulk run under TTC's own content
+  policy: it counts only per-document sources TTC can take as they are. The licence must be
+  CC0 1.0, CC BY or CC BY-SA 2.0 to 4.0 (other open licences go to review); datasets go to
+  review (TTC takes a dataset's texts only where they are the uploader's own), and so do
+  websites (a web domain enters TTC only after the owner's review; a journal found in DOAJ
+  counts), sources TTC already takes and journals hosted on DergiPark. It discovers open
+  Turkish publications on Zenodo under those licences only (`zenodo_ttc_publications`, some
+  13,000 records on 2026-12-28, most viewed first) and Turkish journals in DOAJ, and switches
+  every other discoverer off. Of the 1,500 sources `ttc-1000.yaml` collected, some 75 fitted
+  TTC's policy.
+
 * A `dataset_scan` discoverer finds websites in the rows of datasets by reading their
   Parquet files from the Hugging Face Hub: it looks for a list of phrases in the text of
   each row and emits the sites of the matching pages, those with the most first, like
