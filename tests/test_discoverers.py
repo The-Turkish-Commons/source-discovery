@@ -91,7 +91,9 @@ def test_commoncrawl(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> No
         return httpx.Response(200, text="\n".join(lines) + "\nnot json\n")
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
-    pipeline, _stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.example.tr"], "language": "tr"})
+    pipeline, _stats = discover(
+        make_pipeline, "commoncrawl", {"source": "index", "patterns": ["*.example.tr"], "language": "tr"}
+    )
     # c.example.tr: 2 HTML pages only, the 404 and the image do not pass the filters (min_pages_per_host 3)
     assert list(by_uri(pipeline)) == ["https://a.example.tr/"]
     source = by_uri(pipeline)["https://a.example.tr/"]
@@ -128,7 +130,7 @@ def test_commoncrawl_finds_hosts_where_the_index_rejects_filtered_pages(
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     params = {"patterns": ["*.gov.tr"], "language": "tr", "max_pages": 15, "min_pages_per_host": 3}
     with caplog.at_level(logging.INFO):
-        pipeline, stats = discover(make_pipeline, "commoncrawl", params)
+        pipeline, stats = discover(make_pipeline, "commoncrawl", {"source": "index", **params})
     assert len(by_uri(pipeline)) == 15
     assert not stats["errors"]
     assert "*.gov.tr: 15 of 15 index pages read (spread over 105), 60 captures, 60 kept" in caplog.text
@@ -147,7 +149,9 @@ def test_commoncrawl_says_when_no_capture_passes_the_filters(
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     with caplog.at_level(logging.INFO):
-        pipeline, _stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
+        pipeline, _stats = discover(
+            make_pipeline, "commoncrawl", {"source": "index", "patterns": ["*.x.tr"], "language": "tr"}
+        )
     assert not by_uri(pipeline)
     assert "*.x.tr: none of the 1 captures read passes the filters (=status:200, ~mime:html)" in caplog.text
 
@@ -199,7 +203,7 @@ def test_commoncrawl_reads_pages_spread_over_the_whole_index(
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     params = {"patterns": ["*.example.tr"], "language": "tr", "max_pages": 4}
-    pipeline, _stats = discover(make_pipeline, "commoncrawl", params)
+    pipeline, _stats = discover(make_pipeline, "commoncrawl", {"source": "index", **params})
     assert pages == ["50", "25", "75", "0"]  # the middle first: any first part of the reading is spread too
     sources = by_uri(pipeline)
     assert set(sources) == {f"https://h{page}.example.tr/" for page in pages}
@@ -223,7 +227,9 @@ def test_commoncrawl_an_empty_page_does_not_end_the_reading(
         return httpx.Response(200, text=cc_lines(f"h{page}.example.tr", 3))
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
-    pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.example.tr"], "language": "tr"})
+    pipeline, stats = discover(
+        make_pipeline, "commoncrawl", {"source": "index", "patterns": ["*.example.tr"], "language": "tr"}
+    )
     assert pages == ["1", "0", "2", "1"]
     assert set(by_uri(pipeline)) == {"https://h0.example.tr/", "https://h2.example.tr/"}
     assert not stats["errors"]
@@ -244,7 +250,7 @@ def test_commoncrawl_reads_a_pattern_up_to_its_record_budget(
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     params = {"patterns": ["*.example.tr"], "language": "tr", "records_per_pattern": 8}
-    pipeline, _stats = discover(make_pipeline, "commoncrawl", params)
+    pipeline, _stats = discover(make_pipeline, "commoncrawl", {"source": "index", **params})
     assert asked == ["5", "2"]  # 5 captures kept on the first page, 3 of the second reach the budget
     sources = by_uri(pipeline)
     assert set(sources) == {"https://h5.example.tr/", "https://h2.example.tr/"}
@@ -264,7 +270,7 @@ def test_commoncrawl_goes_on_when_a_pattern_fails(make_pipeline: Callable[..., P
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     params = {"patterns": ["*.down.tr", "*.ok.tr", "*.x.tr", "*.y.tr", "*.z.tr"], "language": "tr"}
-    pipeline, stats = discover(make_pipeline, "commoncrawl", params)
+    pipeline, stats = discover(make_pipeline, "commoncrawl", {"source": "index", **params})
     assert list(by_uri(pipeline)) == ["https://a.ok.tr/"]  # found although the first pattern failed
     assert asked == ["*.down.tr", "*.ok.tr", "*.x.tr", "*.y.tr"]  # two failures in a row: the rest is not asked
     assert stats["errors"] == [
@@ -302,7 +308,9 @@ def test_commoncrawl_skips_a_page_that_fails_twice(
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     with caplog.at_level(logging.INFO):
-        pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
+        pipeline, stats = discover(
+            make_pipeline, "commoncrawl", {"source": "index", "patterns": ["*.x.tr"], "language": "tr"}
+        )
     first = ["2", "1", "4", "0", "3"]
     assert asked == first + [page for page in first if page in failing]  # each failed page asked again once
     assert set(by_uri(pipeline)) == {f"https://h{page}.x.tr/" for page in set(first) - failing}
@@ -344,7 +352,9 @@ def test_commoncrawl_reads_a_page_that_fails_once_when_asked_again(
         return httpx.Response(200, text=cc_lines(f"h{page}.x.tr", 3))
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
-    pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
+    pipeline, stats = discover(
+        make_pipeline, "commoncrawl", {"source": "index", "patterns": ["*.x.tr"], "language": "tr"}
+    )
     assert asked == ["1", "0", "2", "1"]
     assert set(by_uri(pipeline)) == {f"https://h{page}.x.tr/" for page in "012"}
     assert not stats["errors"]
@@ -369,7 +379,9 @@ def test_commoncrawl_a_pattern_whose_pages_keep_failing_does_not_stop_the_next(
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     with caplog.at_level(logging.WARNING):
-        pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.a.tr", "*.b.tr"], "language": "tr"})
+        pipeline, stats = discover(
+            make_pipeline, "commoncrawl", {"source": "index", "patterns": ["*.a.tr", "*.b.tr"], "language": "tr"}
+        )
     # *.a.tr: three pages failed in a row, its reading stops; *.b.tr is read all the same.
     assert asked[:3] == [("*.a.tr", "2"), ("*.a.tr", "1"), ("*.a.tr", "3")]
     assert [page for pattern, page in asked if pattern == "*.b.tr"] == ["2", "1", "3", "0"]
@@ -393,7 +405,7 @@ def test_commoncrawl_two_patterns_down_in_a_row_end_the_discovery(
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     params = {"patterns": ["*.a.tr", "*.b.tr", "*.c.tr"], "language": "tr"}
-    pipeline, stats = discover(make_pipeline, "commoncrawl", params)
+    pipeline, stats = discover(make_pipeline, "commoncrawl", {"source": "index", **params})
     assert asked == ["*.a.tr", "*.b.tr"]
     assert stats["errors"] == [
         "under_test: *.a.tr: 4 of 4 index pages not read (HTTP 504)",
@@ -415,7 +427,9 @@ def test_commoncrawl_a_pattern_without_captures_is_no_error(
         return answer
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
-    pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
+    pipeline, stats = discover(
+        make_pipeline, "commoncrawl", {"source": "index", "patterns": ["*.x.tr"], "language": "tr"}
+    )
     assert len(asked) == 1  # no page is asked
     assert not stats["errors"]
     assert not by_uri(pipeline)

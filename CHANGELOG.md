@@ -112,6 +112,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* The Common Crawl discoverer read nothing from the server of the bulk run: the index server
+  answered 504 to three pages in a row and the whole pattern was given up. It now reads the
+  index files themselves from `data.commoncrawl.org` (`source: files`, the default): the
+  blocks of a pattern's captures are found in the collection's `cluster.idx`, searched by range
+  requests, and each block is read by a range request and decompressed. The six patterns of
+  the Turkish Commons profile took some four minutes in a trial, 90 of 90 blocks read, 2,083
+  sites. `source: index` asks the index server as before. With `files` a pattern is
+  `*.domain`, `domain` or `domain/*`.
+
 * The bulk Turkish Commons profile (`ttc-1000.yaml`) no longer asks the Istanbul
   Metropolitan Municipality's portal: `data.ibb.gov.tr` did not answer from the server of
   the bulk run (no connection within 60 s), and each start waited for it and counted it as

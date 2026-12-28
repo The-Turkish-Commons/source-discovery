@@ -30,7 +30,7 @@ for a profile of your own.
 | `doaj_turkish` | open-access journals that publish in Turkish (DOAJ) |
 | `archive_turkish` | Turkish texts and collections on the Internet Archive whose uploader states a licence |
 | `wikidata_public_bodies` | official websites of Turkish government agencies, universities, libraries and museums (Wikidata) |
-| `commoncrawl_tr` | hosts under `gov.tr`, `edu.tr`, `bel.tr`, `org.tr`, `k12.tr`, `av.tr` with Turkish pages in the latest Common Crawl index |
+| `commoncrawl_tr` | hosts under `gov.tr`, `edu.tr`, `bel.tr`, `org.tr`, `k12.tr`, `av.tr` with Turkish pages in the latest Common Crawl index, read from its files on `data.commoncrawl.org` |
 | `ibb_open_data` | datasets of the Istanbul Metropolitan Municipality CKAN portal |
 | `corpus_scan_tr` | websites whose pages state an open licence, found in the rows of Turkish web corpora read from their Parquet files on the Hugging Face Hub: 58 phrases such as *Creative Commons Atıf 4.0 Uluslararası Lisansı* or *kaynak gösterilmek kaydıyla serbestçe*, looked for in samples of mogan-turkish-web, FineWeb-2 and HPLT 2.0 spread over their files (needs `pyarrow`: `pip install 'source-discovery[parquet]'`, included in `[all]`) |
 | `corpus_search_tr` | the same phrases searched through the Hugging Face Dataset Viewer (disabled: late in 2026 its search answered "the dataset index is loading" for these corpora) |
