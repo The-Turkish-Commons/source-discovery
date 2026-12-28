@@ -319,6 +319,19 @@ def test_goes_on_with_the_next_wave_and_keeps_the_best_in_the_list(rig: Callable
     assert len(read_csv(r.out / "qualified.csv")) == 4
 
 
+def test_status_counts_against_the_target_of_the_last_start(
+    rig: Callable[..., Rig], capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = rig()
+    assert cq.main(r.argv("--status")) == cq.EXIT_SHORT  # no catalog yet
+    r.collector("--target", "3").run()
+    capsys.readouterr()
+    assert cq.main(r.argv("--status")) == cq.EXIT_OK
+    assert "/3 " in capsys.readouterr().out  # the --target of the run, not the default 1000
+    assert cq.main(r.argv("--status", "--target", "10")) == cq.EXIT_SHORT
+    assert "/10 " in capsys.readouterr().out
+
+
 def test_lists_describe_every_source(rig: Callable[..., Rig]) -> None:
     r = rig()
     r.collector("--target", "10").run()

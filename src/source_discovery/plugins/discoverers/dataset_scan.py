@@ -233,6 +233,18 @@ class DatasetScanDiscoverer(Discoverer):
                 for page, phrase, text in self._matches(ctx, label, target, path, keys, split):
                     self._record(sites, page, phrase, text, label)
                 split.read += 1
+                # A file takes a minute or more to download and read: each says how far the reading is.
+                ctx.log.info(
+                    "discoverer %s: %s: file %d read (%.0f of %.0f MB), %d rows, %d matching, %d sites so far",
+                    ctx.discoverer_id,
+                    label,
+                    split.read,
+                    split.bytes / 1e6,
+                    budget / 1e6,
+                    split.rows,
+                    split.matches,
+                    len(sites),
+                )
             except Exception as exc:  # a damaged or unexpected file: pyarrow raises many kinds
                 split.failed += 1
                 ctx.log.warning("discoverer %s: %s: %s not read: %s", ctx.discoverer_id, label, url, exc)
