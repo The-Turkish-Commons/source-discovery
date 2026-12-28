@@ -84,7 +84,8 @@ Açmak için `--set discovery.discoverers.corpus_search_tr.enabled=true`.
    `vars.collect_waves` sırasıyla şunlardır:
    1. `seeds`, `zenodo_turkish`, `doaj_turkish`, `hf_turkish`,
       `hf_multilingual`, `hf_turkish_tur`, `hf_multilingual_tur` (yalnız üç harfli
-      `language:tur` etiketli veri setleri), `corpus_scan_tr`: açık platformlardaki kayıtlar ve lisansını
+      `language:tur` etiketli veri setleri), `zenodo_turkish_pub` (Zenodo'daki açık
+      erişimli Türkçe yayınlar; her kayıt bir kaynak), `corpus_scan_tr`: açık platformlardaki kayıtlar ve lisansını
       belirten siteler (koşullara uyma olasılığı en yüksek olanlar; yukarıdaki
       "Derlemlerde arama" bölümü);
    2. `wikidata_public_bodies`, `commoncrawl_tr`: kamu kurumlarının siteleri (açık
