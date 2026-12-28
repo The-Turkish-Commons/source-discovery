@@ -56,7 +56,13 @@ discovery:
       params: {max_results: 2000}
     - id: doaj_turkish
       params: {max_results: 1000}
+    # The Istanbul Metropolitan Municipality's portal (data.ibb.gov.tr) did not answer from the
+    # server of the bulk run (no connection within 60 s, 2026-12-28), nor from a second machine
+    # abroad: each start waited for it and counted it as failed. Its datasets found before stay in
+    # the catalog. Enable it where the portal answers:
+    #   --set discovery.discoverers.ibb_open_data.enabled=true
     - id: ibb_open_data
+      enabled: false
       params: {max_results: 2000}
     # Deeper in each search: the next 100 rows are read while the last ones still held matches.
     # (Disabled in profile.yaml: the Dataset Viewer's search answers "index loading"; see there.)

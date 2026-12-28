@@ -82,7 +82,7 @@ Açmak için `--set discovery.discoverers.corpus_search_tr.enabled=true`.
 
 1. Bir *dalganın* keşifçilerini çalıştırır. Dalgalar, `ttc-1000.yaml` içindeki
    `vars.collect_waves` sırasıyla şunlardır:
-   1. `seeds`, `ibb_open_data`, `zenodo_turkish`, `doaj_turkish`, `hf_turkish`,
+   1. `seeds`, `zenodo_turkish`, `doaj_turkish`, `hf_turkish`,
       `hf_multilingual`, `corpus_scan_tr`: açık platformlardaki kayıtlar ve lisansını
       belirten siteler (koşullara uyma olasılığı en yüksek olanlar; yukarıdaki
       "Derlemlerde arama" bölümü);
