@@ -88,6 +88,26 @@ discovery:
         exclude_modalities: *non_text
         exclude_tasks: *non_text_tasks
         max_results: 150
+    # The same for datasets tagged with the three-letter code (language:tur) alone: 236 of the 251
+    # so tagged on 2026-12-28 carry no language:tr, so the two searches above never list them.
+    - id: hf_turkish_tur
+      plugin: huggingface
+      params:
+        repo_type: datasets
+        filters: ["language:tur"]
+        max_languages: 3
+        exclude_modalities: *non_text
+        exclude_tasks: *non_text_tasks
+        max_results: 1000
+    - id: hf_multilingual_tur
+      plugin: huggingface
+      params:
+        repo_type: datasets
+        filters: ["language:tur"]
+        min_languages: 4
+        exclude_modalities: *non_text
+        exclude_tasks: *non_text_tasks
+        max_results: 150
     - id: zenodo_turkish
       plugin: zenodo
       params:

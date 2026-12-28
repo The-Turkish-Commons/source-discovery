@@ -26,6 +26,7 @@ for a profile of your own.
 | `seeds` | the sites in `seeds.txt` (Vikipedi and sister projects, DergiPark, İBB open data, legislation portals, TDK …) |
 | `hf_turkish` | Hugging Face datasets tagged `language:tr` and at most two other languages (speech and image datasets are skipped) |
 | `hf_multilingual` | Hugging Face datasets in four or more languages including Turkish (capped at 150): only their Turkish part counts |
+| `hf_turkish_tur`, `hf_multilingual_tur` | the same two searches for datasets tagged `language:tur` (the three-letter code) without `language:tr` |
 | `zenodo_turkish` | open Zenodo datasets in Turkish (set `ZENODO_TOKEN` for higher rate limits; optional) |
 | `doaj_turkish` | open-access journals that publish in Turkish (DOAJ) |
 | `archive_turkish` | Turkish texts and collections on the Internet Archive whose uploader states a licence |

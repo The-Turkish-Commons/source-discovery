@@ -89,6 +89,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+* The Turkish Commons profile adds `hf_turkish_tur` and `hf_multilingual_tur`: the two
+  Hugging Face searches again for datasets tagged with the three-letter code `language:tur`
+  alone (236 of the 251 so tagged on 2026-12-28 carry no `language:tr`, so the searches by
+  `language:tr` never listed them). `ttc-1000.yaml` uses them in its first wave.
+
 * The `license` criterion (1.2.0) no longer passes a licence found only in the main text
   of a page: a licence named in running text is as often that of a quoted work, a photo or
   the data a dataset was made from as the source's own. It gives `on_review` (a warning)
