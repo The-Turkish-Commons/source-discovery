@@ -786,7 +786,6 @@ def test_the_profile_gives_the_conditions_and_the_waves(tmp_path: Path) -> None:
     assert settings.waves == [
         [
             "seeds",
-            "ibb_open_data",
             "zenodo_turkish",
             "doaj_turkish",
             "hf_turkish",
