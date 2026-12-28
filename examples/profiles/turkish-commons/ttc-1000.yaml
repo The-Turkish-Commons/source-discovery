@@ -35,7 +35,8 @@ vars:
   #   2. websites of public bodies: seldom under an open licence, but many of them;
   #   3. links from the best sources found so far.
   collect_waves:
-    - [seeds, ibb_open_data, zenodo_turkish, doaj_turkish, hf_turkish, hf_multilingual, corpus_scan_tr]
+    - [seeds, ibb_open_data, zenodo_turkish, doaj_turkish, hf_turkish, hf_multilingual, hf_turkish_tur,
+       hf_multilingual_tur, corpus_scan_tr]
     - [wikidata_public_bodies, commoncrawl_tr]
     - [outlinks]
 
@@ -51,6 +52,10 @@ discovery:
     - id: hf_turkish
       params: {max_results: 6000}
     - id: hf_multilingual
+      params: {max_results: 2000}
+    - id: hf_turkish_tur
+      params: {max_results: 2000}
+    - id: hf_multilingual_tur
       params: {max_results: 2000}
     - id: zenodo_turkish
       params: {max_results: 2000}
