@@ -69,6 +69,8 @@ All notable changes to this project are documented here. The format follows
   `Fetcher.fetch(..., timeout=…)`), and a discoverer can ask again whatever the run was
   answered before (`DiscoveryContext.get(..., use_cache=False)`). `advertised_wait()`
   reads the wait an answer asks for (`Retry-After`, or the reset of a `RateLimit` header).
+  `DiscoveryContext.skipped()` records a failed part the discovery can do without: a
+  warning rather than an error, which still counts toward two failures in a row.
 
 ### Changed
 
@@ -86,6 +88,12 @@ All notable changes to this project are documented here. The format follows
   compilation, gets `warn` from the licence criterion instead of `pass`. Where the
   contents are facts rather than works (open data tables), set the criterion's
   `on_contents_not_covered: pass`.
+* The Common Crawl discoverer reads up to `max_pages` (now 10) pages of a pattern's index,
+  spread over all of them, the middle one first, instead of its first captures. The index
+  is in the alphabetical order of host names, so its first captures were those of the
+  hosts whose names come first. `records_per_pattern` counts the captures over all the
+  pages read. Each host found names the index page it was first seen on as its
+  provenance.
 
 ### Fixed
 
@@ -100,6 +108,16 @@ All notable changes to this project are documented here. The format follows
   failed. The fetcher now keeps httpx away from `Location`, follows such a redirect as a
   browser does, and reports a URL httpx will not send as an `invalid_url` error. A bulk run
   of the Turkish Commons profile found it on `www.saglik.gov.tr`.
+* The Common Crawl discoverer was never answered. It asked the index for thousands of
+  captures at once and waited 20 s (`http.timeout`), while the index server takes some
+  25 s for any answer and its gateway gives up after 30 s (HTTP 504). It now reads the
+  index a page at a time (`showNumPages`, then `page=N`, a block of some 3,000 captures),
+  waits up to `timeout` (a new parameter, 60 s) for each answer, and takes a page answered
+  404 (no capture on it passes the filters) for an empty page rather than for the end. A
+  page that fails is skipped with a warning. It is an error, which has the discovery done
+  again later, only when more than half of a pattern's pages were not read, or two
+  failures in a row have the server taken for down. A bulk run of the Turkish Commons
+  profile found it: every query of `commoncrawl_tr` timed out, on every try.
 * The Hugging Face discoverer stopped at the first dataset card with a count that is not a
   plain number (`num_examples: 1000+`): the datasets after it in the listing were never
   discovered. A count with a plus sign or thousands separators (`1000+`, `1,000`) is now

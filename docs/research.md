@@ -82,7 +82,7 @@ address or polite rate limits):
 
 | Service | API | Typical use |
 |---|---|---|
-| [Common Crawl](https://commoncrawl.org) URL index | pywb CDX server (`index.commoncrawl.org`); needs a URL pattern such as `*.gov.tr`; filter on `languages` (ISO 639-3, CLD2) | Find hosts in a TLD that serve a language |
+| [Common Crawl](https://commoncrawl.org) URL index | pywb CDX server (`index.commoncrawl.org`); needs a URL pattern such as `*.gov.tr`; filter on `languages` (ISO 639-3, CLD2); read a page at a time (`showNumPages`, then `page=N`): late in 2026 any answer took some 25 s and the gateway gave up after 30 s | Find hosts in a TLD that serve a language |
 | Wikidata | SPARQL (`query.wikidata.org`) | Websites by language, country, licence (`P856`, `P407`, `P275`) |
 | CKAN portals | Action API v3 (`/api/3/action/package_search`) | Open-data portals (e.g. municipal portals) |
 | Zenodo | REST (`/api/records`) | Openly licensed datasets |
