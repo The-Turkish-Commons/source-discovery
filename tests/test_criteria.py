@@ -132,6 +132,31 @@ class TestLicense:
         # A profile can go back to the old rule.
         assert evaluate("license", {"review_methods": []}, license=data).status == Status.PASS
 
+    def test_a_document_that_states_stricter_terms_is_a_review_case(self) -> None:
+        # A Zenodo record under CC BY whose PDF says CC BY-NC, or "Tüm hakları saklıdır" on its copyright page.
+        entry = license_entry("CC-BY-4.0", method="declared", confidence=0.85)
+        data = {"primary": entry, "candidates": [entry]}
+        for stated in ("CC-BY-NC-4.0", "LicenseRef-All-Rights-Reserved"):
+            line = {"id": stated, "family": license_entry(stated)["family"], "raw": "x", "file": "a.pdf"}
+            ctx = criterion_ctx(license=data, content={"licence_statements": [line]})
+            outcome = evaluate("license", ctx=ctx)
+            assert outcome.status == Status.WARN, stated
+            assert stated in outcome.message
+            assert outcome.details["document_licences"][0]["id"] == stated
+            assert evaluate("license", {"on_document_terms": "fail"}, ctx=ctx).status == Status.FAIL
+
+    def test_a_document_that_states_the_same_or_an_acceptable_licence_passes(self) -> None:
+        entry = license_entry("CC-BY-4.0", method="declared", confidence=0.85)
+        data = {"primary": entry, "candidates": [entry]}
+        for stated in ("CC-BY-3.0", "CC0-1.0", "CC-BY-SA-4.0"):  # same family, more open, acceptable copyleft
+            line = {"id": stated, "family": license_entry(stated)["family"], "raw": "x", "file": "a.pdf"}
+            ctx = criterion_ctx(license=data, content={"licence_statements": [line]})
+            assert evaluate("license", ctx=ctx).status == Status.PASS, stated
+        # Recorded where it is stricter, so that the stricter one can be applied.
+        line = {"id": "CC-BY-SA-4.0", "family": "copyleft", "raw": "x", "file": "a.pdf"}
+        outcome = evaluate("license", ctx=criterion_ctx(license=data, content={"licence_statements": [line]}))
+        assert outcome.details["document_licences"][0]["id"] == "CC-BY-SA-4.0"
+
     def test_declared_licence_can_be_ignored(self) -> None:
         entry = license_entry("CC-BY-4.0", method="declared", confidence=0.85)
         outcome = evaluate("license", {"use_declared": False}, license={"primary": entry, "candidates": [entry]})

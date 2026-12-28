@@ -57,6 +57,15 @@ class LicenseParams(Params):
             "platform's metadata are not affected). Read from the stored evidence, so rescore applies it."
         ),
     )
+    on_document_terms: Outcome = Field(
+        default="warn",
+        description=(
+            "When a document opened from the record states more restrictive terms than the licence "
+            'found for it (a PDF whose copyright page says "Tüm hakları saklıdır" or CC BY-NC, on a '
+            "record under CC BY), and those terms are not themselves acceptable. Read from the content "
+            "evidence (licence_statements); a stricter licence that is acceptable is recorded only."
+        ),
+    )
     use_declared: bool = True
     score: Literal["openness", "binary"] = "openness"
     exceptions: list[CriterionException] = Field(
@@ -73,7 +82,7 @@ class LicenseCriterion(Criterion):
     """Checks the primary licence against allowed/denied families and ids."""
 
     name: ClassVar[str] = "license"
-    version: ClassVar[str] = "1.2.0"
+    version: ClassVar[str] = "1.3.0"
     requires: ClassVar[tuple[str, ...]] = ("license",)
     Params = LicenseParams
     params: LicenseParams
@@ -193,6 +202,21 @@ class LicenseCriterion(Criterion):
                 evidence=cite,
                 message=f"{label} {uncovered['reason']}",
             )
+        stricter = self._document_terms(ctx, primary, definition)
+        if stricter:
+            details["document_licences"] = stricter
+            blocking = [s for s in stricter if not self._acceptable(s)]
+            if blocking and self.params.on_document_terms != "pass":
+                status = self.params.on_document_terms
+                named = ", ".join(sorted({s["id"] for s in blocking}))
+                return self.result(
+                    status,
+                    score=0.0 if status == "fail" else (None if status == "unknown" else score),
+                    confidence=confidence,
+                    details=details,
+                    evidence=cite + ctx.ids("content"),
+                    message=f"{label} for the record, but the document itself states {named}",
+                )
         if confidence < self.params.min_confidence:
             message = f"{label} found with low confidence ({primary.get('method')})"
             if primary.get("uploader_declared"):
@@ -242,6 +266,31 @@ class LicenseCriterion(Criterion):
             evidence=cite,
             message=f"{label} via {primary.get('method')}",
         )
+
+    def _acceptable(self, statement: dict[str, Any]) -> bool:
+        license_id, family = statement.get("id"), statement.get("family")
+        if license_id in self.params.denied or family in self.params.denied_families:
+            return False
+        return license_id in self.params.allowed or family in self.params.allowed_families
+
+    @staticmethod
+    def _document_terms(
+        ctx: CriterionContext, primary: dict[str, Any], definition: LicenseDef | None
+    ) -> list[dict[str, Any]]:
+        """Licence statements in the record's documents that are more restrictive than *primary*."""
+        statements = (ctx.data("content") or {}).get("licence_statements") or []
+        kb = ctx.knowledge.licenses
+        mine = kb.openness(definition)
+        stricter = []
+        for statement in statements:
+            if not isinstance(statement, dict) or statement.get("family") == primary.get("family"):
+                continue
+            other = kb.get(str(statement.get("id")))
+            if other is None or kb.openness(other) >= mine:
+                continue
+            keys = ("id", "family", "raw", "file", "excerpt")
+            stricter.append({k: statement.get(k) for k in keys if statement.get(k) is not None})
+        return stricter
 
     @staticmethod
     def _contents_not_covered(

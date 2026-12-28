@@ -100,6 +100,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+* A document can state other terms than its record. The `content` probe (1.1.0) now looks
+  for licence statements in the text of the documents it opens (PDF, Word … , not archives
+  or data files) and keeps them (`licence_statements`), and the `license` criterion (1.3.0)
+  compares them with the licence found for the record: where a document states more
+  restrictive terms that are not themselves acceptable ("Tüm hakları saklıdır", CC BY-NC on
+  a record under CC BY), the result is `on_document_terms` (a warning) and the statement is
+  kept in the details; a stricter licence that is acceptable is recorded only. Among 55 open
+  Turkish Zenodo publications sampled on 2026-12-28, 10 stated such terms in their PDF.
+  Sources verified before keep no such statements: verify them again to apply it.
+
 * The Turkish Commons profile adds `zenodo_turkish_pub`: open-access Zenodo publications in
   Turkish (15,140 on 2026-12-28: articles, papers, theses, books), each record one source
   whose licence comes from the record's own metadata, as for Zenodo datasets. `ttc-1000.yaml`
