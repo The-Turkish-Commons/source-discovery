@@ -726,6 +726,25 @@ def test_zenodo_record_of_documents(make_pipeline: Callable[..., Pipeline], web:
     )
 
 
+def test_a_document_that_states_stricter_terms_than_its_record(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    # The record says CC BY 4.0; the copyright page of its PDF says CC BY-NC 4.0, as some journals' do.
+    notice = "Telif Hakki ve Lisans: Bu makale CC BY-NC 4.0 lisansi altinda yayimlanmistir."
+    report = docfiles.pdf([notice] + [TEXT_TR] * 2)
+    record = zenodo_record(52, [("makale.pdf", len(report))])
+    zenodo_site(web, record, {"makale.pdf": report})
+    pipeline = records_pipeline(make_pipeline, "zenodo_turkish", SMALL_RECORDS)
+    run(pipeline)
+    source = only_source(pipeline, "https://zenodo.org/records/52")
+    content = pipeline.store.latest(source.id, ["content"])["content"]
+    assert [s["id"] for s in content.data["licence_statements"]] == ["CC-BY-NC-4.0"]
+    assert content.data["licence_statements"][0]["file"] == "makale.pdf"
+    licence = pipeline.catalog.results(source.id)["license"]
+    assert licence.status.value == "warn", licence.message
+    assert "the document itself states CC-BY-NC-4.0" in licence.message
+
+
 def zenodo_search(web: MockWeb, hit: dict[str, Any]) -> None:
     found = {"hits": {"hits": [hit]}}
     web.add(

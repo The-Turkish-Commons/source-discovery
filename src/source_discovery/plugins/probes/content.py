@@ -48,6 +48,7 @@ from source_discovery.core.models import ArtifactRef, EvidenceDraft
 from source_discovery.core.plugin import Params
 from source_discovery.core.urls import host_matches
 from source_discovery.extract.archives import stream_kind
+from source_discovery.extract.documents import document_kind
 from source_discovery.extract.formats import (  # noqa: F401 - re-exported
     ARCHIVE_EXTENSIONS,
     DOCUMENT_EXTENSIONS,
@@ -263,6 +264,15 @@ class ContentParams(Params):
     max_bytes: int = Field(default=2_000_000, description="Download limit per content sample.")
     internet_archive: bool = True
     huggingface: bool = True
+    licence_statements: bool = Field(
+        default=True,
+        description=(
+            "Look for licence statements in the text of the documents opened (a PDF's copyright page, "
+            '"Tüm hakları saklıdır", a CC BY-NC line) and keep them (licence_statements); archives and '
+            "data files are not looked at. A document can state other terms than its record: the "
+            "licence criterion compares them."
+        ),
+    )
     zenodo: bool = True
     hf_rows_api: str | None = Field(
         default="https://datasets-server.huggingface.co",
@@ -299,7 +309,7 @@ class ContentProbe(Probe):
 
     name: ClassVar[str] = "content"
     provides: ClassVar[str] = "content"
-    version: ClassVar[str] = "1.0.0"
+    version: ClassVar[str] = "1.1.0"
     Params = ContentParams
     params: ContentParams
 
@@ -719,6 +729,7 @@ class ContentProbe(Probe):
             }
         )
         weighted: list[tuple[int, Sample]] = []
+        statements: list[dict[str, Any]] = []
         for item in opened:
             for inner in item.samples:
                 url = f"{item.url}#{quote(inner.name)}" if inner.name else item.url
@@ -726,9 +737,14 @@ class ContentProbe(Probe):
                 if ctx.config.store_bodies:
                     ref = ctx.archive(inner.text.encode("utf-8"), media_type="text/plain; charset=utf-8", url=url)
                     artifacts.append(ref)
+                if self.params.licence_statements and document_kind(item.name):
+                    _licence_statements(ctx, inner.text, item.name, ref, statements)
                 weighted.append(
                     (item.size or 0, Sample(url, None, None, inner.text, ref, kind="content", ocr=inner.ocr))
                 )
+        documents = [item for item in opened if item.text_bytes is not None and document_kind(item.name)]
+        if self.params.licence_statements and documents:
+            data["licence_statements"] = statements
         return weighted
 
     # -- Hugging Face --------------------------------------------------------------
@@ -892,3 +908,26 @@ class ContentProbe(Probe):
                 return
             if _refused(entry):
                 return  # the repository's files need a login, or their host is refused
+
+
+MAX_LICENCE_STATEMENTS = 10
+
+
+def _licence_statements(
+    ctx: ProbeContext, text: str, name: str, ref: ArtifactRef | None, found: list[dict[str, Any]]
+) -> None:
+    """Licence statements in the text of an opened document, one per licence (the first found)."""
+    for match in ctx.knowledge.licenses.match_text(text):
+        if len(found) >= MAX_LICENCE_STATEMENTS:
+            return
+        if any(item["id"] == match.license.id for item in found):
+            continue
+        found.append(
+            {
+                "id": match.license.id,
+                "family": match.license.family,
+                "raw": match.matched,
+                "file": name,
+                **ctx.excerpt(ref, text, match.start, match.end),
+            }
+        )

@@ -288,6 +288,7 @@ Samples the content and reads the declared sizes of records on data platforms.
 | `max_bytes` | int | `2000000` | Download limit per content sample. |
 | `internet_archive` | bool | `true` |  |
 | `huggingface` | bool | `true` |  |
+| `licence_statements` | bool | `true` | Look for licence statements in the text of the documents opened (a PDF's copyright page, "Tüm hakları saklıdır", a CC BY-NC line) and keep them (licence_statements); archives and data files are not looked at. A document can state other terms than its record: the licence criterion compares them. |
 | `zenodo` | bool | `true` |  |
 | `hf_rows_api` | str \| null | `"https://datasets-server.huggingface.co"` | Hugging Face dataset viewer API used for first rows; null to disable. |
 | `prefer_languages` | list[str] | `[]` | Configurations in these languages are sampled first; defaults to vars.languages. |
@@ -567,6 +568,7 @@ Checks the primary licence against allowed/denied families and ids.
 | `on_other` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | Licence found but neither allowed nor denied. |
 | `on_contents_not_covered` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | Outcome when an acceptable licence covers a compilation and not the works in it: a database licence (covers_contents: false in the knowledge base: ODbL, ODC-By), or a statement found beside it ('we do not own any of the text', 'subject to Common Crawl's terms of use'). pass where the contents are facts rather than works (open data tables). |
 | `review_methods` | list[str] | `["main_text"]` | Where a licence found only there is not taken for the source's own: a licence named in the main text of a page is as often that of a quoted work, a photo or the data a dataset was made from. Such a licence gives on_review (rel=license, JSON-LD, a footer, a licence page or the platform's metadata are not affected). Read from the stored evidence, so rescore applies it. |
+| `on_document_terms` | "pass" \| "warn" \| "fail" \| "unknown" | `"warn"` | When a document opened from the record states more restrictive terms than the licence found for it (a PDF whose copyright page says "Tüm hakları saklıdır" or CC BY-NC, on a record under CC BY), and those terms are not themselves acceptable. Read from the content evidence (licence_statements); a stricter licence that is acceptable is recorded only. |
 | `use_declared` | bool | `true` |  |
 | `score` | "openness" \| "binary" | `"openness"` |  |
 | `exceptions` | list[CriterionException] | `[]` | Outcomes that replace the criterion's own when a condition holds, e.g. official works (FSEK art. 31) behind an 'all rights reserved' footer: {name, when, status: warn, applies_to: [fail, unknown], message}. |
