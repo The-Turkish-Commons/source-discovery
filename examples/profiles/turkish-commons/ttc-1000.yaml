@@ -63,6 +63,10 @@ discovery:
       params: {max_results: 3000, rows_per_query: 400}
     - id: wikidata_public_bodies
       params: {limit: 5000}
+    # The Common Crawl index is read a page at a time (some 3,000 captures, some 25 s an answer):
+    # 15 pages spread over the index of each pattern, at most some 45 minutes for the six patterns.
+    - id: commoncrawl_tr
+      params: {max_pages: 15, records_per_pattern: 45000}
     # A licence stated by the uploader of an Internet Archive item has a confidence of at most
     # 0.45, below the 0.5 the licence criterion asks for: the item gets a warning at best and
     # cannot meet the licence condition. Verifying thousands of them would only list review

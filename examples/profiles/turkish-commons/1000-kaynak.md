@@ -320,6 +320,11 @@ azı yeterlidir. Birinci dalganın başında 15–40 dakika sürmesini bekleyin.
 "yavaşla" derse (günlükte `asks to slow down`) bu süreye bekleme süreleri eklenir (en
 çok bir saat).
 
+İkinci dalgadaki Common Crawl dizini (`commoncrawl_tr`) sayfa sayfa okunur: dizin sunucusu
+bir yanıtı 25 saniye kadar sürede verir. Altı alan adı kalıbının her birinin dizininden, dizine
+yayılmış en çok 15 sayfa okunur. Bu keşif 45 dakika kadar sürebilir. Günlükte her kalıp için
+bir satır görünür (`*.gov.tr: 15 of 15 index pages read (spread over 105), 31200 captures`).
+
 **Bellek.** `ttc-1000.yaml` aynı anda 8 kaynak doğrular. Bu ayarla en yüksek bellek
 kullanımı 1 GB'a yaklaşabilir. Günlükte `SIGKILL` görürseniz bellek yetmemiştir. 1 GB'lık
 bir makinede [küçük makine ayarlarını](../../../docs/deployment.md#sizing) kullanın ve
@@ -371,6 +376,7 @@ değiştirir. Hangi koşulların kullanıldığı her zaman `summary.md` dosyas�
 | `no dataset can be searched` | derlem araması hiçbir veri setinde arama yapamadı (adres, anahtar ya da veri setleri değişmiş olabilir; sebep satırda yazar). Hata sayılır: toplayıcı aramayı bir sonraki başlatmada yeniden dener |
 | `the token in HF_TOKEN was refused` | Hugging Face anahtarı kabul etmedi (yanlış yazılmış, süresi geçmiş ya da silinmiş). Derlem araması anahtarsız sürer, ama hız sınırı düşük kalır: yeni bir `Read` anahtarı alın |
 | `searches not done after two tries, skipped` | derlem araması bir veri setinin birkaç aramasını iki denemede de yapamadı (çoğu zaman zaman aşımı). Diğer aramaların sonuçları kullanılır; sık görülürse `HF_TOKEN` tanımlayın |
+| `commoncrawl_tr: *.gov.tr: page 7 of 105: HTTP 504` ya da `no answer in 60 s` | Common Crawl'ın dizin sunucusu yoğun: o sayfa atlanır. Bir kalıbın sayfalarının yarısından fazlası okunamazsa ya da art arda iki istek başarısız olursa (kalan sayfalar ve kalıplar sorulmaz) bu bir hatadır: toplayıcı keşfi bir sonraki başlatmada yeniden dener |
 | `ayrıldı (2 kez doğrulanamadı)` | doğrulaması iki kez çöken bir kaynak kenara ayrıldı (`summary.md`: "doğrulanamayan") |
 | `diskte yer azaldı` | yer açın ve yeniden çalıştırın |
 | `yapılandırma hatası` | iletideki seçeneği ya da profili düzeltin |

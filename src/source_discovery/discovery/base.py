@@ -74,6 +74,13 @@ class DiscoveryContext:
         self.errors.append(message)
         self.failed_in_a_row += 1
 
+    def skipped(self, part: str, error: object) -> None:
+        """Record that one part of the discovery failed, one the discovery can do without: a
+        warning, not an error, though it counts toward two failures in a row (see unavailable()).
+        The discoverer says at the end whether what was skipped leaves the discovery undone."""
+        self.log.warning("discoverer %s: %s: %s", self.discoverer_id, part, error)
+        self.failed_in_a_row += 1
+
     def succeeded(self) -> None:
         self.failed_in_a_row = 0
 
