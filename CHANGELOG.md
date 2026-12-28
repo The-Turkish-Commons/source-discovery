@@ -112,6 +112,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+* `scripts/collect_qualified.py --status` counted against 1000 sources even when the run
+  had been started with another `--target`. The collector now keeps the `--target` of its
+  last start in the workspace, and `--status` and `--export-only` count against it unless
+  given one of their own.
+
 * The Common Crawl discoverer found nothing: it read the index pages of `*.gov.tr` and
   counted 0 captures. Asked for a page with `filter` parameters, the index answers "No
   Captures found" (404) even for pages full of captures that pass them (CC-MAIN-2026-51,
