@@ -48,47 +48,42 @@ yer alır.
 ### Derlemlerde arama
 
 FineWeb-2, HPLT ve benzeri web derlemleri, içerdikleri her sayfanın adresini de saklar.
-`corpus_search_tr`, bu derlemlerin satırlarında Hugging Face Dataset Viewer ile arama
-yapar ve eşleşen sayfaların sitelerini aday olarak ekler. En çok eşleşen sayfası olan
-siteler önce doğrulanır. Aranan 58 ifade, sayfaların koşulların kabul ettiği bir lisansı
-(CC BY, CC BY-SA, CC0, kamu malı) belirtirken kullandığı ifadelerdir: *Creative Commons
-Atıf 4.0 Uluslararası Lisansı*, *kaynak gösterilmek kaydıyla serbestçe*, *licensed under
-CC BY 4.0* … NC ve ND lisansları aranmaz, çünkü bu siteler zaten elenirdi.
+`corpus_scan_tr`, bu derlemlerin Hugging Face'teki Parquet dosyalarından bir kısmını indirip
+her satırın metninde 58 ifadeyi arar ve eşleşen sayfaların sitelerini aday olarak ekler. En
+çok eşleşen sayfası olan siteler önce doğrulanır. Aranan ifadeler, sayfaların koşulların
+kabul ettiği bir lisansı (CC BY, CC BY-SA, CC0, kamu malı) belirtirken kullandığı
+ifadelerdir: *Creative Commons Atıf 4.0 Uluslararası Lisansı*, *kaynak gösterilmek kaydıyla
+serbestçe*, *licensed under CC BY 4.0* … NC ve ND lisansları aranmaz, çünkü bu siteler
+zaten elenirdi.
 
-* Tam metin araması, ifadenin yalnızca bazı sözcüklerini içeren satırları da döndürür. Bir
-  satır, metninde ifadenin kendisi geçiyorsa sayılır (büyük-küçük harf, Türkçe karakterler
-  ve noktalama farkı gözetilmez).
+* Dosyalar `huggingface.co`'dan (ve yönlendirdiği `*.hf.co` adresinden) parça parça
+  geçici bir dosyaya indirilir, okunur ve silinir. Okumak için `pyarrow` gerekir;
+  `pip install -e ".[all]"` onu da kurar.
+* Her derlemden en çok `max_bytes` kadar dosya okunur (`ttc-1000.yaml`: 3 GB). Dosyalar
+  bütün derleme yayılmış bir sırayla seçilir: önce ortadaki, sonra çeyrekler … Böylece
+  okunan örnek derlemin yalnızca başı olmaz.
+* Bir satır, metninde ifadenin kendisi geçiyorsa sayılır (büyük-küçük harf, Türkçe
+  karakterler ve noktalama farkı gözetilmez).
 * Satırdaki ifade lisans kanıtı **sayılmaz**. Satır, başkasının yıllar önce aldığı bir
   kopyadır, bir sayfadaki tek bir cümle de bütün siteyi lisanslamaz. Bulunan siteler her
   aday gibi kendi sayfalarında doğrulanır. Adayın kaydında hangi ifadenin, hangi derlemde,
   kaç sayfada bulunduğu ve bir alıntı yer alır.
-* Dataset Viewer büyük bir derlemin yalnızca ilk satırlarında (yaklaşık ilk 5 GB) arama
-  yapar. FineWeb-2'nin `train` bölümünün başı en eski taramalardır (2013–2014). Bütün
-  taramalardan örneklenen küçük `test` bölümü ve 2025–2026 taramalarından oluşan
-  mogan-turkish-web bu yüzden ayrıca aranır.
-* Aranamayan bir veri seti (kaldırılmış, erişimi kısıtlı, aramaya kapalı) uyarıyla atlanır.
-* Hugging Face, kısa sürede çok istek gelince "yavaşla" der (HTTP 429). Arama bu durumda
-  bekler (iki dakika ya da yanıtın söylediği süre; yanıt yinelenirse en çok 15 dakikaya
-  kadar uzar) ve aynı sayfayı yeniden sorar. Bir çalışmada en çok bir saat böyle beklenir.
-  Bu sınır anahtarsız istekler için daha düşüktür: `HF_TOKEN` tanımlamak hem bekleme
-  gereğini azaltır hem de aramayı hızlandırır.
-* Hata veren aramalar çalışmanın sonunda, bir dakika beklendikten sonra bir kez daha
-  denenir. Bu ikinci deneme yeni bir istektir: ilk denemenin hatası yeniden kullanılmaz. Bundan sonra da yapılamayan aramalar şu durumlarda uyarıyla atlanır: veri seti
-  diğerleri yanıt verirken hiç yanıt vermemişse ya da aramalarının en çok yarısı kalmışsa
-  (ör. onun için fazla ağır bir sorgu). Keşifçi yalnızca bir veri seti yanıt vermeyi
-  bıraktıysa ya da hiçbir veri seti yanıt vermediyse hata vermiş sayılır ve sonra yeniden
-  denenir.
-* Arama sürerken günlükte her onda birde bir ilerleme satırı görünür (`corpus_search_tr: 58
-  of 232 searches done, …`). Sonunda her derlem için okunan ve tutulan satır sayısı ve en
-  çok sayfası eşleşen siteler yazılır. Toplayıcı her keşifçinin kaç aday bulduğunu da
-  ayrıca yazar.
+* İndirilemeyen ya da okunamayan bir dosya uyarıyla atlanır. Bir derlemin hiçbir dosyası
+  okunamazsa keşifçi hata vermiş sayılır ve sonra yeniden denenir.
+* Günlükte her derlem için bir satır görünür (`moganai/mogan-turkish-web default/train:
+  13 of 392 files read (878 MB), 1059454 rows, 73 matching`), sonunda da en çok sayfası
+  eşleşen siteler yazılır.
+
+Aynı ifadeleri Hugging Face Dataset Viewer ile arayan `corpus_search_tr` kapalıdır: 2026
+sonunda bu derlemlerin hepsi için saatlerce "the dataset index is loading" yanıtı verdi.
+Açmak için `--set discovery.discoverers.corpus_search_tr.enabled=true`.
 
 ## Nasıl çalışır
 
 1. Bir *dalganın* keşifçilerini çalıştırır. Dalgalar, `ttc-1000.yaml` içindeki
    `vars.collect_waves` sırasıyla şunlardır:
    1. `seeds`, `ibb_open_data`, `zenodo_turkish`, `doaj_turkish`, `hf_turkish`,
-      `hf_multilingual`, `corpus_search_tr`: açık platformlardaki kayıtlar ve lisansını
+      `hf_multilingual`, `corpus_scan_tr`: açık platformlardaki kayıtlar ve lisansını
       belirten siteler (koşullara uyma olasılığı en yüksek olanlar; yukarıdaki
       "Derlemlerde arama" bölümü);
    2. `wikidata_public_bodies`, `commoncrawl_tr`: kamu kurumlarının siteleri (açık
@@ -230,7 +225,7 @@ kill $(pgrep -f collect_qualified.py)   # ya da ön plandaysa Ctrl-C
 
 Betik, çalışan adıma durmasını söyler. Adım kanıtlarını kapatır (bu birkaç dakika
 sürebilir), sonra listeler yazılır. Devam etmek için aynı komutu yeniden çalıştırın.
-Daha önce tamamlanan keşifler atlanır (`--rediscover` hepsini, `--rediscover corpus_search_tr`
+Daha önce tamamlanan keşifler atlanır (`--rediscover` hepsini, `--rediscover corpus_scan_tr`
 yalnızca adı verileni yeniden yaptırır), doğrulanmış kaynaklar yeniden doğrulanmaz.
 
 ### Koşullar değişince (güncelleme sonrası)
@@ -313,17 +308,15 @@ birkaç saatten bir-iki güne kadar sürmesini bekleyin. Süreyi sınırlamak i�
 kullanın. Bekleme süresini kısaltmak (`--set http.per_host_delay=1`) siteleri daha sık
 yoklar. Bunu yalnızca platformların kurallarına uyduğundan eminseniz yapın.
 
-Derlemlerde arama (`corpus_search_tr`) Dataset Viewer'a (`datasets-server.huggingface.co`)
-en çok 58 × 4 × 4 = 928 istek yapar; arka arkaya gelen istekler arasında 2 saniye beklenir.
-Bir sorgu, son okuduğu 100 satırda eşleşme kalmayınca durduğu için genellikle çok daha
-azı yeterlidir. Birinci dalganın başında 15–40 dakika sürmesini bekleyin. Hugging Face
-"yavaşla" derse (günlükte `asks to slow down`) bu süreye bekleme süreleri eklenir (en
-çok bir saat).
+Derlemlerde arama (`corpus_scan_tr`) üç derlemden en çok 3'er GB dosya indirip okur.
+Küçük bir sunucuda bu birinci dalganın başında 30–60 dakika sürer.
 
 İkinci dalgadaki Common Crawl dizini (`commoncrawl_tr`) sayfa sayfa okunur: dizin sunucusu
-bir yanıtı 25 saniye kadar sürede verir. Altı alan adı kalıbının her birinin dizininden, dizine
-yayılmış en çok 15 sayfa okunur. Bu keşif 45 dakika kadar sürebilir. Günlükte her kalıp için
-bir satır görünür (`*.gov.tr: 15 of 15 index pages read (spread over 105), 31200 captures`).
+bir yanıtı 25–30 saniyede verir, sık sık da 504 döndürür. 504 alan sayfa diğerlerinden sonra,
+30 saniye beklenip bir kez daha sorulur. Altı alan adı kalıbının her birinin dizininden,
+dizine yayılmış en çok 15 sayfa okunur. Bu keşif bir-iki saat sürebilir. Günlükte her kalıp
+için bir satır görünür (`*.gov.tr: 15 of 15 index pages read (spread over 105), 45000
+captures, 39000 kept`). Okunamayan sayfa yarıdan azsa keşif tamamlanmış sayılır.
 
 **Bellek.** `ttc-1000.yaml` aynı anda 8 kaynak doğrular. Bu ayarla en yüksek bellek
 kullanımı 1 GB'a yaklaşabilir. Günlükte `SIGKILL` görürseniz bellek yetmemiştir. 1 GB'lık

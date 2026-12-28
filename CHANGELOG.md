@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+* A `dataset_scan` discoverer finds websites in the rows of datasets by reading their
+  Parquet files from the Hugging Face Hub: it looks for a list of phrases in the text of
+  each row and emits the sites of the matching pages, those with the most first, like
+  `dataset_search`, without depending on the Dataset Viewer's search service. A split's
+  files are read in an order spread over all of them, up to `max_bytes` per split (a file
+  larger than `max_file_bytes` is passed over); each is downloaded by ranges to a
+  temporary file, read a batch of rows at a time and deleted. The number of phrases costs
+  no request. It needs `pyarrow` (new extra `parquet`, also in `all`). The Turkish Commons
+  profile adds `corpus_scan_tr` (the 58 licence phrases in samples of FineWeb-2,
+  mogan-turkish-web and HPLT 2.0; 500 MB per corpus, 3 GB in `ttc-1000.yaml`, where it
+  replaces `corpus_search_tr` in the first wave) and disables `corpus_search_tr`: late in
+  2026 the Dataset Viewer answered "the dataset index is loading" for hours for every one
+  of these corpora, and 232 searches found 6 pages. A trial read 1.5 GB of the three
+  corpora in 13 minutes: 69 sites with 119 matching pages.
+
 * `scripts/collect_qualified.py` runs a profile until a given number of sources meet every
   one of its conditions (not excluded, every gate `pass`; `warn` and `unknown` do not
   count), then lists them in CSV and JSON Lines with the sources that need review apart.

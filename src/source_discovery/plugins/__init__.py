@@ -24,6 +24,7 @@ BUILTIN_PLUGINS: dict[str, dict[str, str]] = {
         "json_api": f"{_P}.discoverers.json_api:JsonApiDiscoverer",
         "outlinks": f"{_P}.discoverers.outlinks:OutlinksDiscoverer",
         "dataset_search": f"{_P}.discoverers.dataset_search:DatasetSearchDiscoverer",
+        "dataset_scan": f"{_P}.discoverers.dataset_scan:DatasetScanDiscoverer",
     },
     "probe": {
         "page": f"{_P}.probes.page:PageProbe",
