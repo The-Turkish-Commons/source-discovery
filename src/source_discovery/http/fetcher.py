@@ -52,6 +52,8 @@ logger = logging.getLogger(__name__)
 Resolver = Callable[[str], Awaitable[list[str]]]
 
 _REDIRECTS = {301, 302, 303, 307, 308}
+#: Where ``_hide_location`` keeps a redirect's headers (response extensions).
+_REDIRECT_HEADERS = "source_discovery.redirect_headers"
 _VARYING_HEADERS = frozenset({"accept", "accept-language", "range"})
 #: Error kinds that say nothing about the source itself (the network, the server or its
 #: robots.txt were temporarily unavailable): such sources are verified again sooner.
@@ -270,6 +272,19 @@ def advertised_wait(result: FetchResult) -> float | None:
     return wait
 
 
+async def _hide_location(response: httpx.Response) -> None:
+    """Take a redirect's Location out of httpx's sight; ``Fetcher._exchange`` puts it back.
+
+    The fetcher follows redirects itself (each hop is checked against robots.txt and the network
+    guard), but httpx reads Location anyway: even when it does not follow a redirect it prepares the
+    request that would, and a malformed Location (``https:TR/x``) makes that raise InvalidURL, which
+    is no httpx.HTTPError: the fetch failed instead of following the redirect as a browser does.
+    """
+    if response.has_redirect_location:
+        response.extensions = {**response.extensions, _REDIRECT_HEADERS: response.headers.multi_items()}
+        del response.headers["location"]
+
+
 class Fetcher:
     """Shared HTTP client of a pipeline run (use as an async context manager)."""
 
@@ -326,6 +341,7 @@ class Fetcher:
                 # Cookies live for one fetch (its redirect chain) only: a language or session
                 # cookie set by one page must not change what later pages return.
                 cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+                event_hooks={"response": [_hide_location]},
             )
             if self._transport is None and self.config.block_private_networks:
                 self._guard_connections(self._client)
@@ -702,12 +718,12 @@ class Fetcher:
         client = self._ensure_client()
         self.stats["requests"] += 1
         request_headers = self._headers_for(_host(url), headers)
-        if cookies is not None and "cookie" not in {key.lower() for key in request_headers}:
-            probe = httpx.Request(method, url)
-            cookies.set_cookie_header(probe)
-            if probe.headers.get("cookie"):
-                request_headers["Cookie"] = probe.headers["cookie"]
         try:
+            if cookies is not None and "cookie" not in {key.lower() for key in request_headers}:
+                probe = httpx.Request(method, url)
+                cookies.set_cookie_header(probe)
+                if probe.headers.get("cookie"):
+                    request_headers["Cookie"] = probe.headers["cookie"]
             wait = (
                 httpx.Timeout(timeout, connect=self.config.connect_timeout)
                 if timeout is not None
@@ -728,7 +744,8 @@ class Fetcher:
                             break
                         chunks.append(chunk)
                         total += len(chunk)
-                raw = [(k.lower(), v) for k, v in response.headers.multi_items()]
+                items = response.extensions.get(_REDIRECT_HEADERS) or response.headers.multi_items()
+                raw = [(k.lower(), v) for k, v in items]
                 merged: dict[str, str] = {}
                 for key, value in raw:
                     merged[key] = f"{merged[key]}, {value}" if key in merged else value
@@ -761,6 +778,10 @@ class Fetcher:
             )
         except httpx.HTTPError as exc:
             return FetchResult(url=url, final_url=url, error=f"http error: {exc}", error_kind="http", method=method)
+        except httpx.InvalidURL as exc:  # no HTTPError: a URL httpx will not send (longer than 64 KiB …)
+            return FetchResult(
+                url=url, final_url=url, error=f"invalid URL: {exc}", error_kind="invalid_url", method=method
+            )
 
 
 def _host(url: str) -> str:

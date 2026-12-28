@@ -92,6 +92,14 @@ All notable changes to this project are documented here. The format follows
 * The run's response cache kept a refusal of the moment (429 too many requests, 408 …): a
   later request for the same URL in the run got the refusal again without being sent, so
   that trying again was no try at all. Such answers are no longer kept.
+* A redirect with a malformed `Location` (`https:TR/default.aspx`, no `//`) failed the whole
+  fetch: httpx prepares the request that would follow a redirect even when it is not to
+  follow it, and the `InvalidURL` it raised is no `httpx.HTTPError`. A link longer than httpx
+  sends (64 KiB) failed the same way. The page sampler shared by the language, privacy,
+  quality and volume probes stopped at the first such page, so those probes of the source
+  failed. The fetcher now keeps httpx away from `Location`, follows such a redirect as a
+  browser does, and reports a URL httpx will not send as an `invalid_url` error. A bulk run
+  of the Turkish Commons profile found it on `www.saglik.gov.tr`.
 * The Hugging Face discoverer stopped at the first dataset card with a count that is not a
   plain number (`num_examples: 1000+`): the datasets after it in the listing were never
   discovered. A count with a plus sign or thousands separators (`1000+`, `1,000`) is now
