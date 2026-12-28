@@ -148,17 +148,24 @@ discovery:
     # licence that the licence and usage_rights criteria can accept (CC BY, CC BY-SA, CC0, public
     # domain): NC and ND licences are left out, as the sites using them would only be excluded.
     # A row is an old copy made by someone else: the sites are verified on the sites themselves.
+    #
+    # corpus_search_tr asks the Dataset Viewer's search service (232 searches: 58 phrases in 4
+    # splits). Late in 2026 it answered "the dataset index is loading" for hours for every one of
+    # these corpora: it is disabled, and corpus_scan_tr below reads the corpora's Parquet files
+    # itself, with the same phrases, at no cost per phrase. Enable it with
+    #   --set discovery.discoverers.corpus_search_tr.enabled=true
     # The Dataset Viewer searches only the first rows of a large split (about 5 GB): FineWeb-2's
     # test split, a sample of all its crawls, reaches further back than the start of its train split.
     - id: corpus_search_tr
       plugin: dataset_search
+      enabled: false
       params:
         datasets:
           - {dataset: moganai/mogan-turkish-web, config: default, split: train}   # Common Crawl 2025–2026
           - {dataset: HuggingFaceFW/fineweb-2, config: tur_Latn, split: test}
           - {dataset: HuggingFaceFW/fineweb-2, config: tur_Latn, split: train}
           - {dataset: HPLT/HPLT2.0_cleaned, config: tur_Latn, split: train, url_column: u}
-        queries:
+        queries: &licence_phrases
           # Creative Commons, in the words of its Turkish licence names and of Vikipedi
           - "Creative Commons Atıf 4.0 Uluslararası Lisansı"
           - "Creative Commons Atıf 4.0 Uluslararası"
@@ -223,11 +230,26 @@ discovery:
         rows_per_query: 200
         max_results: 1000
         # Platforms where pages of many authors share one host, document dumps and mirrors.
-        exclude_hosts: [tumblr.com, medium.com, wattpad.com, scribd.com, issuu.com, slideshare.net,
+        exclude_hosts: &shared_hosts [tumblr.com, medium.com, wattpad.com, scribd.com, issuu.com, slideshare.net,
                         academia.edu, docplayer.biz.tr, docplayer.net, dokumen.pub, yumpu.com, pinterest.com,
                         reddit.com, quora.com, linkedin.com, github.com, eksisozluk.com, sites.google.com,
                         docs.google.com, googleusercontent.com, translate.goog, wikiwand.com, wikizero.com,
                         wiki2.org, archive.org]
+    # The same phrases in the rows of Parquet files of the corpora, read from the Hugging Face Hub
+    # (needs pyarrow: pip install 'source-discovery[parquet]'). The files of a split are read in an
+    # order spread over all of them, up to max_bytes per split; each is downloaded to a temporary
+    # file, read and deleted. Some 70 matching rows per GB of mogan-turkish-web (2026-12-28).
+    - id: corpus_scan_tr
+      plugin: dataset_scan
+      params:
+        datasets:
+          - {dataset: HuggingFaceFW/fineweb-2, config: tur_Latn, split: test}   # 53 MB, a sample of all crawls
+          - {dataset: moganai/mogan-turkish-web, config: default, split: train}   # 392 files of some 75 MB
+          - {dataset: HPLT/HPLT2.0_cleaned, config: tur_Latn, split: train, url_column: u}   # files of some 260 MB
+        queries: *licence_phrases
+        max_bytes: 500000000
+        max_results: 1000
+        exclude_hosts: *shared_hosts
     - id: outlinks
       plugin: outlinks
       params:
