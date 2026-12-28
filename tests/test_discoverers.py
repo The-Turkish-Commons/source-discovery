@@ -84,11 +84,15 @@ def test_commoncrawl(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> No
         captured.append(request)
         if request.url.params.get("showNumPages") == "true":
             return cc_pages(1)
+        not_found = {"url": "https://c.example.tr/gone", "status": "404", "mime": "text/html", "languages": "tur"}
+        image = {"url": "https://c.example.tr/logo.png", "status": "200", "mime": "image/png"}
         lines = [cc_lines("a.example.tr", 5), cc_lines("b.example.tr", 4, "eng"), cc_lines("c.example.tr", 2)]
+        lines += [json.dumps(not_found), json.dumps(image)]
         return httpx.Response(200, text="\n".join(lines) + "\nnot json\n")
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     pipeline, _stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.example.tr"], "language": "tr"})
+    # c.example.tr: 2 HTML pages only, the 404 and the image do not pass the filters (min_pages_per_host 3)
     assert list(by_uri(pipeline)) == ["https://a.example.tr/"]
     source = by_uri(pipeline)["https://a.example.tr/"]
     claims = source.metadata["claims"]["under_test"]
@@ -96,12 +100,87 @@ def test_commoncrawl(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> No
     assert claims["cc_language_share"] == 1.0
     count, page = captured
     assert count.url.params["url"] == "*.example.tr"
-    params = page.url.params
-    assert (params["url"], params["page"], params["limit"]) == ("*.example.tr", "0", "5000")
-    assert params.get_list("filter") == ["=status:200", "~mime:html"]
+    # The page is asked for as the index documents it: the filters are applied to what it answers.
+    assert sorted(page.url.params.keys()) == ["output", "page", "url"]
+    assert (page.url.params["url"], page.url.params["page"]) == ("*.example.tr", "0")
     assert page.extensions["timeout"]["read"] == 60.0  # not http.timeout: the index server is slow
     provenance = pipeline.catalog.discoveries(source.id)[0]
     assert provenance.artifact  # the raw API response was archived
+
+
+def test_commoncrawl_finds_hosts_where_the_index_rejects_filtered_pages(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, caplog: pytest.LogCaptureFixture
+) -> None:
+    # As index.commoncrawl.org answered on 2026-12-28 (CC-MAIN-2026-51, *.gov.tr, page 3): asked
+    # for with filter=status:200 and ~mime:html, "No Captures found" (404); the same page without
+    # them, 3,000 captures, 2,217 of them HTML answered 200. (limit and fl are not sent either.)
+    cc_collection(web)
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if params.get("showNumPages") == "true":
+            return cc_pages(105)
+        if {"filter", "limit", "fl"} & set(params.keys()):
+            return httpx.Response(404, json={"message": "No Captures found for: *.gov.tr"})
+        page = params["page"]
+        return httpx.Response(200, text=cc_lines(f"kurum{page}.gov.tr", 4))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    params = {"patterns": ["*.gov.tr"], "language": "tr", "max_pages": 15, "min_pages_per_host": 3}
+    with caplog.at_level(logging.INFO):
+        pipeline, stats = discover(make_pipeline, "commoncrawl", params)
+    assert len(by_uri(pipeline)) == 15
+    assert not stats["errors"]
+    assert "*.gov.tr: 15 of 15 index pages read (spread over 105), 60 captures, 60 kept" in caplog.text
+
+
+def test_commoncrawl_says_when_no_capture_passes_the_filters(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, caplog: pytest.LogCaptureFixture
+) -> None:
+    cc_collection(web)
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("showNumPages") == "true":
+            return cc_pages(1)
+        record = {"url": "https://a.x.tr/", "status": "301", "mime": "unk", "languages": "tur"}
+        return httpx.Response(200, text=json.dumps(record))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    with caplog.at_level(logging.INFO):
+        pipeline, _stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
+    assert not by_uri(pipeline)
+    assert "*.x.tr: none of the 1 captures read passes the filters (=status:200, ~mime:html)" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("text", "record", "expected"),
+    [
+        ("=status:200", {"status": "200"}, True),
+        ("=status:200", {"status": "2000"}, False),
+        ("!=status:200", {"status": "404"}, True),
+        ("~mime:html", {"mime": "text/html"}, True),
+        ("~mime:html", {"mime": "unk", "mime-detected": "application/xhtml+xml"}, True),
+        ("~mime:html", {"mime": "image/png"}, False),
+        ("~mime:html", {}, False),
+        ("!~mime:html", {}, True),
+        ("languages:^tur", {"languages": "tur,eng"}, True),
+        ("languages:^tur", {"languages": "eng,tur"}, False),
+    ],
+)
+def test_commoncrawl_capture_filter(text: str, record: dict[str, str], expected: bool) -> None:
+    from source_discovery.plugins.discoverers.commoncrawl import CaptureFilter
+
+    assert CaptureFilter(text)(record) is expected
+
+
+@pytest.mark.parametrize("text", ["status", "=:200", "languages:(tur"])
+def test_commoncrawl_refuses_a_filter_it_cannot_apply(text: str) -> None:
+    from pydantic import ValidationError
+
+    from source_discovery.plugins.discoverers.commoncrawl import CommonCrawlParams
+
+    with pytest.raises(ValidationError):
+        CommonCrawlParams(patterns=["*.x.tr"], filters=[text])
 
 
 def test_commoncrawl_reads_pages_spread_over_the_whole_index(
@@ -139,13 +218,13 @@ def test_commoncrawl_an_empty_page_does_not_end_the_reading(
             return cc_pages(3)
         page = request.url.params["page"]
         pages.append(page)
-        if page == "1":  # none of its captures passes the filters
+        if page == "1":  # twice: the page is taken for empty
             return httpx.Response(404, json={"message": "No Captures found for: example.tr"})
         return httpx.Response(200, text=cc_lines(f"h{page}.example.tr", 3))
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.example.tr"], "language": "tr"})
-    assert pages == ["1", "0", "2"]
+    assert pages == ["1", "0", "2", "1"]
     assert set(by_uri(pipeline)) == {"https://h0.example.tr/", "https://h2.example.tr/"}
     assert not stats["errors"]
 
@@ -154,20 +233,22 @@ def test_commoncrawl_reads_a_pattern_up_to_its_record_budget(
     make_pipeline: Callable[..., Pipeline], web: MockWeb
 ) -> None:
     cc_collection(web)
-    asked: list[tuple[str, str]] = []
+    asked: list[str] = []
 
     def cdx(request: httpx.Request) -> httpx.Response:
         if request.url.params.get("showNumPages") == "true":
             return cc_pages(10)
-        page, limit = request.url.params["page"], request.url.params["limit"]
-        asked.append((page, limit))
-        return httpx.Response(200, text=cc_lines(f"h{page}.example.tr", min(5, int(limit))))
+        page = request.url.params["page"]
+        asked.append(page)
+        return httpx.Response(200, text=cc_lines(f"h{page}.example.tr", 5))
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     params = {"patterns": ["*.example.tr"], "language": "tr", "records_per_pattern": 8}
     pipeline, _stats = discover(make_pipeline, "commoncrawl", params)
-    assert asked == [("5", "8"), ("2", "3")]
-    assert set(by_uri(pipeline)) == {"https://h5.example.tr/", "https://h2.example.tr/"}
+    assert asked == ["5", "2"]  # 5 captures kept on the first page, 3 of the second reach the budget
+    sources = by_uri(pipeline)
+    assert set(sources) == {"https://h5.example.tr/", "https://h2.example.tr/"}
+    assert sources["https://h2.example.tr/"].metadata["claims"]["under_test"]["cc_pages"] == 3
 
 
 def test_commoncrawl_goes_on_when_a_pattern_fails(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:
@@ -202,7 +283,7 @@ def test_commoncrawl_goes_on_when_a_pattern_fails(make_pipeline: Callable[..., P
         ({"2", "4", "3"}, ["under_test: *.x.tr: 3 of 5 index pages not read (HTTP 504)"]),  # more than half
     ],
 )
-def test_commoncrawl_skips_a_page_that_fails(
+def test_commoncrawl_skips_a_page_that_fails_twice(
     make_pipeline: Callable[..., Pipeline],
     web: MockWeb,
     caplog: pytest.LogCaptureFixture,
@@ -222,17 +303,54 @@ def test_commoncrawl_skips_a_page_that_fails(
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     with caplog.at_level(logging.INFO):
         pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
-    assert asked == ["2", "1", "4", "0", "3"]  # never two failures in a row: every page is asked
-    assert set(by_uri(pipeline)) == {f"https://h{page}.x.tr/" for page in set(asked) - failing}
+    first = ["2", "1", "4", "0", "3"]
+    assert asked == first + [page for page in first if page in failing]  # each failed page asked again once
+    assert set(by_uri(pipeline)) == {f"https://h{page}.x.tr/" for page in set(first) - failing}
     assert stats["errors"] == errors
     for page in failing:  # each named in a warning, pages counted from 1
-        assert f"under_test: *.x.tr: page {int(page) + 1} of 5: HTTP 504" in caplog.text
-    assert f"*.x.tr: {5 - len(failing)} of 5 index pages read, {3 * (5 - len(failing))} captures" in caplog.text
+        assert f"under_test: *.x.tr: page {int(page) + 1} of 5: HTTP 504, asked again later" in caplog.text
+    read = 5 - len(failing)
+    assert f"*.x.tr: {read} of 5 index pages read, {3 * read} captures, {3 * read} kept" in caplog.text
     if not errors:
         assert "*.x.tr: 1 of 5 index pages not read (HTTP 504), skipped" in caplog.text
 
 
-def test_commoncrawl_two_pages_failed_in_a_row_end_the_discovery(
+@pytest.mark.parametrize(
+    "first_answer",
+    [
+        cc_gateway_timeout,
+        # The index giving up after some 30 s
+        lambda: httpx.Response(404, json={"message": "No Captures found for: x.tr"}),
+        # The index server's own storage failing, as it answered late in 2026
+        lambda: httpx.Response(
+            400,
+            text="Error: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))",
+        ),
+    ],
+)
+def test_commoncrawl_reads_a_page_that_fails_once_when_asked_again(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb, first_answer: Callable[[], httpx.Response]
+) -> None:
+    cc_collection(web)
+    asked: list[str] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("showNumPages") == "true":
+            return cc_pages(3)
+        page = request.url.params["page"]
+        asked.append(page)
+        if page == "1" and asked.count("1") == 1:
+            return first_answer()
+        return httpx.Response(200, text=cc_lines(f"h{page}.x.tr", 3))
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.x.tr"], "language": "tr"})
+    assert asked == ["1", "0", "2", "1"]
+    assert set(by_uri(pipeline)) == {f"https://h{page}.x.tr/" for page in "012"}
+    assert not stats["errors"]
+
+
+def test_commoncrawl_a_pattern_whose_pages_keep_failing_does_not_stop_the_next(
     make_pipeline: Callable[..., Pipeline], web: MockWeb, caplog: pytest.LogCaptureFixture
 ) -> None:
     cc_collection(web)
@@ -243,21 +361,44 @@ def test_commoncrawl_two_pages_failed_in_a_row_end_the_discovery(
         if params.get("showNumPages") == "true":
             return cc_pages(4)
         asked.append((params["url"], params["page"]))
-        if params["page"] == "2":
-            raise httpx.ReadTimeout("no answer", request=request)
-        if params["page"] == "1":
+        if params["url"] == "*.a.tr":
+            if params["page"] == "2":
+                raise httpx.ReadTimeout("no answer", request=request)
             return cc_gateway_timeout()
-        return httpx.Response(200, text=cc_lines(f"h{params['page']}.a.tr", 3))
+        return httpx.Response(200, text=cc_lines(f"h{params['page']}.b.tr", 3))
 
     web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
     with caplog.at_level(logging.WARNING):
         pipeline, stats = discover(make_pipeline, "commoncrawl", {"patterns": ["*.a.tr", "*.b.tr"], "language": "tr"})
-    assert asked == [("*.a.tr", "2"), ("*.a.tr", "1")]
+    # *.a.tr: three pages failed in a row, its reading stops; *.b.tr is read all the same.
+    assert asked[:3] == [("*.a.tr", "2"), ("*.a.tr", "1"), ("*.a.tr", "3")]
+    assert [page for pattern, page in asked if pattern == "*.b.tr"] == ["2", "1", "3", "0"]
     assert "*.a.tr: page 3 of 4: no answer in 60 s" in caplog.text
-    assert "*.a.tr: page 2 of 4: HTTP 504" in caplog.text
-    assert stats["errors"] == [  # an error: the discovery is to be done again
+    assert stats["errors"] == ["under_test: *.a.tr: 4 of 4 index pages not read (HTTP 504)"]
+    assert set(by_uri(pipeline)) == {f"https://h{page}.b.tr/" for page in "0123"}
+
+
+def test_commoncrawl_two_patterns_down_in_a_row_end_the_discovery(
+    make_pipeline: Callable[..., Pipeline], web: MockWeb
+) -> None:
+    cc_collection(web)
+    asked: list[str] = []
+
+    def cdx(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if params.get("showNumPages") == "true":
+            asked.append(params["url"])
+            return cc_pages(4)
+        return cc_gateway_timeout()
+
+    web.add("index.commoncrawl.org", "/CC-MAIN-2026-40-index", cdx)
+    params = {"patterns": ["*.a.tr", "*.b.tr", "*.c.tr"], "language": "tr"}
+    pipeline, stats = discover(make_pipeline, "commoncrawl", params)
+    assert asked == ["*.a.tr", "*.b.tr"]
+    assert stats["errors"] == [
         "under_test: *.a.tr: 4 of 4 index pages not read (HTTP 504)",
-        "under_test: not queried after two failures in a row: *.b.tr",
+        "under_test: *.b.tr: 4 of 4 index pages not read (HTTP 504)",
+        "under_test: not queried after two failures in a row: *.c.tr",
     ]
     assert not by_uri(pipeline)
 
