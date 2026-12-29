@@ -156,6 +156,13 @@ class HttpConfig(_Section):
     backoff: float = 1.5
     max_retry_after: float = 120.0
     per_host_delay: float = 1.0
+    host_delays: dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Longer delays for some hosts, e.g. {zenodo.org: 3.0} where another program on the same "
+            "machine also sends requests to it; never shorter than per_host_delay."
+        ),
+    )
     per_host_concurrency: int = 1
     max_concurrency: int = 8
     respect_robots: bool = Field(
@@ -249,6 +256,13 @@ class DiscoveryConfig(_Section):
     exclude_hosts: list[str] = Field(default_factory=list)
     include_kinds: list[str] = Field(default_factory=list)
     exclude_url_patterns: list[str] = Field(default_factory=list)
+    exclude_uri_files: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Files listing sources to leave out, one URI per line ('#' starts a comment): those "
+            "already taken or judged elsewhere, such as the records of earlier releases."
+        ),
+    )
     store_responses: bool = Field(
         default=True, description="Archive raw discovery API responses in the evidence store."
     )

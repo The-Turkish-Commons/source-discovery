@@ -16,6 +16,7 @@ for a profile of your own.
 | [`seeds.txt`](seeds.txt) | hand-picked starting points (`url \| kind \| title`) |
 | [`ttc-1000.yaml`](ttc-1000.yaml) | the same conditions with the limits of a bulk run, for collecting 1000 sources that meet all of them |
 | [`ttc-policy.yaml`](ttc-policy.yaml) | a bulk run under TTC's own content policy: counts only per-document sources under CC0, CC BY or CC BY-SA that TTC can take (open Turkish publications on Zenodo, journals in DOAJ); datasets and websites go to review |
+| [`ttc-v026.yaml`](ttc-v026.yaml) | judges as `ttc-policy.yaml` for a 10,000-source run: every open Turkish publication on Zenodo under those licences (searched by year, past Zenodo's 10,000-hit window, and records that name no language but have Turkish titles), journals in DOAJ; leaves out the sources in an exclusion file and waits 3 s between requests to zenodo.org |
 | [`1000-kaynak.md`](1000-kaynak.md) | how to collect them on a server with [`scripts/collect_qualified.py`](../../../scripts/collect_qualified.py) (in Turkish) |
 
 ## What it does

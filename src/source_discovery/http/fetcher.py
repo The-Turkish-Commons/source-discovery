@@ -308,6 +308,8 @@ class Fetcher:
             global_concurrency=self.config.max_concurrency,
             sleep=sleep,
         )
+        for host, delay in self.config.host_delays.items():
+            self.limiter.set_delay(host.strip().lower(), delay)
         self._robots: dict[str, RobotsFetch] = {}
         self._robots_locks: dict[str, asyncio.Lock] = {}
         self._host_checks: dict[str, str | None] = {}

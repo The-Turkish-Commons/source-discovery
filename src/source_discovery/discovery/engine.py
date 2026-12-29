@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from source_discovery.config.schema import DiscovererConfig, DiscoveryConfig
@@ -68,6 +70,28 @@ def candidate_to_source(
     )
 
 
+def _uri_key(uri: str) -> str:
+    with contextlib.suppress(Exception):  # a line that is no URL still compares as written
+        uri = normalize_url(uri)
+    return uri.rstrip("/")
+
+
+def excluded_uris(paths: list[str]) -> set[str]:
+    """The URIs listed in *paths*, one per line; blank lines and '#' comments are skipped."""
+    uris: set[str] = set()
+    for name in paths:
+        path = Path(name).expanduser()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SourceDiscoveryError(f"cannot read discovery.exclude_uri_files entry {str(path)!r}: {exc}") from exc
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                uris.add(_uri_key(line))
+    return uris
+
+
 class DiscoveryEngine:
     def __init__(
         self,
@@ -86,6 +110,7 @@ class DiscoveryEngine:
         self.catalog = catalog
         self.store = store
         self._exclude_patterns = [re.compile(p) for p in config.exclude_url_patterns]
+        self._excluded_uris = excluded_uris(config.exclude_uri_files)
 
     def instances(self, only: list[str] | None = None) -> list[tuple[DiscovererConfig, Discoverer]]:
         result = []
@@ -105,6 +130,8 @@ class DiscoveryEngine:
         if any(host_matches(source.host, p) for p in self.config.exclude_hosts):
             return False
         if self.config.include_kinds and source.kind not in self.config.include_kinds:
+            return False
+        if self._excluded_uris and _uri_key(source.uri) in self._excluded_uris:
             return False
         return not any(p.search(source.uri) for p in self._exclude_patterns)
 

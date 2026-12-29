@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+* `discovery.exclude_uri_files` leaves out the sources listed in files (one URI per line), such
+  as those an earlier release already took or an earlier run judged; `http.host_delays` waits
+  longer between requests to named hosts, e.g. to share a rate limit with another program.
+
+* The Turkish Commons profile adds `ttc-v026.yaml`, a 10,000-source run that judges as
+  `ttc-policy.yaml` and discovers more widely: all open-access Turkish publications on Zenodo
+  under CC0, CC BY or CC BY-SA, searched by publication year (13,416 records on 2026-12-29,
+  over the 10,000 hits Zenodo answers per search), records that name no language but have
+  Turkish words in their titles (some 5,000), and Turkish journals in DOAJ. It waits 3 s between
+  requests to zenodo.org, so that it and TTC's own capture stay under Zenodo's 30 a minute.
+
 * The Turkish Commons profile adds `ttc-policy.yaml`, a bulk run under TTC's own content
   policy: it counts only per-document sources TTC can take as they are. The licence must be
   CC0 1.0, CC BY or CC BY-SA 2.0 to 4.0 (other open licences go to review); datasets go to
