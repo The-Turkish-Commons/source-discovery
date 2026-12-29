@@ -1,0 +1,105 @@
+# The Turkish Commons — the run for v0.2.6: 10,000 sources under TTC's own content policy.
+#
+# It judges as ttc-policy.yaml does (CC0, CC BY or CC BY-SA from the rights holder, per
+# document; datasets and websites to review) and discovers more widely:
+#
+#   * every open-access Turkish publication on Zenodo under those licences, not only the 4,000
+#     most viewed. Zenodo answers at most 10,000 hits per search, and there were 13,416 on
+#     2026-12-29, so the search is split by publication year (each part well under 10,000);
+#   * Turkish publications whose record names no language at all (some 5,000 on 2026-12-29,
+#     found by Turkish words in their titles). The language criterion still reads each document;
+#   * Turkish journals in DOAJ, as before.
+#
+# Sources TTC has already taken or judged are left out with discovery.exclude_uri_files, a file
+# of URIs that the start command builds (the records of v0.2.4 and v0.2.5, and what an earlier
+# run verified):
+#
+#   python3 scripts/collect_qualified.py -p examples/profiles/turkish-commons/ttc-v026.yaml \
+#     -w ~/ttc-v026 --target 10000 --set 'discovery.exclude_uri_files=[~/ttc-v026/exclude-uris.txt]'
+#
+# Zenodo allows 30 requests a minute without a token (X-RateLimit-Limit, 2026-12-29). While
+# TTC's own capture from Zenodo runs on the same machine (one request every 10 s), this run
+# waits 3 s between its requests to zenodo.org: 20 + 6 a minute. Once the capture has finished,
+# restart with --set 'http.host_delays={"zenodo.org": 2}' to go faster.
+#
+# Nothing in this file is legal advice; TTC's maintainers decide what enters a release.
+
+extends: ttc-policy.yaml
+
+profile:
+  name: turkish-commons-ttc-v026
+  description: >-
+    The Turkish Commons bulk profile under TTC's content policy for v0.2.6: all open-access
+    Turkish publications on Zenodo under CC0, CC BY or CC BY-SA, and Turkish journals in DOAJ.
+  version: "1"
+  tags: [tr, turkish, corpus, ai-training, open-access, ttc-policy]
+
+vars:
+  collect_waves:
+    - [zenodo_ttc_2025, zenodo_ttc_2024, zenodo_ttc_2022, zenodo_ttc_2021, zenodo_ttc_untagged,
+       doaj_turkish]
+
+http:
+  host_delays: {zenodo.org: 3.0}
+
+discovery:
+  max_candidates: 30000
+  discoverers:
+    - {id: zenodo_ttc_publications, enabled: false}
+    # 6,048 records on 2026-12-29.
+    - id: zenodo_ttc_2025
+      plugin: zenodo
+      params: &zenodo
+        query: >-
+          language:tur AND publication_date:[2025-01-01 TO *] AND (metadata.rights.id:cc-by-4.0
+          OR metadata.rights.id:cc-by-sa-4.0 OR metadata.rights.id:cc0-1.0
+          OR metadata.rights.id:cc-by-3.0 OR metadata.rights.id:cc-by-sa-3.0)
+        resource_type: publication
+        sort: mostviewed
+        max_results: 10000
+        min_size_bytes: 102400
+    # 2,019.
+    - id: zenodo_ttc_2024
+      plugin: zenodo
+      params:
+        <<: *zenodo
+        query: >-
+          language:tur AND publication_date:[2024-01-01 TO 2024-12-31] AND
+          (metadata.rights.id:cc-by-4.0 OR metadata.rights.id:cc-by-sa-4.0
+          OR metadata.rights.id:cc0-1.0 OR metadata.rights.id:cc-by-3.0
+          OR metadata.rights.id:cc-by-sa-3.0)
+    # 3,204.
+    - id: zenodo_ttc_2022
+      plugin: zenodo
+      params:
+        <<: *zenodo
+        query: >-
+          language:tur AND publication_date:[2022-01-01 TO 2023-12-31] AND
+          (metadata.rights.id:cc-by-4.0 OR metadata.rights.id:cc-by-sa-4.0
+          OR metadata.rights.id:cc0-1.0 OR metadata.rights.id:cc-by-3.0
+          OR metadata.rights.id:cc-by-sa-3.0)
+    # 2,088 up to 2021, and records without a date.
+    - id: zenodo_ttc_2021
+      plugin: zenodo
+      params:
+        <<: *zenodo
+        query: >-
+          language:tur AND NOT publication_date:[2022-01-01 TO *] AND
+          (metadata.rights.id:cc-by-4.0 OR metadata.rights.id:cc-by-sa-4.0
+          OR metadata.rights.id:cc0-1.0 OR metadata.rights.id:cc-by-3.0
+          OR metadata.rights.id:cc-by-sa-3.0)
+    # Records that name no language but have Turkish words in their title: 4,971 on 2026-12-29.
+    # (Short words such as "ve" or "bir" are left out: they also find Uzbek and Vietnamese titles.)
+    - id: zenodo_ttc_untagged
+      plugin: zenodo
+      params:
+        <<: *zenodo
+        query: >-
+          NOT _exists_:metadata.languages AND title:(için OR üzerine OR araştırma OR araştırması
+          OR inceleme OR incelenmesi OR örneği OR değerlendirilmesi OR değerlendirme OR ilişkin
+          OR etkisi OR bağlamında OR öğrencilerin OR osmanlı OR yönelik OR analizi OR dönemi)
+          AND (metadata.rights.id:cc-by-4.0 OR metadata.rights.id:cc-by-sa-4.0
+          OR metadata.rights.id:cc0-1.0 OR metadata.rights.id:cc-by-3.0
+          OR metadata.rights.id:cc-by-sa-3.0)
+    - id: doaj_turkish
+      params: {max_results: 2000}

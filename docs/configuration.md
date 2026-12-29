@@ -132,6 +132,7 @@ holds `catalog.sqlite`, `evidence/` and `reports/`.
 | `respect_robots_for_apis` | `false` | also apply robots.txt to documented discovery APIs |
 | `respect_crawl_delay`, `max_crawl_delay` | `true`, `30` | honour `Crawl-delay` up to this many seconds |
 | `per_host_delay` | `1.0` | minimum seconds between two requests to the same host |
+| `host_delays` | `{}` | longer delays for named hosts, e.g. `{zenodo.org: 3.0}` when another program on the machine also uses that host; never shorter than `per_host_delay` |
 | `per_host_concurrency`, `max_concurrency` | `1`, `8` | parallel requests per host and in total |
 | `timeout`, `connect_timeout` | `20`, `10` | seconds |
 | `max_bytes` | `5000000` | response body limit (`5MB`, `512KiB` … accepted); longer bodies are truncated |
@@ -193,6 +194,7 @@ Installed packages that declare entry points are found automatically; see
 | `include_hosts`, `exclude_hosts` | `[]` | host suffix patterns: `gov.tr`, `.gov.tr` and `*.gov.tr` match `gov.tr` and its sub-domains; `=www.example.org` matches one host |
 | `include_kinds` | `[]` | only keep candidates of these kinds |
 | `exclude_url_patterns` | `[]` | regular expressions |
+| `exclude_uri_files` | `[]` | files listing sources to leave out, one URI per line (`#` starts a comment), e.g. the records of earlier releases; a missing file is an error |
 | `store_responses` | `true` | archive raw API responses as artefacts (cited in provenance) |
 | `discoverers` | seeds | [plugin instances](#plugin-instances) with extra keys `max_candidates`, `unit`, `kind`, `priority_hint` |
 

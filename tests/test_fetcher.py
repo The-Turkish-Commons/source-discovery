@@ -520,3 +520,10 @@ def test_rate_limiter_spacing() -> None:
 def test_unsupported_schemes(scheme_url: str) -> None:
     result = run(fetch(make(MockWeb()), scheme_url))
     assert not result.ok
+
+
+def test_host_delays_slow_down_named_hosts_only() -> None:
+    fetcher = Fetcher(HttpConfig(per_host_delay=2.0, host_delays={"Zenodo.org": 3.0, "fast.example": 0.5}))
+    assert fetcher.limiter.delay_for("zenodo.org") == 3.0
+    assert fetcher.limiter.delay_for("fast.example") == 2.0  # never shorter than per_host_delay
+    assert fetcher.limiter.delay_for("other.example") == 2.0

@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from source_discovery.cli import Terminated
-from source_discovery.core.errors import StorageError
+from source_discovery.core.errors import SourceDiscoveryError, StorageError
 from source_discovery.core.models import EvidenceDraft, PriorityResult, RunInfo, utcnow
 from source_discovery.evidence.base import make_evidence
 from source_discovery.pipeline import Pipeline
@@ -373,6 +373,24 @@ def test_a_source_found_again_keeps_its_first_and_latest_discovery(
         found = pipeline.catalog.discoveries(source.id)
         assert [p.run_id for p in found] == [runs[0], runs[-1]]
         assert {p.discoverer for p in found} == {"seeds"}
+
+
+def test_sources_listed_in_an_exclusion_file_are_left_out(
+    make_pipeline: Callable[..., Pipeline], tmp_path: Path
+) -> None:
+    listed = tmp_path / "taken.txt"
+    listed.write_text("# taken in an earlier release\nhttps://closed.example.com\n\n", encoding="utf-8")
+    pipeline = make_pipeline("default", [f"discovery.exclude_uri_files=[{listed}]"])
+    run(pipeline, stages=["discover"])
+    hosts = {source.host for source in pipeline.catalog.sources()}
+    assert "closed.example.com" not in hosts
+    assert {"open.example.org", "arsiv.example.tr"} <= hosts
+
+
+def test_a_missing_exclusion_file_is_an_error(make_pipeline: Callable[..., Pipeline], tmp_path: Path) -> None:
+    pipeline = make_pipeline("default", [f"discovery.exclude_uri_files=[{tmp_path / 'none.txt'}]"])
+    with pytest.raises(SourceDiscoveryError, match="exclude_uri_files"):
+        run(pipeline, stages=["discover"])
 
 
 def test_default_profile(make_pipeline: Callable[..., Pipeline], web: MockWeb) -> None:

@@ -409,6 +409,23 @@ nohup python3 scripts/collect_qualified.py -p examples/profiles/turkish-commons/
 
 Zenodo kayıtları aynı sunucudan tek tek doğrulandığı için 1000 kaynak birkaç saat sürer.
 
+### 10.000 kaynak (v0.2.6)
+
+[`ttc-v026.yaml`](ttc-v026.yaml) aynı kurallarla değerlendirir, ama daha geniş arar:
+
+* Zenodo'daki bu lisanslı açık erişimli Türkçe yayınların hepsi. Zenodo bir aramada en çok
+  10.000 sonuç verir; 2026-12-29'da 13.416 kayıt vardı, bu yüzden arama yayın yılına göre
+  dörde bölünür.
+* Hiç dil belirtmeyen ama başlığında Türkçe sözcükler geçen kayıtlar (yaklaşık 5.000). Dil
+  ölçütü her belgeyi yine okur.
+* DOAJ'daki Türkçe dergiler.
+
+Daha önce alınan ya da değerlendirilen kaynaklar bir dışlama dosyasıyla dışarıda kalır
+(`discovery.exclude_uri_files`, satır başına bir adres). Zenodo jetonsuz dakikada 30 isteğe izin
+verir; aynı sunucuda TTC'nin Zenodo'dan indirmesi sürerken bu profil zenodo.org'a 3 saniyede bir
+istek gönderir. İndirme bitince `--set 'http.host_delays={"zenodo.org": 2}'` ile yeniden
+başlatılabilir.
+
 ## Uyarı
 
 Bulgular insan incelemesi için kanıttır, hukuki tavsiye değildir. Lisans, kullanım koşulu
